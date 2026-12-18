@@ -83,6 +83,11 @@
 
 ## 세션 로그 (최신이 위)
 
+### Codex · 통합 컨트롤 앱 · `codex/control-app`
+
+진입점은 `Start-Control.cmd` / `python -m bt control`, 구현은 `bt/control.py`입니다. GUI는 기존 CLI를 자식 프로세스로 실행하고 로그를 표시합니다. 합성 촬영, 뷰어 HTTP 응답, 모의 ComfyUI, MP4, UE 에셋 내보내기를 `tests/test_control.py`로 검증합니다. 리플레이 저장·종료도 모의 ZED로 확인했습니다. GUI를 통한 실장비 촬영 및 실모델 생성은 현장 검증 대상입니다.
+
+
 ### Codex · 코드 리뷰 8건 수정 · `codex/review-fixes`
 
 ComfyUI 결과 보존, 혼합 FPS SVO 매 틱 정렬, 신뢰도 0 관절 제외, 부분 회전 후 동작 복원, AI 정지 프레임 검사, UE 큐 보존·스크린샷 콜백, 뷰어 텍스처 캐시를 반영했습니다. 전체 QA는 pytest 207개와 Node 21개 통과. 합성 테이크에서 WebP를 디코딩해 후반부 5프레임이 모두 다른 것도 확인했습니다. SVO와 UE는 모의 입력·API, 뷰어는 텍스처 생성·해제 모의 테스트 기준입니다. 실물 4카메라와 실제 UE·브라우저 GPU에서 변경 후 통합 검증이 남아 있습니다.
