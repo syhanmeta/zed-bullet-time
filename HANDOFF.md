@@ -15,13 +15,19 @@
   - Khronos glTF Validator: 오류 0, 경고 0 · vermin: Python 3.8 호환 · 테스트: pytest 119, node 20
 - **아직 실물 미검증**
   - **ZED 2i 촬영**: 카메라는 이 PC에 USB로 인식됨(VID_2B03 PID_F880). **ZED SDK가 미설치**라 가짜 pyzed로만 테스트함
-  - **ComfyUI 생성 품질**: `D:\ComfyUI\models\checkpoints`가 비어 있음(SD1.5 인페인팅, `sv3d_u/p` 필요). SV3D 회전 방향(`SV3D_YAW_SIGN`) 미확정
+  - **SV3D**: `sv3d_u/p` 모델 미설치(HF 라이선스 동의 필요). 회전 방향(`SV3D_YAW_SIGN`) 미확정
+- **ComfyUI 인페인트 실제 생성 확인**(`D:\ComfyUI\models\checkpoints\sd-v1-5-inpainting.ckpt`, 4.27GB 설치함): demo 5개 시점 28초(RTX 3070).
+  피사체 뒤 구멍은 양호. **원래 화각 밖의 넓은 영역(하늘, 좌우 끝)은 SD1.5가 엉뚱한 물체를 그림**. 결과는 `captures/demo/bullet/inpaint/`에 있고 뷰어 AI 패널에도 반영됨
   - Firefox, Safari, 저사양 GPU. **시퀀스 렌더 결과 육안 확인**: UE 5.8은 `-ExecutePythonScript` 실행 직후 에디터를 닫아 스크린샷 tick이 돌지 않음. 에디터를 연 뒤 `py tools/ue_smoke.py`로 실행해야 함
 
 ## 다음 할 일 (우선순위)
 
+> **실제 운용 PC(예정)**: Lenovo ThinkStation P8: Threadripper PRO 7985WX, **RTX 6000 Ada 48GB**, RAM 128GB. 지금 개발 PC는 RTX 3070 8GB입니다.
+> 그 PC에서는 **더 좋은 모델로 테스트해도 됩니다**(사용자 허용). 후보는 인페인트에 FLUX.1 Fill [dev](새 워크플로 빌더 필요), 시점 생성에 sv3d_p나 카메라 제어 영상 모델이고,
+> 캡처는 HD1080/HD2K, `export-web --max-width`와 `export-unreal --stride 1`을 씁니다. 8GB 경로(SD1.5)는 대체 경로로 유지합니다.
+
 1. **ZED SDK 설치**(5.x + CUDA, 관리자 권한) → `get_python_api.py` → `python -m bt capture --out captures/take01 --seconds 3` → `export-web`과 뷰어로 확인
-2. **ComfyUI 모델 설치** → `comfy inpaint`와 `comfy sv3d`를 실제로 실행해 품질을 보고 `SV3D_YAW_SIGN`을 확정
+2. **인페인트 품질 개선**: (a) 마스크를 화각 안의 가림 구멍으로 제한하고 화각 밖은 잘라내거나 배경 처리, (b) 프롬프트를 장면에 맞추기, (c) P8에서 FLUX.1 Fill [dev] 빌더 추가. 그리고 SV3D 모델을 받아 `SV3D_YAW_SIGN` 확정
 3. 실제 촬영 테이크로 언리얼 다시 검증(`export-unreal` → `tools/ue_smoke.py`, `BT_MANIFEST` 지정) → Movie Render Queue로 렌더
 4. 멀티 ZED 성능(카메라별 grab 스레드, 스트리밍 저장), BODY_38을 UE 마네킹에 리타게팅, 4DGS 출력
 
@@ -35,6 +41,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-18 · Claude (Opus 5.5, Claude Code) · branch `main` · ComfyUI 실제 생성
+- **요약**: 사용자 동의를 받고 `sd-v1-5-inpainting.ckpt`(HF stable-diffusion-v1-5/stable-diffusion-inpainting, 4.27GB)를 `D:\ComfyUI\models\checkpoints`에 설치했습니다. `comfy inpaint --views 5`를 실제로 실행해 성공했습니다(28초). 화각 밖 영역의 환각 문제를 발견해 다음 할 일에 기록했습니다. 운용 PC(ThinkStation P8) 정보도 추가했습니다.
+- **변경 파일**: README.md, HANDOFF.md (코드 변경 없음)
+- **다음 작업자에게**: 다음 할 일 2번(마스크 범위 제한)이 품질 개선 효과가 가장 클 것으로 봅니다.
 
 ### 2026-12-18 · Claude (Opus 5.5, Claude Code) · branch `main` · 실제 환경 검증
 - **요약**: 사용자 요청("사용량 한도까지 테스트")에 따라 이 PC의 실제 도구로 검증했습니다. UE 5.8 새 프로젝트를 만들어 실제 에디터에서 임포트와 시퀀스를 확인했고,
