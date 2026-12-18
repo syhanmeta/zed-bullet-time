@@ -807,3 +807,41 @@ def test_render_script_compiles_and_configures_mrq(mock_export, monkeypatch, tmp
     png2_out = saved_q.get_jobs()[0].get_configuration().find_setting_by_class(fake.MoviePipelineOutputSetting)
     assert png2_out.get_editor_property("custom_start_frame") == 50
     assert png2_out.get_editor_property("custom_end_frame") == 53
+
+
+def test_cine_camera_principal_point_offset_and_import(tmp_path, monkeypatch):
+    """Off-centre OpenCV (cx, cy) maps to UE 5.4+ filmback sensor offsets with exact sign convention."""
+    from bt.bundle import CameraInfo
+    from bt.export_unreal import cine_camera
+
+    # Centred pixel-centre camera -> zero offset
+    cam_center = CameraInfo("cam0", 640, 360, 500.0, 500.0, 319.5, 179.5)
+    cc = cine_camera(cam_center)
+    assert abs(cc["sensor_horizontal_offset_mm"]) < 1e-6
+    assert abs(cc["sensor_vertical_offset_mm"]) < 1e-6
+
+    # Shifted principal point: +32 px right (+5% W), +18 px down (+5% H)
+    cam_shift = CameraInfo("cam0", 640, 360, 500.0, 500.0, 351.5, 197.5)
+    cs = cine_camera(cam_shift)
+    # In UE projection matrix: NDC_X_axis = -2 * h_off / sw, NDC_Y_axis = -2 * v_off / sh
+    ndc_x = -2.0 * cs["sensor_horizontal_offset_mm"] / cs["sensor_width_mm"]
+    ndc_y = -2.0 * cs["sensor_vertical_offset_mm"] / cs["sensor_height_mm"]
+    u_proj = ((ndc_x + 1.0) / 2.0) * cam_shift.width - 0.5
+    v_proj = ((1.0 - ndc_y) / 2.0) * cam_shift.height - 0.5
+    assert abs(u_proj - cam_shift.cx) < 1e-4
+    assert abs(v_proj - cam_shift.cy) < 1e-4
+    assert cs["principal_point_px"] == [351.5, 197.5]
+
+    # Verify import_bullet_time applies offsets to CineCameraComponent.filmback
+    t = generate(tmp_path / "pp", frames=4, width=160, height=90)
+    t.cameras[0].cx = 95.5
+    t.cameras[0].cy = 53.5
+    t.save_meta()
+    manifest = export_unreal(t, stride=4, every=2, texture_width=64)
+    fake, ns = _script_ns(monkeypatch)
+    ns["build"](str(tmp_path / "pp" / "unreal" / "manifest.json"))
+    cam_actors = [a for a in fake.STATE.actors if isinstance(a, fake.CineCameraActor)]
+    assert len(cam_actors) == 1
+    fb = cam_actors[0].get_cine_camera_component().get_editor_property("filmback")
+    assert abs(fb.sensor_horizontal_offset - manifest["camera"]["sensor_horizontal_offset_mm"]) < 1e-6
+    assert abs(fb.sensor_vertical_offset - manifest["camera"]["sensor_vertical_offset_mm"]) < 1e-6

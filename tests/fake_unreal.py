@@ -418,7 +418,8 @@ class CineCameraComponent(_Obj):
 
     def __init__(self):
         _Obj.__init__(self)
-        self._props["filmback"] = _Struct(sensor_width=24.89, sensor_height=18.67)
+        self._props["filmback"] = _Struct(sensor_width=24.89, sensor_height=18.67,
+                                          sensor_horizontal_offset=0.0, sensor_vertical_offset=0.0)
         self._props["lens_settings"] = _Struct(min_focal_length=4.0, max_focal_length=1000.0)
         self._props["focus_settings"] = _Struct(focus_method=CameraFocusMethod.MANUAL)
 

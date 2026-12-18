@@ -415,6 +415,12 @@ def setup_camera(seq, manifest, prefix, folder, n):
                     lambda: comp.get_editor_property("filmback_settings"))
         fb.sensor_width = float(lens["sensor_width_mm"])
         fb.sensor_height = float(lens["sensor_height_mm"])
+        # verified (UE 5.8.4): CameraFilmbackSettings.sensor_{horizontal,vertical}_offset (UE 5.4+)
+        # reproduces off-centre OpenCV principal point (cx, cy); skipped gracefully on UE < 5.4.
+        if "sensor_horizontal_offset_mm" in lens and hasattr(fb, "sensor_horizontal_offset"):
+            fb.sensor_horizontal_offset = float(lens["sensor_horizontal_offset_mm"])
+        if "sensor_vertical_offset_mm" in lens and hasattr(fb, "sensor_vertical_offset"):
+            fb.sensor_vertical_offset = float(lens["sensor_vertical_offset_mm"])
         _first(lambda: comp.set_editor_property("filmback", fb),
                lambda: comp.set_editor_property("filmback_settings", fb))
         ls = comp.get_editor_property("lens_settings")

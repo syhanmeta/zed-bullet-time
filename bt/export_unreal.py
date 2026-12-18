@@ -103,14 +103,28 @@ def _unwrap(prev: float, cur: float) -> float:
     return cur + 360.0 * round((prev - cur) / 360.0)
 
 
-def cine_camera(cam) -> Dict[str, float]:
-    """CineCamera filmback/lens reproducing the capture camera's field of view."""
+def cine_camera(cam) -> Dict[str, Any]:
+    """CineCamera filmback/lens reproducing the capture camera's FOV and principal point.
+
+    verified (UE 5.8.4 MinimalViewInfo.calculate_projection_matrix):
+      CameraFilmbackSettings.sensor_horizontal_offset / sensor_vertical_offset (UE 5.4+) shift
+      the projection matrix z_plane by (-2*h_off/sw, -2*v_off/sh). In pixel-centre OpenCV
+      coordinates the optical axis lands at NDC (2*(cx+0.5)/W - 1, 1 - 2*(cy+0.5)/H), so:
+        sensor_horizontal_offset_mm = -sensor_width_mm  * ((cx + 0.5) / W - 0.5)
+        sensor_vertical_offset_mm   = +sensor_height_mm * ((cy + 0.5) / H - 0.5)
+    """
     focal = cam.fx * SENSOR_WIDTH_MM / cam.width
+    sensor_h = cam.height * focal / cam.fy
+    h_off = -SENSOR_WIDTH_MM * ((cam.cx + 0.5) / float(cam.width) - 0.5)
+    v_off = sensor_h * ((cam.cy + 0.5) / float(cam.height) - 0.5)
     return {
         "horizontal_fov_deg": round(math.degrees(2 * math.atan(cam.width / (2.0 * cam.fx))), 5),
         "vertical_fov_deg": round(math.degrees(2 * math.atan(cam.height / (2.0 * cam.fy))), 5),
         "sensor_width_mm": SENSOR_WIDTH_MM,
-        "sensor_height_mm": round(cam.height * focal / cam.fy, 6),
+        "sensor_height_mm": round(sensor_h, 6),
+        "sensor_horizontal_offset_mm": round(h_off, 6),
+        "sensor_vertical_offset_mm": round(v_off, 6),
+        "principal_point_px": [round(float(cam.cx), 4), round(float(cam.cy), 4)],
         "focal_length_mm": round(focal, 6),
         "aspect": round(cam.width / float(cam.height), 6),
         "resolution": [int(cam.width), int(cam.height)],
