@@ -5,7 +5,7 @@
 
 ## 현재 상태
 
-- **기준 브랜치**: `antigravity/p8-setup-and-features` (`main`은 `301c7e9` 유지, Claude 인페인트 WIP는 `wip/claude-inpaint` 브랜치에 보존) · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — ComfyUI 0.46 네이티브 3D 재생성(MoGe-2·TripoSplat 실생성 + P8 48GB 3D 모델 키트) 및 `bt comfy 3d` 통합 완료
+- **기준 브랜치**: `main` (및 `antigravity/p8-setup-and-features` 동기화 완료 · 구 `wip/claude-inpaint`는 인수·완성·머지 후 로컬/원격 삭제 종료) · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — Claude 미완료 인페인트 WIP(`far shell` + 화각 커버리지 마스크 정책) 인수·버그수정·실검증 완료, `main` 머지 및 재작업 방지 가드(`CLAUDE.md`) 반영
 - **실제 환경으로 검증 완료**
   - **ZED 2i 실촬영 완료(2026-12-18)**:
     - **CUDA 13.0.88** + **ZED SDK 5.6.1** + **TensorRT 10.13.3** + **`pyzed 5.6`** (`C:\Users\MFC\venvs\zed-bt`, Python 3.15.2) 설치 및 `ZED Diagnostic` GPU/CUDA 통과.
@@ -34,9 +34,13 @@
       - 최신 ComfyUI 0.46 코어 내장 3D 모델 12종(`moge2`, `triposplat`, `da3`, `sam3d_body`, `wan21_camera_1_3b`, `hunyuan3d_mv_turbo`, `hunyuan3d_2_1`, `trellis2_pixal3d`, `ultratex`, `wan22_camera_14b`, `flux_fill_dev`, `sv3d`) 조사·URL HTTP-200 검증 → `setup/manifest_3d_models.json` + `setup/install_comfy_3d_models.ps1` + `setup/README_COMFY_3D_MODELS.md` 구축.
       - `bt comfy 3d` CLI 및 API 워크플로(`moge_3d_api.json`, `triposplat_3dgs_api.json`, `hunyuan3d_mv_api.json`) 구현 + 실서버 3종 스키마 통과.
       - **RTX 3070 8GB 실생성 검증**: `moge2`(`zed_live_test` → 2.96 MB `.glb` + 고밀도 깊이·법선, **4.84초**), `triposplat` + `birefnet`(`demo` → 262,144 가우시안 `.ply` 17.83 MB + 360° 12시점 렌더, **43.07초**, OOM 0건).
-  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 181 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
-- **보존된 Claude WIP 브랜치 (`wip/claude-inpaint`)**
-  - Claude가 작업 중 멈춘 3개 파일(`bt/comfy_stage.py`, `bt/comfy_workflows.py`, `comfy/workflows/inpaint_api.json` — `far shell` + `--outside` 정책)은 `origin/wip/claude-inpaint`(`ebe6cd5`)에 원형 그대로 백업됨.
+    - **ComfyUI 인페인트 마스크 정책 완성 (`wip/claude-inpaint` 인수·버그수정·실검증, 2026-12-18)**:
+      - 구 `wip/claude-inpaint`(`ebe6cd5`)의 **원거리 쉘(Far Shell)** (`build_shell`, `shell_region`, `--shell-depth`, `--no-shell`) + **화각 커버리지 정책** (`coverage_mask`, `hole_depth_hint`, `classify_holes`, `--outside fill|ai|keep`) + **반환각 배경 연장 프롬프트**를 `bt/comfy_stage.py`·`bt/comfy_workflows.py`·`comfy/workflows/{inpaint,flux_fill}_api.json`에 완전 통합.
+      - 미완료 원인이었던 2가지 결함 수정: (1) `InpaintScene.render()` 1차 `splat=1`이 `d==0` 경계로 1px 번지던 halo를 `real_core = erode(~holes, 1)`로 해결(`yaw=0` 원본 일치율 `0.9699 → 0.9960`, 짧은 `--shell-depth 0.5m`에서도 실물 기하 우선권 유지), (2) `_inpaint_point_cloud`에서 `island_erosions`를 `filter_depth_edges` 이전 원본 유효 깊이에 먼저 적용하고 기본 `--edge-jump`를 `0.10`(`RENDER_DEPTH_TOL` 일치)으로 조정해 기울어진 바닥 연쇄 삭제 해소.
+      - 전용 단위 테스트 4건 추가 및 실제 `D:\ComfyUI`(RTX 3070) 실생성 육안 검증 완료: `demo`(SD1.5, 5시점 **43.33초**, `yaw=0°` 0.0% / `±30°` 4.5~4.7%·환각 0건), 실물 `zed_live_test`(`--backend auto`→LaMa, 5시점 **8.91초**, `yaw=0°` 0.0%·결손 26.8% 원본 RGB 유지, `yaw=-30°` 4.3%).
+      - `CLAUDE.md`에 **재작업 금지(Anti-Duplication Guard)** 추가 및 `wip/claude-inpaint` 로컬/원격 브랜치 종료(삭제).
+  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 185 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
+- **구 Claude WIP 브랜치 (`wip/claude-inpaint`) 상태**: **완료·통합·삭제됨** (`ebe6cd5`의 모든 변경을 버그 수정·테스트·실검증까지 마쳐 `main`에 통합했으며, 중복 작업을 막기 위해 로컬/원격 브랜치를 삭제하고 `CLAUDE.md`에 재작업 금지 가드를 추가함).
 - **아직 실물 미검증**
   - **ZED 2i USB 3.0 고해상도(HD720/HD1080) 촬영**: 현재 케이블이 USB 2.0으로 폴백 → USB 3.0 정품 케이블 교체 후 고해상도 촬영 및 인물이 프레임에 들어온 상태의 `BODY_38`→마네킹 실촬영 검증 필요.
   - **FLUX.1 Fill [dev] & SV3D 실생성**: 워크플로 스키마 검증은 완료, 모델 파일은 HF 라이선스 동의 후 다운로드 필요(특히 FLUX.1 Fill은 ThinkStation P8 48GB에서 실행 예정).
@@ -49,10 +53,9 @@
 
 1. **ZED 2i USB 3.0 케이블 교체 후 고해상도 + 실인물 `BODY_38`→UE5 마네킹 엔드투엔드 테스트**
    - `C:\Users\MFC\venvs\zed-bt\Scripts\python.exe -m bt capture --out captures/take01 --seconds 3 --resolution HD720 --fps 60 --body BODY_38 --matte auto-fixed --stream-save`
-2. **ThinkStation P8 (48GB)에서 FLUX.1 Fill [dev] & SV3D 모델 배치 및 실생성 검증**
-   - HF 라이선스 동의 후 `flux1-fill-dev.safetensors`(+ `ae`, `clip_l`, `t5xxl_fp16`) → `python -m bt comfy inpaint --backend flux-fill`
-   - `sv3d_u/p.safetensors` → `python -m bt comfy sv3d`로 `SV3D_YAW_SIGN` 확정
-3. **브랜치 통합/리뷰**: `antigravity/p8-setup-and-features` 리뷰·`main` 머지 및 필요 시 `wip/claude-inpaint`의 `far shell` 아이디어(1px halo 수정 후) 통합.
+2. **ThinkStation P8 (48GB) 이전 후 48GB 3D 모델 팩 & FLUX.1 Fill [dev] / SV3D 실생성 검증**
+   - `powershell -NoProfile -ExecutionPolicy Bypass -File .\setup\install_comfy_3d_models.ps1 -ComfyDir D:\ComfyUI -Profile p8_48gb`
+   - HF 라이선스 동의 후 `-IncludeGated`로 `flux1-fill-dev.safetensors` · `sv3d_u/p.safetensors` 배치 → `bt comfy inpaint --backend flux-fill`, `bt comfy sv3d`(`SV3D_YAW_SIGN` 확정)
 
 ## 열린 질문 / 결정 필요
 
@@ -64,6 +67,23 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `antigravity/p8-setup-and-features` → `main` 머지 · Claude 인페인트 WIP 인수·완성·실검증 및 중복 작업 방지
+- **요약**: 사용자 요청으로 Claude가 주간 사용량 한도로 중단했던 `wip/claude-inpaint`(`ebe6cd5`)을 분석·인수해 버그 수정, 전용 단위 테스트, 실제 GPU 육안 검증까지 완성하고, `main`에 `--no-ff` 머지한 뒤 구 WIP 브랜치를 종료하고 `CLAUDE.md`에 재작업 금지 가드를 추가했습니다.
+  1. **마스크 정책 통합 (`bt/comfy_stage.py`, `bt/comfy_workflows.py`, `comfy/workflows/{inpaint,flux_fill}_api.json`)**:
+     - `default_shell_depth`, `shell_region`, `build_shell`, `coverage_mask`, `hole_depth_hint`, `classify_holes`, `InpaintScene`, CLI `--outside fill|ai|keep` · `--shell-depth` · `--no-shell` 및 반환각 배경 연장 프롬프트를 기존 멀티 백엔드(`--backend auto|sd15|lama|flux-fill`) 및 스테레오 잡음 필터와 완전 통합.
+  2. **결함 2건 근본 해결**:
+     - `InpaintScene.render()` 1px `splat=1` 경계 번짐(halo)을 `real_core = erode(~holes, 1)`(정확한 `splat=0` 히트의 모폴로지 클로징)으로 해결 — `yaw=0` 일치율 `0.9699 → 0.9960`(640×360), 짧은 `--shell-depth 0.5m` 회전 시점에서도 실물 기하 100% 우선.
+     - `_inpaint_point_cloud`에서 `island_erosions`를 `filter_depth_edges` 전 원본 유효 깊이에 선적용하고 기본 `--edge-jump`를 `0.10`(`RENDER_DEPTH_TOL` 일치)으로 조정해 기울어진 바닥면 연쇄 손실 해소.
+  3. **테스트 & 실제 GPU(RTX 3070, `D:\ComfyUI` 0.46) 육안 검증**:
+     - 전용 단위 테스트 4건 추가(`test_shell_region_and_default_shell_depth`, `test_coverage_mask_and_classify_holes`, `test_inpaint_scene_far_shell_halo_fix_and_short_shell_depth`, `test_inpaint_cli_mask_policy_options`) → `tests/test_comfy.py` **38/38 통과**.
+     - `captures/demo` SD1.5 5시점 **43.33초**: `yaw=0°` 마스크 0.0%(AI 생략, 하늘 1px halo 0건), `yaw=±30°` AI 마스크 4.5~4.7%(화각 밖 28.2% 자연 확산, 환각 물체 0건 육안 확인).
+     - 실물 ZED 2i `captures/zed_live_test` `--backend auto`→LaMa 5시점 **8.91초**: `yaw=0°` 마스크 0.0%(결손 26.8%인 검은 재킷·모니터 원본 RGB 선명 보존), `yaw=-30°` AI 마스크 4.3%·플라잉 픽셀 0건 육안 확인.
+  4. **중복 작업 방지 & 브랜치 정리**: `CLAUDE.md` 최상단에 **완료된 작업 — 재작업 금지(Anti-Duplication Guard)** 섹션 추가, `antigravity/p8-setup-and-features`를 `main`에 `--no-ff` 머지 후 `wip/claude-inpaint` 로컬·원격 브랜치 삭제.
+- **변경 파일**: `bt/comfy_stage.py`, `bt/comfy_workflows.py`, `comfy/workflows/inpaint_api.json`, `comfy/workflows/flux_fill_api.json`, `tests/test_comfy.py`, `CLAUDE.md`, `README.md`, `HANDOFF.md`
+- **테스트**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 185 passed, `node` 20 passed, Python 3.8 AST 통과).
+- **규약 변경**: 없음(기존 `DESIGN.md` 규약 유지; `comfy inpaint`의 `mask_policy` 및 `--outside`/`--shell-depth`/`--no-shell`은 하위 호환 확장).
+- **다음 작업자에게 (특히 Claude)**: `301c7e9` 기준 계획 항목과 구 `wip/claude-inpaint` 작업은 **전부 완료되어 `main`에 머지됨**. 절대 재작업하지 말고, 남은 하드웨어 의존 항목(USB 3.0 케이블 교체 후 고해상도 실촬영, ThinkStation P8 48GB 모델 실행)만 진행하세요.
 
 ### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `antigravity/p8-setup-and-features` · ComfyUI 0.46 네이티브 3D 재구성(MoGe-2·TripoSplat 실검증 + P8 48GB 3D 모델 키트)
 - **요약**: ComfyUI 0.46 코어에 기본 내장된 최신 로컬 3D 영역 재생성 모델들을 리서치·URL 검증하고, 8GB 현재 PC용 2종(`MoGe-2`, `TripoSplat 3DGS + BiRefNet`)을 실제 다운로드해 RTX 3070 8GB에서 실생성 검증했으며, ThinkStation P8(48GB)용 플래그십 3D 모델(TRELLIS.2/Pixal3D 싱글·멀티뷰, Hunyuan3D 2.0-mv-turbo/2.1, UltraTex, Wan 2.2 Fun Camera 14B, SAM 3D Body 등)까지 원클릭 설치 키트와 CLI로 git에 반영했습니다.

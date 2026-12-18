@@ -154,7 +154,10 @@ python -m bt comfy inpaint --take captures/take01 --backend sd15 --views 9
 python -m bt comfy inpaint --take captures/take01 --backend flux-fill --views 9
 ```
 
-- 스테레오 깊이 경계 잡음과 빈 구멍 속 고립된 플라잉 픽셀 점은 투영 전에 자동 필터링됩니다(`--edge-jump 0.04 --island-erosions 2`, `0`으로 해제 가능).
+- **마스크 정책 (실제 가림 영역만 AI에 전달)**:
+  - **원거리 쉘(Far Shell)**: 깊이가 없는 원본 픽셀(하늘·유리·사거리 밖·어두운 물체 등)을 AI 구멍으로 비우지 않고 원거리 평면(기본 카메라 유효 깊이 95백분위수 × 1.5, `--shell-depth M`, `--no-shell`)에 원본 색상 그대로 투영합니다. 실물 기하는 짧은 `--shell-depth`에서도 항상 쉘보다 우선하며, 1px `splat=1` 경계 번짐도 자동 회수됩니다.
+  - **화각 커버리지(`--outside`)**: 가상 카메라 회전으로 어떤 원본 카메라 화각에도 들어오지 않은 영역은 가림 구멍이 아닙니다. `--outside fill`(기본: 로컬 push-pull 확산으로 AI 환각 물체 0건), `--outside ai`(기존처럼 AI가 채움), `--outside keep`(검정 유지) 중 선택할 수 있습니다.
+  - 스테레오 깊이 고립 잡음과 경계 플라잉 픽셀은 투영 전에 자동 필터링됩니다(`--edge-jump 0.10 --island-erosions 2`, `0`으로 해제 가능).
 
 ```powershell
 python -m bt comfy sv3d --take captures/take01
@@ -183,10 +186,10 @@ python -m bt comfy 3d --take captures/ring4 --model hunyuan3d-mv                
 - `sd15`, `flux-fill`, `sv3d`는 모두 **ComfyUI 기본 노드**만 사용하며, `lama`는 `Acly/comfyui-inpaint-nodes`를 사용합니다.
 - **실제 `D:\ComfyUI` 0.46.0 서버(Python 3.11.8, `torch 2.14.1+cu130`, RTX 3070 8GB) 검증 완료**:
   - 7개 API 워크플로(`sd15`, `lama`, `flux-fill`, `sv3d`, `moge2`, `triposplat`, `hunyuan3d-mv`) 전부 실서버 `GET /object_info` 스키마·링크 검증 통과.
-  - **`--backend auto` → `lama` 실생성 통과**: `captures/demo` 5시점 ~11.2초, 실촬영 `captures/zed_live_test` 9시점 **9.06초**(시점당 ~1.0초) — 깊이 고립 잡음 제거(`--edge-jump 0.04 --island-erosions 2`) 적용 후 벽면 플라잉 픽셀 점 0건·환각 객체 0건 육안 확인.
+  - **`--backend auto` → `lama` 실생성 통과**: `captures/demo` 5시점 ~11.2초, 실촬영 `captures/zed_live_test` 5시점 **8.91초**(원거리 쉘 + `--outside fill` 적용 후 `yaw=0°` 마스크 0.0%·깊이 결손 26.8% 원본 RGB 선명 유지, `yaw=-30°` AI 마스크 4.3%·벽면 플라잉 픽셀 점 0건·환각 객체 0건 육안 확인).
+  - **`--backend sd15` 실생성 통과 (새 마스크 정책 적용)**: `captures/demo` 5시점 **43.33초** — `yaw=0°` 마스크 0.0%(AI 생략, 하늘 1px halo 0건), `yaw=±30°` AI 마스크 **4.5~4.7%**(피사체 뒤 실제 가림 구멍만 AI가 채움, 화각 밖 환각 물체 0건 육안 확인).
   - **`bt comfy 3d --model moge2` 실생성 통과**: 실촬영 `captures/zed_live_test` 프레임 → **4.84초**, 2.96 MB 텍스처 `.glb` + 고밀도 깊이·법선 맵 생성(ZED 스테레오 결손 영역까지 복원).
   - **`bt comfy 3d --model triposplat` 실생성 통과**: `captures/demo` 단일 프레임 + BiRefNet → **43.07초**(8GB OOM 없음), **262,144개 가우시안 `.ply`(17.83 MB)** + 360° 12시점 렌더(`triposplat_360.mp4`) 생성·육안 확인.
-  - `--backend sd15` 실생성 확인(`sd-v1-5-inpainting.ckpt`, demo 5시점 28초).
   - P8 48GB 전용 모델(`hunyuan3d-mv`, `hunyuan3d-2.1`, `trellis2/pixal3d`, `ultratex`, `wan22_camera_14b`, `flux_fill_dev`, `sv3d`)은 [setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)로 원클릭 설치 가능.
 
 ## 4. 언리얼 엔진
@@ -310,14 +313,14 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 - **동기화**: ZED 2i 여러 대는 하드웨어 동기화가 없어 약 1프레임 오차가 생길 수 있습니다.
 - **속도**: RT 360은 15~20초 안에 나오지만, 이 프로토타입은 PNG 저장 후 오프라인으로 처리합니다(인페인트는 시점당 수 초~수십 초).
 - **실물 미검증**: ZED 2i USB 3.0 고해상도(HD720/HD1080) 촬영(현재 USB 2.0 케이블 폴백 → `VGA 15fps`만 실검증 완료), SV3D(모델 미설치).
-- **AI 채우기 품질**: SD1.5는 원래 화각 밖의 넓은 빈 영역에 엉뚱한 물체를 그립니다. 마스크를 피사체 주변 구멍으로 제한하고(WIP 진행 중), `big-lama.pt`나 P8의 FLUX.1 Fill로 올리는 것이 다음 과제입니다. 아래 검증 현황 표를 참고하세요.
+- **AI 채우기 품질**: 원거리 쉘 + 화각 커버리지 정책(`--outside fill`) + 배경 연장 프롬프트 개선으로 SD1.5/LaMa의 화각 밖 환각 문제를 해결했습니다(실물 GPU 검증 완료). ThinkStation P8(48GB)에서는 `FLUX.1 Fill [dev]`와 `TRELLIS.2`/`Hunyuan3D` 등 대형 로컬 3D 모델로 추가 고품질화가 가능합니다. 아래 검증 현황 표를 참고하세요.
 - 다음 후보: 실물 ZED 2i 촬영 후 전 단계 재검증, `zed-UE5` Live Link 실시간 프리뷰, 4DGS 학습기(gsplat/4DGaussians) 연동, MV-Performer류 다시점 생성 모델.
 
 ## 검증 현황 (2026-12-18 기준, 이 표는 실제 검증이 늘어날 때마다 갱신)
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
-| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 181개 + `node` 20개 통과, Python 3.8 AST 통과) |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 185개 + `node` 20개 통과, Python 3.8 AST 통과) |
 | 환경 진단·USB 2.0 폴백 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·ZED 2i USB 2.0 폴백 허브 감지 + 실물 ZED 2i `--usb2-fallback` (`HD720→VGA@15`) 5프레임 실촬영 통과 |
 | 멀티 ZED 성능 (`capture_zed.py`) | ✅ | pytest 53개 통과 + **실물 ZED 2i에서 `--stream-save`·`--matte auto-fixed`·`--body BODY_38`·`--usb2-fallback` 실검증 통과** |
 | **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 5개 통과 + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |
@@ -325,7 +328,7 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 | 브라우저 뷰어 (`viewer/` + `bt view`) | ✅ | `bt view` 로컬 서버 + 실제 브라우저 검증: 실물 ZED 2i 30프레임 + LaMa 9시점, 실시간 깊이 클리핑, AI 원본/마스크 비교, 3D 시점 연동, REC 버튼, 콘솔 오류 0건 |
 | **언리얼 5.8.4 (임포트·오프셋·마네킹·MRQ·ZED)** | ✅ | `D:\UnrealProjects58\ZedBulletTime` 실제 에디터 실행: 합성 `demo` 마네킹+MRQ + **실물 ZED 2i(`zed_live_test`) 주점 오프셋 반영 임포트 + MRQ 1280×720 실GPU PNG 렌더 육안 검증**, `ZEDLiveLink`(66에셋) + `Stereolabs zed-UE5 v5.6.0`(292에셋) 빌드·로드 |
 | glTF 규격 | ✅ | Khronos 공식 glTF Validator: 오류 0, 경고 0 (1대와 4대 GLB 모두) |
-| **ComfyUI 멀티 백엔드 (`auto`/`sd15`/`lama`/`flux-fill`)** | ✅ | `D:\ComfyUI` 0.46.0 실서버: 4종 워크플로 스키마 검증 통과. **`--backend auto` → `lama` 실생성(`zed_live_test` 9시점 9.06초, 깊이 고립 잡음 제거 후 플라잉 픽셀·환각 0)** · `sd15` 실생성 통과. `flux-fill`은 P8 48GB 모델 배치 후 즉시 실행 가능 |
+| **ComfyUI 멀티 백엔드 & 마스크 정책 (`auto`/`sd15`/`lama`/`flux-fill`)** | ✅ | `D:\ComfyUI` 0.46.0 실서버: 4종 워크플로 스키마 통과 + 원거리 쉘·화각 커버리지(`--outside fill`)·1px halo 수정 실검증: **`sd15`(`demo` 5시점 43.3초, `yaw=0` 0% / `±30°` 4.5~4.7%, 환각 0건)** · **`--backend auto`→`lama`(`zed_live_test` 5시점 8.9초, 결손 26.8% 원본 RGB 보존, 플라잉 픽셀 0건)**. `flux-fill`은 P8 48GB 모델 배치 후 즉시 실행 가능 |
 | **ComfyUI 네이티브 3D 재구성 (`bt comfy 3d`)** | ✅ | `D:\ComfyUI` 0.46.0 RTX 3070 8GB 실생성 통과: **MoGe-2**(`zed_live_test` → 2.96 MB `.glb` + 깊이/법선, **4.84초**), **TripoSplat 3DGS + BiRefNet**(`demo` → 262K `.ply` 17.83 MB + 360° 12시점, **43.07초**), **Hunyuan3D 2.0 MV** 실서버 스키마 검증 + P8 48GB 3D 모델 원클릭 키트([setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)) 준비 완료 |
 | ComfyUI SV3D | ⏳ | `sv3d_u/p` 모델 미설치(HF 라이선스 동의 필요) |
 | Python 3.8~3.15 호환 | ✅ | Python 3.8 AST 통과 · ZED SDK 5.6.1 + `pyzed 5.6` Python 3.15.2(`C:\Users\MFC\venvs\zed-bt`) 실구동 검증 완료 |
@@ -338,7 +341,7 @@ bt/            파이프라인 (python -m bt ...)
   bundle.py geometry.py timeline.py matte.py mock_capture.py   ← 코어
   doctor.py                                                    ← PC 환경·GPU·ZED USB·ComfyUI·UE5·FFmpeg 진단
   capture_zed.py                                               ← ZED 2i (병렬 grab, 스트리밍 저장, 멀티 SVO, USB 2.0 폴백)
-  comfy_client.py comfy_workflows.py comfy_stage.py            ← ComfyUI (auto/lama/sd15/flux-fill/sv3d, 깊이 잡음 필터)
+  comfy_client.py comfy_workflows.py comfy_stage.py            ← ComfyUI (auto/lama/sd15/flux-fill/sv3d/3d, far-shell·커버리지 마스크)
   export_web.py preview.py                                     ← 브라우저 뷰어용 데이터 + 로컬 미리보기 서버 (bt view)
   export_video.py                                              ← 불릿타임·AI 비교·MRQ PNG → MP4/WebM/GIF/WebP 출력
   gltf.py body_retarget.py export_unreal.py                    ← 언리얼 + 마네킹 리타게팅용
