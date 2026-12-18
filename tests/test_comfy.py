@@ -609,3 +609,116 @@ def test_3d_reconstruct_moge2_triposplat_and_hunyuan3d_mv(tmp_path):
         assert (hy_dir / "mesh.glb").is_file()
         for slot in ("front", "left", "back", "right"):
             assert (hy_dir / ("input_%s.png" % slot)).is_file()
+
+
+def test_shell_region_and_default_shell_depth():
+    # Fallback when no valid depth exists
+    empty = np.zeros((20, 30), np.float32)
+    assert comfy_stage.default_shell_depth(empty) == comfy_stage.SHELL_FALLBACK_M
+    # 1.5 x p95 of valid depth
+    d = np.full((30, 40), 4.0, np.float32)
+    d[:8, :] = 0.0  # sky band touching top border -> kept whole by shell_region
+    d[18:20, 15:17] = 0.0  # 2x2 sensor dropout on real surface -> dropped from shell
+    d[25, 30] = np.nan  # 1x1 NaN dropout -> dropped from shell
+    assert abs(comfy_stage.default_shell_depth(d) - 6.0) < 1e-4
+    reg = comfy_stage.shell_region(d)
+    assert reg[:8, :].all()  # sky band preserved all the way to border
+    assert not reg[18:20, 15:17].any() and not reg[25, 30]  # sensor dropouts excluded
+
+
+def test_coverage_mask_and_classify_holes(tmp_path):
+    from bt.geometry import orbit_from_reference
+    t1 = generate(tmp_path / "c1", frames=1, cameras=1, width=96, height=54)
+    cam = t1.cameras[0]
+    cov0 = comfy_stage.coverage_mask([cam], [12.0], cam.pose, cam.fx, cam.fy, cam.cx, cam.cy, 96, 54)
+    assert cov0.all()
+    pose30 = orbit_from_reference(cam.pose, t1.pivot, 30.0, 0.0)
+    cov30 = comfy_stage.coverage_mask([cam], [12.0], pose30, cam.fx, cam.fy, cam.cx, cam.cy, 96, 54)
+    assert 0.3 < cov30.mean() < 0.95  # orbited view leaves an out-of-FOV strip
+
+    # classify_holes: disocclusion inside coverage vs out-of-FOV strip
+    h, w = 40, 60
+    rgb = np.full((h, w, 3), 140, np.uint8)
+    holes = np.zeros((h, w), bool)
+    holes[12:26, 22:34] = True  # disocclusion inside coverage
+    holes[:, :10] = True  # out-of-FOV strip on left
+    rgb[holes] = 0
+    cov = np.ones((h, w), bool)
+    cov[:, :10] = False
+
+    base_f, mask_f, ai_f, out_f = comfy_stage.classify_holes(rgb, holes, cov, outside="fill")
+    assert ai_f[18, 28] and not ai_f[18, 4] and out_f[18, 4]
+    assert not mask_f[18, 4] and (base_f[18, 4] > 120).all()  # diffused smoothly, not black
+
+    base_k, mask_k, ai_k, out_k = comfy_stage.classify_holes(rgb, holes, cov, outside="keep")
+    assert not mask_k[18, 4] and (base_k[18, 4] == 0).all() and out_k[18, 4]
+
+    _, mask_a, ai_a, out_a = comfy_stage.classify_holes(rgb, holes, cov, outside="ai")
+    assert ai_a[18, 28] and ai_a[18, 4] and mask_a[18, 4] and out_a[18, 4]
+
+    with pytest.raises(comfy_stage.UsageError):
+        comfy_stage.classify_holes(rgb, holes, cov, outside="bogus")
+
+
+def test_inpaint_scene_far_shell_halo_fix_and_short_shell_depth(tmp_path):
+    from bt.geometry import filter_depth_edges, orbit_from_reference
+    t = generate(tmp_path / "sh", frames=2, width=192, height=108)
+    cam = t.cameras[0]
+    rgb_gt = t.read_rgb("cam0", 1)
+    d = t.read_depth_m("cam0", 1)
+    edges = dilate(filter_depth_edges(d, 0.04) != d, 2)
+
+    # Default shell at yaw=0: sky drawn with real colour, 1 px halo reclaimed cleanly
+    sc = comfy_stage.InpaintScene(t, 1)
+    rgb, _, holes, shell_px = sc.render(cam.pose, cam, 192, 108)
+    assert shell_px.mean() > 0.12
+    same = np.all(rgb == rgb_gt, axis=2)[~holes & ~edges]
+    assert same.mean() > 0.99
+
+    # Even with a very short --shell-depth (0.5 m, closer than every real surface), real geometry wins
+    sc_short = comfy_stage.InpaintScene(t, 1, shell_depth=0.5, island_erosions=0, edge_jump=0.0)
+    rgb_s, _, _, shell_s = sc_short.render(cam.pose, cam, 192, 108)
+    valid_inner = (d > 0) & ~edges
+    assert not shell_s[valid_inner].any()
+    assert np.all(rgb_s == rgb_gt, axis=2)[valid_inner].mean() > 0.99
+    # Also on an orbited view where the 0.5 m shell sweeps across real geometry: real still wins
+    pose20 = orbit_from_reference(cam.pose, t.pivot, 20.0, 0.0)
+    sc_noshell = comfy_stage.InpaintScene(t, 1, draw_shell=False, island_erosions=0, edge_jump=0.0)
+    rgb_r, _, holes_r, _ = sc_noshell.render(pose20, cam, 192, 108)
+    rgb_s20, _, _, shell_s20 = sc_short.render(pose20, cam, 192, 108)
+    real_core20 = erode(~holes_r, 1)
+    assert not shell_s20[real_core20].any()
+    assert np.array_equal(rgb_s20[real_core20], rgb_r[real_core20])
+
+
+def test_inpaint_cli_mask_policy_options(tmp_path, capsys):
+    t = generate(tmp_path / "pol", frames=2, width=128, height=72)
+    out = t.root / "bullet" / "inpaint"
+
+    # Default: shell ON, outside=fill
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=-30,0,30", "--dry-run"]) == 0
+    idx_fill = json.loads((out / "index.json").read_text(encoding="utf-8"))
+    assert idx_fill["mask_policy"]["outside"] == "fill" and idx_fill["mask_policy"]["shell"] is True
+    assert idx_fill["views"][1]["mask_frac"] < 0.01  # yaw=0 has sky on shell, almost no AI mask
+    assert idx_fill["views"][1]["shell_frac"] > 0.1
+    assert idx_fill["views"][0]["outside_frac"] > 0.03
+
+    # --outside ai expands mask to include out-of-FOV strips
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=-30,0,30", "--outside", "ai", "--dry-run"]) == 0
+    idx_ai = json.loads((out / "index.json").read_text(encoding="utf-8"))
+    assert idx_ai["views"][0]["mask_frac"] > idx_fill["views"][0]["mask_frac"] + 0.02
+
+    # --outside keep leaves outside holes black in render_000.png
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=-30", "--outside", "keep", "--dry-run"]) == 0
+    r_keep = load(out / "render_000.png")
+    assert (r_keep.sum(axis=2) == 0).mean() > 0.02
+
+    # --no-shell turns off far shell -> sky becomes holes again
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=0", "--no-shell", "--dry-run"]) == 0
+    idx_noshell = json.loads((out / "index.json").read_text(encoding="utf-8"))
+    assert idx_noshell["mask_policy"]["shell"] is False and idx_noshell["views"][0]["shell_frac"] == 0.0
+    assert idx_noshell["views"][0]["mask_frac"] > 0.1
+
+    # Invalid --shell-depth fails cleanly
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=0", "--shell-depth", "0", "--dry-run"]) == 2
+    assert "--shell-depth must be > 0" in capsys.readouterr().err

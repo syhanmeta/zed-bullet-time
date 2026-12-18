@@ -5,8 +5,15 @@
     python -m bt comfy dump-workflows [--out comfy/workflows]
 
 inpaint: freeze a frame, render novel views of the fused RGB-D point cloud along the
-bullet-time plan, fill tiny speckle holes locally, and let an SD inpainting checkpoint
+bullet-time plan, fill tiny speckle holes locally, and let an SD/LaMa/FLUX Fill backend
 paint the real disocclusions. Output: <take>/bullet/inpaint/ (render/mask/view_###.png).
+  Mask policy (only real disocclusions go to the AI):
+  * far shell: source pixels WITHOUT depth (sky, beyond range, windows) are drawn as points on
+    a far plane (default 1.5 x the camera's 95th-percentile depth, --shell-depth, --no-shell)
+    with their real colours, under all real geometry, instead of becoming AI holes;
+  * coverage: a hole that no source camera saw (outside every field of view after the orbit)
+    is not a disocclusion: --outside fill (default, cheap local diffusion, no AI objects),
+    ai (old behaviour: AI paints it too) or keep (leave black).
 sv3d:    crop the subject onto white and let Stable Video 3D hallucinate a 21-view
 360 degree orbit. Output: <take>/bullet/sv3d/ (input.png, view_###.png).
 Both write index.json for the viewers. --dry-run needs no server.
@@ -54,6 +61,17 @@ RENDER_DEPTH_TOL = 0.1
 # usual right-handed spherical convention (azimuth CCW seen from above, as in Zero123/Objaverse
 # renders). If generated orbits play backwards against the depth sweep, flip this to -1.
 SV3D_YAW_SIGN = 1.0
+# Far shell for source pixels without depth (see build_shell): a plane at Z = SHELL_SCALE x the
+# SHELL_PERCENTILE-th percentile of the camera's valid depth (behind almost all real geometry).
+SHELL_SCALE = 1.5
+SHELL_PERCENTILE = 95.0
+SHELL_FALLBACK_M = 20.0  # a camera without any valid depth: ZED 2i maximum range
+# invalid-depth blobs that vanish after this many erosions are sensor drop-outs on real surfaces,
+# not sky; they stay holes (speckle fill) instead of flying out to the shell
+SHELL_MIN_EROSIONS = 2
+SPECKLE_EROSIONS = 2  # clean_holes: holes that vanish after 2 erosions are point-sparsity speckles
+MASK_GROW = 2  # AI mask = disocclusion holes dilated by 2 px
+OUTSIDE_POLICIES = ("fill", "ai", "keep")
 
 INPAINT_FILES = ("render_*.png", "mask_*.png", "view_*.png", "upload_*.png", "workflow_*.json", "index.json")
 SV3D_FILES = ("input.png", "view_*.png", "workflow.json", "index.json")
@@ -129,9 +147,9 @@ def _box3(img: np.ndarray) -> np.ndarray:
     return sum(p[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3)) / 9.0
 
 
-def pushpull_fill(rgb: np.ndarray, known: np.ndarray) -> np.ndarray:
-    """Cheap smooth fill of every unknown pixel (image pyramid push-pull). Known pixels unchanged."""
-    img = np.asarray(rgb, dtype=np.float32)
+def pushpull_float(img: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """push-pull fill of an HxWxC float image (unknown pixels smoothly interpolated, known kept)."""
+    img = np.asarray(img, dtype=np.float32)
     wgt = np.asarray(known, dtype=np.float32)
     pyr = [(img, wgt)]
     while not (wgt > 0).all() and max(wgt.shape) > 1:
@@ -147,7 +165,12 @@ def pushpull_fill(rgb: np.ndarray, known: np.ndarray) -> np.ndarray:
     for fine, fw in reversed(pyr[:-1]):
         up = _box3(np.repeat(np.repeat(img, 2, 0), 2, 1)[:fine.shape[0], :fine.shape[1]])
         img = fw[..., None] * fine + (1.0 - fw[..., None]) * up
-    out = np.clip(np.round(img), 0, 255).astype(np.uint8)
+    return img
+
+
+def pushpull_fill(rgb: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """Cheap smooth fill of every unknown pixel (image pyramid push-pull). Known pixels unchanged."""
+    out = np.clip(np.round(pushpull_float(rgb, known)), 0, 255).astype(np.uint8)
     k = np.asarray(known, bool)
     out[k] = np.asarray(rgb)[k]
     return out
@@ -220,6 +243,186 @@ def fit_result(ai: np.ndarray, padded_hw: Tuple[int, int], hw: Tuple[int, int]) 
     if ai.shape[:2] != (ph, pw):
         ai = np.asarray(Image.fromarray(ai).resize((pw, ph), LANCZOS), dtype=np.uint8)
     return np.ascontiguousarray(ai[:hw[0], :hw[1]])
+
+
+# ------------------------------------------- mask policy: far shell + coverage
+def default_shell_depth(depth_m: np.ndarray, scale: float = SHELL_SCALE,
+                        percentile: float = SHELL_PERCENTILE) -> float:
+    """Shell depth (m) of one camera: ``scale`` x the ``percentile``-th percentile of its valid depth."""
+    d = np.asarray(depth_m, dtype=np.float32)
+    v = d[np.isfinite(d) & (d > 0)]
+    if v.size == 0:
+        return SHELL_FALLBACK_M
+    return float(scale * np.percentile(v, percentile))
+
+
+def shell_region(depth_m: np.ndarray, min_erosions: int = SHELL_MIN_EROSIONS) -> np.ndarray:
+    """Source pixels drawn from the far shell: invalid depth in blobs that survive ``min_erosions``.
+
+    Big invalid regions are sky / beyond range / windows; isolated or thin ones are drop-outs on
+    real surfaces (they would fly out to the shell and land as wrong-coloured specks inside the
+    disocclusions behind them), so they stay ordinary holes. The image border counts as invalid,
+    so a sky band touching the top edge is kept whole.
+    """
+    d = np.asarray(depth_m, dtype=np.float32)
+    invalid = ~(np.isfinite(d) & (d > 0))
+    if min_erosions <= 0 or not invalid.any():
+        return invalid
+    return invalid & dilate(erode(invalid, min_erosions), min_erosions + 1)
+
+
+def build_shell(take: Take, frame: int, depth_m: Optional[float] = None, draw: bool = True):
+    """Far shell of every camera at ``frame``.
+
+    Returns ``(points world (N,3) float32, colours (N,3) uint8, cam_index (N,) int16, depths)``:
+    the shell_region() pixels of each camera unprojected onto the plane Z = its shell depth
+    (``depth_m`` for all cameras, else default_shell_depth) with their captured colours, and
+    the shell depth (m) used per camera (also when ``draw`` is False: coverage needs it).
+    """
+    pts_all, col_all, idx_all, depths = [], [], [], []
+    for ci, c in enumerate(take.cameras):
+        depth = take.read_depth_m(c.id, frame)
+        dist = float(depth_m) if depth_m else default_shell_depth(depth)
+        depths.append(dist)
+        region = shell_region(depth) if draw else None
+        if region is None or not region.any():
+            continue
+        pts, valid = unproject_depth(np.where(region, dist, 0.0).astype(np.float32), c.fx, c.fy, c.cx, c.cy)
+        pts_all.append(transform_points(c.pose, pts).astype(np.float32))
+        col_all.append(take.read_rgb(c.id, frame)[valid])
+        idx_all.append(np.full(len(pts), ci, dtype=np.int16))
+    if not pts_all:
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint8), np.zeros((0,), np.int16), depths
+    return np.concatenate(pts_all), np.concatenate(col_all), np.concatenate(idx_all), depths
+
+
+def coverage_mask(cameras: Sequence, depths: Sequence[float], world_from_cam: np.ndarray,
+                  fx: float, fy: float, cx: float, cy: float, width: int, height: int,
+                  depth_hint: Optional[np.ndarray] = None, near: float = 0.05) -> np.ndarray:
+    """Novel-view pixels that at least one source camera saw (bool HxW).
+
+    Each novel pixel's ray is cast to every source camera's shell plane (Z_src = its depth in
+    ``depths``) and counts as covered if it lands inside that camera's image: the same set as
+    forward-splatting every source pixel at the shell depth, but exact (no speckles to close).
+    With ``depth_hint`` (HxW novel-view Z, > 0 where known) a pixel must also be seen at that
+    depth: the scene in front of the shell has parallax, so at the left/right edge of a
+    translated view the true field-of-view border lies up to tens of px from the shell's border;
+    requiring both keeps out-of-view strips from being called disocclusions.
+    """
+    vs, us = np.mgrid[0:height, 0:width]
+    dirs = np.stack([(us - cx) / fx, (vs - cy) / fy, np.ones((height, width))], -1).reshape(-1, 3)
+    T = np.asarray(world_from_cam, dtype=np.float64)
+    dirs_w = dirs @ T[:3, :3].T  # unit novel-camera Z: the ray parameter t is the novel depth
+    hint = None if depth_hint is None else np.asarray(depth_hint, np.float64).reshape(-1)
+    covered = np.zeros(height * width, dtype=bool)
+
+    def inside(c, q: np.ndarray) -> np.ndarray:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u = c.fx * q[:, 0] / q[:, 2] + c.cx
+            v = c.fy * q[:, 1] / q[:, 2] + c.cy
+        return (q[:, 2] > near) & (u >= -0.5) & (u < c.width - 0.5) & (v >= -0.5) & (v < c.height - 0.5)
+
+    for c, dist in zip(cameras, depths):
+        Rs = np.asarray(c.pose, dtype=np.float64)[:3, :3]
+        a = Rs.T @ (T[:3, 3] - np.asarray(c.pose, dtype=np.float64)[:3, 3])  # novel centre, source frame
+        b = dirs_w @ Rs  # ray directions in the source frame
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (float(dist) - a[2]) / b[:, 2]
+        ok = np.isfinite(t) & (t > near)
+        seen = ok & inside(c, a + np.where(ok, t, 0.0)[:, None] * b)
+        if hint is not None:
+            known = hint > near
+            seen &= ~known | inside(c, a + np.where(known, hint, 0.0)[:, None] * b)
+        covered |= seen
+    return covered.reshape(height, width)
+
+
+def hole_depth_hint(depth: np.ndarray, holes: np.ndarray) -> np.ndarray:
+    """Rendered depth with holes smoothly filled from their surroundings (push-pull), for coverage."""
+    known = ~np.asarray(holes, bool) & (np.asarray(depth) > 0)
+    if not known.any():
+        return np.zeros(np.shape(depth), np.float32)
+    return pushpull_float(np.asarray(depth, np.float32)[..., None], known)[..., 0]
+
+
+def classify_holes(rgb: np.ndarray, holes: np.ndarray, coverage: Optional[np.ndarray],
+                   outside: str = "fill", small_erosions: int = SPECKLE_EROSIONS,
+                   mask_grow: int = MASK_GROW,
+                   island_erosions: int = 2) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Speckle fill, then split the remaining holes by field-of-view coverage.
+
+    Holes inside ``coverage`` are disocclusions (AI); holes outside it were never seen by any
+    source camera. Thin inside slivers along the coverage border (they vanish after
+    ``small_erosions`` erosions) count as outside. ``outside``: fill = push-pull diffusion into
+    the returned image, ai = they join the AI mask (old behaviour), keep = left black.
+    Returns ``(image, ai mask = dilate(ai holes, mask_grow), ai holes, outside holes)``;
+    outside holes are reported for every policy (for ``ai`` they are also in the AI holes).
+    """
+    if outside not in OUTSIDE_POLICIES:
+        raise UsageError("--outside must be one of %s" % ", ".join(OUTSIDE_POLICIES))
+    base, remaining, _ = clean_holes(rgb, holes, small_erosions, mask_grow, island_erosions=island_erosions)
+    if coverage is None:
+        inside = remaining
+    else:
+        inside = remaining & np.asarray(coverage, bool)
+        inside &= dilate(erode(inside, small_erosions), small_erosions + 1)
+    out = remaining & ~inside
+    ai_holes = remaining if outside == "ai" else inside
+    if outside == "fill" and out.any():
+        base = np.where(out[..., None], pushpull_fill(base, ~remaining), base).astype(np.uint8)
+    return base, dilate(ai_holes, mask_grow), ai_holes, out
+
+
+class InpaintScene:
+    """What every novel view of one frozen frame is rendered from: fused cloud + far shell."""
+
+    def __init__(self, take: Take, frame: int, shell_depth: Optional[float] = None,
+                 draw_shell: bool = True, edge_jump: float = 0.10, island_erosions: int = 2):
+        self.cameras = list(take.cameras)
+        self.island_erosions = int(island_erosions)
+        self.pts, self.cols, self.cam_idx = _inpaint_point_cloud(
+            take, frame, edge_jump=edge_jump, island_erosions=island_erosions)
+        self.shell_pts, self.shell_cols, self.shell_idx, self.shell_depths = build_shell(
+            take, frame, shell_depth, draw=draw_shell)
+        self.cam_pos = np.array([c.position for c in self.cameras])
+
+    def render(self, pose: np.ndarray, cam, width: int, height: int):
+        """-> (rgb uint8, depth float32, holes bool, shell_px bool): real points, then the shell in holes."""
+        # multi-camera: on a shared surface the camera closest to this view supplies the colour
+        cam_dist = np.linalg.norm(self.cam_pos - np.asarray(pose)[:3, 3], axis=1)
+        rgb, depth, holes = render_points(self.pts, self.cols, pose, cam.fx, cam.fy, cam.cx, cam.cy, width,
+                                          height, splat=1, depth_tol=RENDER_DEPTH_TOL,
+                                          priority=cam_dist[self.cam_idx])
+        shell_px = np.zeros_like(holes)
+        if len(self.shell_pts):
+            # separate pass so real geometry always wins even with a short --shell-depth.
+            # Real points use 3x3 splat=1, which spills a 1 px halo outward onto adjacent no-depth
+            # sky/shell pixels; erode(~holes, 1) is the morphological closing of exact splat=0 hits,
+            # keeping every direct real hit and 1 px interior crack while letting the shell reclaim
+            # the 1 px exterior halo cleanly.
+            srgb, sdepth, sholes = render_points(self.shell_pts, self.shell_cols, pose, cam.fx, cam.fy, cam.cx,
+                                                 cam.cy, width, height, splat=1, depth_tol=RENDER_DEPTH_TOL,
+                                                 priority=cam_dist[self.shell_idx])
+            real_core = erode(~holes, 1)
+            shell_px = ~real_core & ~sholes
+            rgb[shell_px] = srgb[shell_px]
+            depth[shell_px] = sdepth[shell_px]
+            holes = holes & ~shell_px
+        return rgb, depth, holes, shell_px
+
+    def coverage(self, pose: np.ndarray, cam, width: int, height: int,
+                 depth: Optional[np.ndarray] = None, holes: Optional[np.ndarray] = None) -> np.ndarray:
+        hint = None if depth is None or holes is None else hole_depth_hint(depth, holes)
+        return coverage_mask(self.cameras, self.shell_depths, pose, cam.fx, cam.fy, cam.cx, cam.cy,
+                             width, height, depth_hint=hint)
+
+    def view(self, pose: np.ndarray, cam, width: int, height: int, outside: str = "fill"):
+        """One novel view -> (image, AI mask, AI holes, outside holes, shell pixels); see classify_holes."""
+        rgb, depth, holes, shell_px = self.render(pose, cam, width, height)
+        cov = self.coverage(pose, cam, width, height, depth, holes)
+        base, mask, ai_holes, out_holes = classify_holes(
+            rgb, holes, cov, outside, island_erosions=self.island_erosions)
+        return base, mask, ai_holes, out_holes, shell_px
 
 
 # -------------------------------------------------------------- view plans
@@ -348,25 +551,26 @@ def _connect(args) -> ComfyClient:
     return client
 
 
-def _inpaint_point_cloud(take: Take, frame: int, edge_jump: float = 0.04, island_erosions: int = 2):
+def _inpaint_point_cloud(take: Take, frame: int, edge_jump: float = 0.10, island_erosions: int = 2):
     """Fuse take cameras at ``frame`` into world points, dropping stereo edge/island specks.
 
-    ``edge_jump`` drops flying pixels across depth discontinuities; ``island_erosions`` applies a
-    morphological opening to each camera's valid-depth mask so tiny isolated depth speckles
-    floating inside invalid regions (common on stereo cameras) are removed before unprojection
-    instead of projecting onto distant surfaces or surviving 3x3 point splatting.
+    ``island_erosions`` first applies a morphological opening to each camera's raw valid-depth
+    mask so tiny isolated depth speckles floating inside invalid regions (common on stereo
+    cameras) are removed before unprojection. ``edge_jump`` then drops flying pixels across
+    depth discontinuities (> 10% by default, matching RENDER_DEPTH_TOL so slanted floors stay
+    intact while foreground/background edge artefacts are removed).
     """
     if (not edge_jump or edge_jump <= 0) and (not island_erosions or island_erosions <= 0):
         return take_point_cloud(take, frame, stride=1)
     pts_all, col_all, idx_all = [], [], []
     for ci, cam in enumerate(take.cameras):
         depth = take.read_depth_m(cam.id, frame)
-        if edge_jump and edge_jump > 0:
-            depth = filter_depth_edges(depth, max_rel_jump=float(edge_jump))
         if island_erosions and island_erosions > 0:
             valid_d = np.isfinite(depth) & (depth > 0)
             kept_d = dilate(erode(valid_d, int(island_erosions)), int(island_erosions))
             depth = np.where(kept_d, depth, 0.0).astype(np.float32)
+        if edge_jump and edge_jump > 0:
+            depth = filter_depth_edges(depth, max_rel_jump=float(edge_jump))
         rgb = take.read_rgb(cam.id, frame)
         pts, valid = unproject_depth(depth, cam.fx, cam.fy, cam.cx, cam.cy, stride=1)
         if len(pts) == 0:
@@ -463,6 +667,13 @@ def run_inpaint(args) -> int:
     width = int(args.width or cam0.width)
     if width < 8:
         raise UsageError("--width must be >= 8")
+    outside = getattr(args, "outside", "fill")
+    shell_depth = getattr(args, "shell_depth", None)
+    draw_shell = not getattr(args, "no_shell", False)
+    if outside not in OUTSIDE_POLICIES:
+        raise UsageError("--outside must be one of %s" % ", ".join(OUTSIDE_POLICIES))
+    if shell_depth is not None and not shell_depth > 0:
+        raise UsageError("--shell-depth must be > 0 (metres)")
     height = max(8, int(round(width * cam0.height / float(cam0.width))))
     cam = cam0 if (width, height) == (cam0.width, cam0.height) else cam0.scaled(width, height)
 
@@ -474,7 +685,7 @@ def run_inpaint(args) -> int:
     flux_vae = getattr(args, "vae", DEFAULT_FLUX_VAE)
     flux_guidance = float(getattr(args, "flux_guidance", 30.0))
     weight_dtype = getattr(args, "weight_dtype", "default")
-    edge_jump = float(getattr(args, "edge_jump", 0.04))
+    edge_jump = float(getattr(args, "edge_jump", 0.10))
     island_erosions = int(getattr(args, "island_erosions", 2))
     if edge_jump < 0:
         raise UsageError("--edge-jump must be >= 0")
@@ -524,29 +735,28 @@ def run_inpaint(args) -> int:
 
     out_dir = Path(take.root) / "bullet" / "inpaint"
     _prepare_out(out_dir, INPAINT_FILES)
-    pts, cols, cam_idx = _inpaint_point_cloud(take, frame, edge_jump=edge_jump, island_erosions=island_erosions)
-    cam_pos = np.array([c.position for c in take.cameras])
-    if len(pts) == 0:
+    scene = InpaintScene(take, frame, shell_depth, draw_shell, edge_jump=edge_jump, island_erosions=island_erosions)
+    if len(scene.pts) == 0:
         raise UsageError("frame %d of %s has no valid depth" % (frame, take.root))
+    shell_depths = scene.shell_depths
     tag = _tag(take)
     print("[comfy] inpaint[%s] %s frame %d: %d views (%s), %dx%d, %s"
           % (backend, tag, frame, len(views), mode, width, height, "dry run" if args.dry_run else client.base_url))
+    print("  mask policy: shell %s, outside view -> %s"
+          % ("%s m" % "/".join("%.1f" % d for d in shell_depths) if draw_shell else "off", outside))
 
     entries = []
     for i, (yaw, pitch) in enumerate(views):
         pose = orbit_from_reference(cam0.pose, take.pivot, yaw, pitch)
-        # multi-camera: on a shared surface the camera closest to this view supplies the colour
-        prio = np.linalg.norm(cam_pos - pose[:3, 3], axis=1)[cam_idx]
-        rgb, _, holes = render_points(pts, cols, pose, cam.fx, cam.fy, cam.cx, cam.cy, width, height, splat=1,
-                                      depth_tol=RENDER_DEPTH_TOL, priority=prio)
-        base, remaining, mask = clean_holes(rgb, holes, island_erosions=island_erosions)
+        base, mask, ai_holes, out_holes, shell_px = scene.view(pose, cam, width, height, outside)
         rgba = upload_rgba(base, mask)
         upload_name = "bt_%s_f%06d_v%03d.png" % (tag, frame, i)
         used_ai = False
         if args.dry_run:
             _save(out_dir / ("upload_%03d.png" % i), rgba)
             _write_json(out_dir / ("workflow_%03d.json" % i), _build_wf(upload_name))
-            final = np.where(remaining[..., None], pushpull_fill(base, ~remaining), base)
+            unfilled = ai_holes | out_holes if outside == "keep" else ai_holes
+            final = np.where(ai_holes[..., None], pushpull_fill(base, ~unfilled), base)
         elif mask.any():
             stored = client.upload_image(png_bytes(rgba), upload_name)
             images = client.run(_build_wf(stored), timeout_s=args.timeout)
@@ -558,12 +768,15 @@ def run_inpaint(args) -> int:
         _save(out_dir / ("render_%03d.png" % i), base)
         _save(out_dir / ("mask_%03d.png" % i), mask.astype(np.uint8) * 255)
         _save(out_dir / ("view_%03d.png" % i), final)
-        frac = float(mask.mean())
-        print("  view %d/%d yaw %+7.2f pitch %+6.2f  mask %5.1f%%%s"
-              % (i + 1, len(views), yaw, pitch, 100 * frac, "  -> AI" if used_ai else ""))
+        frac, out_frac, shell_frac = float(mask.mean()), float(out_holes.mean()), float(shell_px.mean())
+        print("  view %d/%d yaw %+7.2f pitch %+6.2f  mask %5.1f%%  outside %5.1f%% (%s)  shell %5.1f%%%s"
+              % (i + 1, len(views), yaw, pitch, 100 * frac, 100 * out_frac, outside, 100 * shell_frac,
+                 "  -> AI" if used_ai else ""))
         entries.append({"file": "view_%03d.png" % i, "yaw_deg": round(yaw, 4), "pitch_deg": round(pitch, 4),
                         "render": "render_%03d.png" % i, "mask": "mask_%03d.png" % i,
-                        "mask_fraction": round(frac, 5), "ai": used_ai})
+                        "mask_fraction": round(frac, 5),  # = mask_frac (kept for older readers)
+                        "mask_frac": round(frac, 5), "outside_frac": round(out_frac, 5),
+                        "shell_frac": round(shell_frac, 5), "ai": used_ai})
 
     index = {
         "kind": "inpaint", "label": "ComfyUI inpaint (%s)" % backend if backend != "sd15" else "ComfyUI inpaint",
@@ -571,6 +784,18 @@ def run_inpaint(args) -> int:
         "views": entries, "source": take.name, "take_dir": tag,
         "server": client.base_url if client else None, "dry_run": bool(args.dry_run),
         "ckpt": ckpt, "seed": args.seed,
+        "mask_policy": {
+            "outside": outside, "shell": draw_shell,
+            "shell_depth_m": [round(d, 4) for d in shell_depths],
+            "shell_depth_rule": ("--shell-depth" if shell_depth else
+                                 "%g x p%g of valid depth per camera" % (SHELL_SCALE, SHELL_PERCENTILE)),
+            "shell_min_erosions": SHELL_MIN_EROSIONS, "speckle_erosions": SPECKLE_EROSIONS,
+            "island_erosions": island_erosions, "edge_jump": edge_jump, "mask_grow_px": MASK_GROW,
+            "coverage": "seen by a source camera at its shell depth and at the local scene depth",
+            "note": ("mask_frac = AI mask (disocclusions inside coverage, dilated); outside_frac = holes "
+                     "no source camera saw (handled by 'outside'); shell_frac = no-depth pixels drawn "
+                     "from the far shell"),
+        },
         "plan_meta": {"mode": mode, "orbit_deg": orbit_deg, "freeze_frame": frame,
                       "frame_count": take.frame_count, "fps": take.fps,
                       "orbit_frames": len(freeze), "pitch_deg": args.pitch,
@@ -851,7 +1076,7 @@ def register(subparsers) -> None:
     q.add_argument("--backend", choices=("auto",) + INPAINT_BACKENDS, default="sd15",
                    help="inpainting workflow: auto (best ready for GPU/server), sd15 (default), "
                         "lama (fast non-hallucinating big-lama.pt), or flux-fill (FLUX.1 Fill [dev] for 48GB)")
-    q.add_argument("--edge-jump", type=float, default=0.04,
+    q.add_argument("--edge-jump", type=float, default=0.10,
                    help="drop stereo flying pixels across depth jumps > ratio before rendering (0 disables)")
     q.add_argument("--island-erosions", type=int, default=2,
                    help="morphological opening radius to absorb isolated flying-pixel specks into holes (0 disables)")
@@ -868,6 +1093,16 @@ def register(subparsers) -> None:
     q.add_argument("--steps", type=int, default=None, help="sampling steps (default: 25 sd15 / 20 flux-fill)")
     q.add_argument("--cfg", type=float, default=None, help="CFG scale (default: 7.0 sd15 / 1.0 flux-fill)")
     q.add_argument("--grow-mask", type=int, default=None, help="mask expansion px (default: 8 sd15 / 4 lama)")
+    q.add_argument("--outside", choices=OUTSIDE_POLICIES, default="fill",
+                   help="holes no source camera saw (outside the field of view after the orbit): fill = "
+                        "cheap local diffusion (default, no AI objects), ai = AI paints them too (old "
+                        "behaviour), keep = leave black. Disocclusions always go to the AI")
+    q.add_argument("--shell-depth", type=float, default=None, metavar="M",
+                   help="depth (m) of the far shell that draws pixels without depth (sky, beyond range) "
+                        "with their real colour (default: %g x the p%g of each camera's valid depth)"
+                        % (SHELL_SCALE, SHELL_PERCENTILE))
+    q.add_argument("--no-shell", action="store_true",
+                   help="do not draw no-depth pixels from the far shell (they become holes)")
     _server_opts(q)
 
     q = sp.add_parser("sv3d", help="Stable Video 3D: hallucinated 21-view 360 orbit of the subject")

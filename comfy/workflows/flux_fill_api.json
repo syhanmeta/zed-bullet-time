@@ -41,7 +41,7 @@
   "5": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "seamless continuation of the surrounding scene, same lighting and colours, photorealistic, sharp, consistent perspective",
+      "text": "seamless continuation of the surrounding wall and floor, same colours and lighting, empty background, consistent perspective, photo",
       "clip": [
         "2",
         0

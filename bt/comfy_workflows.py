@@ -44,13 +44,16 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# The mask holds only disocclusions behind the subject (comfy_stage mask policy), so the fill is
+# background continuation: ask for more of the same wall/floor and steer away from new objects
+# (SD1.5 likes to invent lamps, rings and picture frames in empty areas).
 DEFAULT_INPAINT_PROMPT = (
-    "seamless continuation of the surrounding scene, same lighting and colours, "
-    "photorealistic, sharp, consistent perspective"
+    "seamless continuation of the surrounding wall and floor, same colours and lighting, "
+    "empty background, consistent perspective, photo"
 )
 DEFAULT_INPAINT_NEGATIVE = (
-    "people, person, extra limbs, duplicate, text, watermark, logo, frame, border, "
-    "blurry, smeared, artifacts, low quality"
+    "people, person, extra limbs, duplicate, new object, furniture, lamp, ceiling light, ring, "
+    "picture frame, window, text, watermark, logo, frame, border, blurry, smeared, artifacts, low quality"
 )
 INPAINT_BACKENDS = ("sd15", "lama", "flux-fill")
 DEFAULT_SD15_CKPT = "sd-v1-5-inpainting.ckpt"

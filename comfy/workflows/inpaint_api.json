@@ -20,7 +20,7 @@
   "3": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "seamless continuation of the surrounding scene, same lighting and colours, photorealistic, sharp, consistent perspective",
+      "text": "seamless continuation of the surrounding wall and floor, same colours and lighting, empty background, consistent perspective, photo",
       "clip": [
         "1",
         1
@@ -33,7 +33,7 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "people, person, extra limbs, duplicate, text, watermark, logo, frame, border, blurry, smeared, artifacts, low quality",
+      "text": "people, person, extra limbs, duplicate, new object, furniture, lamp, ceiling light, ring, picture frame, window, text, watermark, logo, frame, border, blurry, smeared, artifacts, low quality",
       "clip": [
         "1",
         1
