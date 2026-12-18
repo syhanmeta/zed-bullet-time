@@ -96,13 +96,97 @@ NODE_SPECS = {
         "positive": ["CONDITIONING"], "negative": ["CONDITIONING"], "vae": ["VAE"],
         "pixels": ["IMAGE"], "mask": ["MASK"], "noise_mask": ["BOOLEAN", {"default": True}]}},
         "output": ["CONDITIONING", "CONDITIONING", "LATENT"], "output_name": ["positive", "negative", "latent"]},
+    # Native ComfyUI 0.46 3D nodes (MoGe-2, TripoSplat 3DGS, Hunyuan3D 2.0 MV)
+    "LoadMoGeModel": {"input": {"required": {"model_name": [[]]}}, "output": ["MOGE_MODEL"]},
+    "MoGeInference": {"input": {"required": {
+        "moge_model": ["MOGE_MODEL"], "image": ["IMAGE"],
+        "resolution_level": _i(default=9, min=0, max=9),
+        "fov_x_degrees": _f(default=0.0, min=0.0, max=170.0),
+        "batch_size": _i(default=4, min=1, max=64),
+        "force_projection": ["BOOLEAN", {"default": True}],
+        "apply_mask": ["BOOLEAN", {"default": True}],
+        "refine_steps": _i(default=3, min=0, max=8)}},
+        "output": ["MOGE_GEOMETRY"]},
+    "MoGePointMapToMesh": {"input": {"required": {
+        "moge_geometry": ["MOGE_GEOMETRY"], "batch_index": _i(default=0, min=0, max=4096),
+        "decimation": _i(default=1, min=1, max=8),
+        "discontinuity_threshold": _f(default=0.04, min=0.0, max=1.0),
+        "texture": ["BOOLEAN", {"default": True}]}},
+        "output": ["MESH"]},
+    "MoGeRender": {"input": {"required": {
+        "moge_geometry": ["MOGE_GEOMETRY"],
+        "output": [["depth", "depth_colored", "normal_opengl", "normal_directx", "mask"]]}},
+        "output": ["IMAGE"]},
+    "SaveGLB": {"input": {"required": {"mesh": ["MESH"], "filename_prefix": ["STRING", {"default": "3d/ComfyUI"}]}},
+                "output": [], "output_node": True},
+    "CLIPVisionLoader": {"input": {"required": {"clip_name": [[]]}}, "output": ["CLIP_VISION"]},
+    "LoadBackgroundRemovalModel": {"input": {"required": {"bg_removal_name": [[]]}},
+                                   "output": ["BACKGROUND_REMOVAL"]},
+    "RemoveBackground": {"input": {"required": {"bg_removal_model": ["BACKGROUND_REMOVAL"], "image": ["IMAGE"]}},
+                         "output": ["MASK"]},
+    "InvertMask": {"input": {"required": {"mask": ["MASK"]}}, "output": ["MASK"]},
+    "TripoSplatPreprocessImage": {"input": {"required": {
+        "image": ["IMAGE"], "mask": ["MASK"],
+        "erode_radius": _i(default=1, min=0, max=16), "size": _i(default=1024, min=256, max=4096)}},
+        "output": ["IMAGE"]},
+    "TripoSplatConditioning": {"input": {"required": {
+        "clip_vision": ["CLIP_VISION"], "vae": ["VAE"], "image": ["IMAGE"]}},
+        "output": ["CONDITIONING", "CONDITIONING", "LATENT"]},
+    "VAEDecodeTripoSplat": {"input": {"required": {
+        "samples": ["LATENT"], "vae": ["VAE"],
+        "num_gaussians": _i(default=262144, min=32768, max=1048576),
+        "seed": _i(default=0, min=0, max=0xFFFFFFFFFFFFFFFF)}},
+        "output": ["SPLAT"]},
+    "SplatToFile3D": {"input": {"required": {
+        "splat": ["SPLAT"], "format": [["ply", "spz", "ksplat"]]}},
+        "output": ["MESH"]},
+    "RenderSplat": {"input": {"required": {
+        "splat": ["SPLAT"], "width": _i(default=1024, min=64, max=2048),
+        "height": _i(default=1024, min=64, max=2048), "frames": _i(default=1, min=-240, max=240),
+        "splat_scale": _f(default=1.0, min=0.1, max=5.0), "sharpen": _f(default=2.0, min=1.0, max=8.0),
+        "headlight_shading": _f(default=0.0, min=0.0, max=3.0),
+        "opacity_threshold": _f(default=0.0, min=0.0, max=1.0),
+        "render_style": [["color", "clay", "depth", "normal"]],
+        "background": ["STRING", {"default": "#000000"}]}},
+        "output": ["IMAGE"]},
+    "ModelSamplingAuraFlow": {"input": {"required": {"model": ["MODEL"], "shift": _f(default=1.73, min=0.0, max=100.0)}},
+                              "output": ["MODEL"]},
+    "CLIPVisionEncode": {"input": {"required": {
+        "clip_vision": ["CLIP_VISION"], "image": ["IMAGE"], "crop": [["center", "none"]]}},
+        "output": ["CLIP_VISION_OUTPUT"]},
+    "Hunyuan3Dv2ConditioningMultiView": {"input": {"required": {}, "optional": {
+        "front": ["CLIP_VISION_OUTPUT"], "left": ["CLIP_VISION_OUTPUT"],
+        "back": ["CLIP_VISION_OUTPUT"], "right": ["CLIP_VISION_OUTPUT"]}},
+        "output": ["CONDITIONING", "CONDITIONING"]},
+    "EmptyLatentHunyuan3Dv2": {"input": {"required": {
+        "resolution": _i(default=3072, min=1, max=8192), "batch_size": _i(default=1, min=1, max=4096)}},
+        "output": ["LATENT"]},
+    "VAEDecodeHunyuan3D": {"input": {"required": {
+        "samples": ["LATENT"], "vae": ["VAE"],
+        "num_chunks": _i(default=8000, min=1000, max=500000),
+        "octree_resolution": _i(default=256, min=16, max=512)}},
+        "output": ["VOXEL"]},
+    "VoxelToMesh": {"input": {"required": {
+        "voxel": ["VOXEL"], "algorithm": [["surface net", "basic"]],
+        "threshold": _f(default=0.6, min=-1.0, max=1.0)}},
+        "output": ["MESH"]},
 }
-LINK_TYPES = {"MODEL", "CLIP", "VAE", "CLIP_VISION", "IMAGE", "MASK", "LATENT", "CONDITIONING", "INPAINT_MODEL"}
-DEFAULT_CKPTS = ["sd-v1-5-inpainting.ckpt", "sv3d_u.safetensors", "v1-5-pruned-emaonly.safetensors"]
+LINK_TYPES = {
+    "MODEL", "CLIP", "VAE", "CLIP_VISION", "CLIP_VISION_OUTPUT", "IMAGE", "MASK", "LATENT",
+    "CONDITIONING", "INPAINT_MODEL", "MOGE_MODEL", "MOGE_GEOMETRY", "MESH", "SPLAT", "VOXEL",
+    "BACKGROUND_REMOVAL",
+}
+DEFAULT_CKPTS = [
+    "sd-v1-5-inpainting.ckpt", "sv3d_u.safetensors", "v1-5-pruned-emaonly.safetensors",
+    "hunyuan3d-dit-v2-mv-turbo_fp16.safetensors",
+]
 DEFAULT_INPAINT_MODELS = ["big-lama.pt"]
-DEFAULT_UNETS = ["flux1-fill-dev.safetensors"]
+DEFAULT_UNETS = ["flux1-fill-dev.safetensors", "triposplat_fp16.safetensors"]
 DEFAULT_CLIPS = ["clip_l.safetensors", "t5xxl_fp16.safetensors", "t5xxl_fp8_e4m3fn_scaled.safetensors"]
-DEFAULT_VAES = ["ae.safetensors"]
+DEFAULT_VAES = ["ae.safetensors", "flux2-vae.safetensors", "triposplat_vae_decoder_fp16.safetensors"]
+DEFAULT_CLIP_VISIONS = ["dino_v3_vit_h.safetensors"]
+DEFAULT_MOGE_MODELS = ["moge_2_vitl_normal_fp16.safetensors"]
+DEFAULT_BG_MODELS = ["birefnet.safetensors"]
 
 
 def is_link(v) -> bool:
@@ -161,7 +245,8 @@ def validate_graph(prompt, specs, ckpts=None, uploads=None):
                 options = want
                 if name == "ckpt_name":
                     options = ckpts
-                elif name in ("model_name", "unet_name", "clip_name1", "clip_name2", "vae_name"):
+                elif name in ("model_name", "unet_name", "clip_name1", "clip_name2", "vae_name",
+                              "clip_name", "bg_removal_name"):
                     options = want if want else None
                 elif name == "image":
                     if uploads is not None and v not in uploads:
@@ -194,6 +279,9 @@ class FakeComfy:
         self.unets = list(DEFAULT_UNETS if unets is None else unets)
         self.clips = list(DEFAULT_CLIPS if clips is None else clips)
         self.vaes = list(DEFAULT_VAES if vaes is None else vaes)
+        self.clip_visions = list(DEFAULT_CLIP_VISIONS)
+        self.moge_models = list(DEFAULT_MOGE_MODELS)
+        self.bg_models = list(DEFAULT_BG_MODELS)
         self.missing_nodes = set(missing_nodes)
         self.exec_error = exec_error
         self.polls_before_done = polls_before_done
@@ -241,7 +329,7 @@ class FakeComfy:
             if "ckpt_name" in req:
                 req["ckpt_name"] = [list(self.ckpts)]
             if "model_name" in req:
-                req["model_name"] = [list(self.inpaint_models)]
+                req["model_name"] = [list(self.moge_models if name == "LoadMoGeModel" else self.inpaint_models)]
             if "unet_name" in req:
                 req["unet_name"] = [list(self.unets)]
             if "clip_name1" in req:
@@ -250,6 +338,10 @@ class FakeComfy:
                 req["clip_name2"] = [list(self.clips)]
             if "vae_name" in req:
                 req["vae_name"] = [list(self.vaes)]
+            if "clip_name" in req:
+                req["clip_name"] = [list(self.clip_visions)]
+            if "bg_removal_name" in req:
+                req["bg_removal_name"] = [list(self.bg_models)]
             if name == "LoadImage":
                 req["image"] = [sorted(self.uploads), {"image_upload": True}]
             s.update({"name": name, "display_name": name, "category": "fake", "output_is_list": [False] * len(s["output"])})
@@ -258,26 +350,45 @@ class FakeComfy:
         return out
 
     def _make_outputs(self, pid, prompt):
-        save_id = next(k for k, n in prompt.items() if n["class_type"] == "SaveImage")
-        prefix = prompt[save_id]["inputs"].get("filename_prefix", "ComfyUI")
+        outputs = {}
+        save_imgs = [k for k, n in prompt.items() if n["class_type"] == "SaveImage"]
+        save_glbs = [k for k, n in prompt.items() if n["class_type"] == "SaveGLB"]
         sv3d = [n for n in prompt.values() if n["class_type"] == "SV3D_Conditioning"]
-        frames = []
-        if sv3d:
-            inp = sv3d[0]["inputs"]
-            n, size = int(inp["video_frames"]), (int(inp["width"]), int(inp["height"]))
-            for i in range(n):
-                frames.append(_png(size, ((i * 12) % 256, 255 - (i * 12) % 256, 128)))
-        else:
-            name = next(n["inputs"]["image"] for n in prompt.values() if n["class_type"] == "LoadImage")
-            with Image.open(io.BytesIO(self.uploads[name])) as im:
-                size = im.size
-            frames.append(_png(size, INPAINT_COLOR))
-        imgs = []
-        for i, data in enumerate(frames):
-            fn = "%s_%s_%05d_.png" % (prefix.replace("/", "_"), pid[:8], i + 1)
-            self.images[fn] = data
-            imgs.append({"filename": fn, "subfolder": "", "type": "output"})
-        return {save_id: {"images": imgs}}
+        splat_render = [n for n in prompt.values() if n["class_type"] == "RenderSplat"]
+
+        for save_id in save_imgs:
+            prefix = prompt[save_id]["inputs"].get("filename_prefix", "ComfyUI")
+            frames = []
+            if sv3d:
+                inp = sv3d[0]["inputs"]
+                n, size = int(inp["video_frames"]), (int(inp["width"]), int(inp["height"]))
+                for i in range(n):
+                    frames.append(_png(size, ((i * 12) % 256, 255 - (i * 12) % 256, 128)))
+            elif splat_render:
+                inp = splat_render[0]["inputs"]
+                n, size = max(1, abs(int(inp["frames"]))), (int(inp["width"]), int(inp["height"]))
+                for i in range(n):
+                    frames.append(_png(size, ((i * 20) % 256, 180, 220)))
+            else:
+                name = next(n["inputs"]["image"] for n in prompt.values() if n["class_type"] == "LoadImage")
+                with Image.open(io.BytesIO(self.uploads[name])) as im:
+                    size = im.size
+                frames.append(_png(size, INPAINT_COLOR))
+            imgs = []
+            for i, data in enumerate(frames):
+                fn = "%s_%s_%05d_.png" % (prefix.replace("/", "_"), pid[:8], i + 1)
+                self.images[fn] = data
+                imgs.append({"filename": fn, "subfolder": "", "type": "output"})
+            outputs[save_id] = {"images": imgs}
+
+        for glb_id in save_glbs:
+            prefix = prompt[glb_id]["inputs"].get("filename_prefix", "3d_ComfyUI")
+            s2f = [n for n in prompt.values() if n["class_type"] == "SplatToFile3D"]
+            ext = str(s2f[0]["inputs"]["format"]) if s2f else "glb"
+            fn = "%s_%s_00001_.%s" % (prefix.replace("/", "_"), pid[:8], ext)
+            self.images[fn] = b"ply\nformat binary_little_endian 1.0\nend_header\n" if ext == "ply" else b"glTF\x02\x00\x00\x00"
+            outputs[glb_id] = {"3d": [{"filename": fn, "subfolder": "", "type": "output"}]}
+        return outputs
 
 
 class _Handler(BaseHTTPRequestHandler):

@@ -16,8 +16,9 @@ from fake_comfy_server import INPAINT_COLOR, LINK_TYPES, NODE_SPECS, FakeComfy, 
 
 from bt import comfy_stage  # noqa: E402
 from bt.comfy_client import ComfyClient, ComfyError, format_prompt_error  # noqa: E402
-from bt.comfy_workflows import (dump_workflows, flux_fill_workflow, inpaint_workflow,
-                                lama_inpaint_workflow, sv3d_workflow)  # noqa: E402
+from bt.comfy_workflows import (dump_workflows, flux_fill_workflow, hunyuan3d_mv_workflow,
+                                inpaint_workflow, lama_inpaint_workflow, moge_3d_workflow,
+                                sv3d_workflow, triposplat_3dgs_workflow)  # noqa: E402
 from bt.matte import dilate, erode  # noqa: E402
 from bt.mock_capture import generate  # noqa: E402
 
@@ -109,7 +110,8 @@ def test_specific_wiring():
 def test_dump_workflows(tmp_path):
     paths = dump_workflows(tmp_path / "wf")
     assert sorted(p.name for p in paths) == [
-        "flux_fill_api.json", "inpaint_api.json", "lama_inpaint_api.json", "sv3d_api.json",
+        "flux_fill_api.json", "hunyuan3d_mv_api.json", "inpaint_api.json",
+        "lama_inpaint_api.json", "moge_3d_api.json", "sv3d_api.json", "triposplat_3dgs_api.json",
     ]
     for p in paths:
         assert validate_graph(json.loads(p.read_text(encoding="utf-8")), NODE_SPECS)[0] is None
@@ -572,3 +574,38 @@ def test_auto_backend_and_model_dir_hints(tmp_path):
         assert rc == 0
         idx = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
         assert idx["backend"] == "sd15"
+
+
+def test_3d_reconstruct_moge2_triposplat_and_hunyuan3d_mv(tmp_path):
+    assert validate_graph(moge_3d_workflow("x.png"), NODE_SPECS)[0] is None
+    assert validate_graph(triposplat_3dgs_workflow("x.png", use_bg_removal=True), NODE_SPECS)[0] is None
+    assert validate_graph(triposplat_3dgs_workflow("x.png", use_bg_removal=False), NODE_SPECS)[0] is None
+    assert validate_graph(hunyuan3d_mv_workflow("f.png", "l.png", "b.png", "r.png"), NODE_SPECS)[0] is None
+
+    take4 = generate(tmp_path / "ring4", frames=2, cameras=4, width=96, height=54)
+    with FakeComfy() as fake:
+        # MoGe-2 -> GLB + depth/normal PNGs
+        rc = run_cli(["comfy", "3d", "--take", str(take4.root), "--model", "moge2",
+                      "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        moge_dir = take4.root / "bullet" / "3d_moge2"
+        assert (moge_dir / "mesh.glb").is_file()
+        assert (moge_dir / "depth.png").is_file() and (moge_dir / "normal.png").is_file()
+
+        # TripoSplat -> 3DGS .ply + 360 orbit views + viewer-compatible index.json
+        rc = run_cli(["comfy", "3d", "--take", str(take4.root), "--model", "triposplat",
+                      "--views", "6", "--render-size", "128", "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        ts_dir = take4.root / "bullet" / "3d_triposplat"
+        assert (ts_dir / "splat.ply").is_file()
+        ts_idx = json.loads((ts_dir / "index.json").read_text(encoding="utf-8"))
+        assert len(ts_idx["views"]) == 6 and (ts_dir / "view_005.png").is_file()
+
+        # Hunyuan3D 2.0 MV -> uploads all 4 ring cameras and writes mesh.glb
+        rc = run_cli(["comfy", "3d", "--take", str(take4.root), "--model", "hunyuan3d-mv",
+                      "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        hy_dir = take4.root / "bullet" / "3d_hunyuan3d_mv"
+        assert (hy_dir / "mesh.glb").is_file()
+        for slot in ("front", "left", "back", "right"):
+            assert (hy_dir / ("input_%s.png" % slot)).is_file()

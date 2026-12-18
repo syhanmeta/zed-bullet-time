@@ -27,10 +27,13 @@ from PIL import Image
 
 from .bundle import Take
 from .comfy_client import DEFAULT_URL, ComfyClient, ComfyError
-from .comfy_workflows import (DEFAULT_FLUX_CLIP1, DEFAULT_FLUX_CLIP2, DEFAULT_FLUX_UNET, DEFAULT_FLUX_VAE,
-                              DEFAULT_INPAINT_NEGATIVE, DEFAULT_INPAINT_PROMPT, DEFAULT_LAMA_MODEL,
-                              DEFAULT_SD15_CKPT, INPAINT_BACKENDS, dump_workflows, flux_fill_workflow,
-                              inpaint_workflow, lama_inpaint_workflow, sv3d_workflow)
+from .comfy_workflows import (DEFAULT_BIREFNET_MODEL, DEFAULT_FLUX_CLIP1, DEFAULT_FLUX_CLIP2, DEFAULT_FLUX_UNET,
+                              DEFAULT_FLUX_VAE, DEFAULT_HUNYUAN3D_MV_CKPT, DEFAULT_INPAINT_NEGATIVE,
+                              DEFAULT_INPAINT_PROMPT, DEFAULT_LAMA_MODEL, DEFAULT_MOGE_MODEL, DEFAULT_SD15_CKPT,
+                              DEFAULT_TRIPOSPLAT_CLIP_VISION, DEFAULT_TRIPOSPLAT_FLUX_VAE, DEFAULT_TRIPOSPLAT_UNET,
+                              DEFAULT_TRIPOSPLAT_VAE, INPAINT_BACKENDS, RECONSTRUCT_MODELS, dump_workflows,
+                              flux_fill_workflow, hunyuan3d_mv_workflow, inpaint_workflow, lama_inpaint_workflow,
+                              moge_3d_workflow, sv3d_workflow, triposplat_3dgs_workflow)
 from .geometry import (filter_depth_edges, orbit_from_reference, render_points, take_point_cloud,
                        transform_points, unproject_depth)
 from .matte import bbox, depth_band_matte, dilate, erode
@@ -54,6 +57,8 @@ SV3D_YAW_SIGN = 1.0
 
 INPAINT_FILES = ("render_*.png", "mask_*.png", "view_*.png", "upload_*.png", "workflow_*.json", "index.json")
 SV3D_FILES = ("input.png", "view_*.png", "workflow.json", "index.json")
+RECONSTRUCT_FILES = ("input*.png", "view_*.png", "depth.png", "normal.png", "mesh.*", "splat.*",
+                     "workflow.json", "index.json")
 
 
 class UsageError(Exception):
@@ -645,6 +650,176 @@ def run_sv3d(args) -> int:
     return 0
 
 
+# ----------------------------------------------------------- 3d reconstruct
+def run_reconstruct(args) -> int:
+    """Reconstruct a 3D mesh (.glb) or 3D Gaussian Splat (.ply/.spz) via ComfyUI 0.46 native 3D models."""
+    take = _load_take(args.take)
+    model = args.model
+    if model not in RECONSTRUCT_MODELS:
+        raise UsageError("--model must be one of %s" % ", ".join(RECONSTRUCT_MODELS))
+    frame = freeze_shots(bullet_time_plan(take.frame_count, args.frame))[0].capture_frame
+    tag = _tag(take)
+    out_dir = Path(take.root) / "bullet" / ("3d_%s" % model.replace("-", "_"))
+    _prepare_out(out_dir, RECONSTRUCT_FILES)
+
+    client: Optional[ComfyClient] = None
+    if not args.dry_run:
+        client = _connect(args)
+
+    views_meta: List[Dict[str, object]] = []
+    assets_meta: List[Dict[str, object]] = []
+
+    if model == "moge2":
+        try:
+            cam = take.camera(args.cam)
+        except KeyError:
+            raise UsageError("take has no camera %r (cameras: %s)" % (args.cam, ", ".join(c.id for c in take.cameras)))
+        rgb = take.read_rgb(cam.id, frame)
+        _save(out_dir / "input.png", rgb)
+        upload_name = "bt_%s_f%06d_%s_moge.png" % (tag, frame, cam.id)
+        moge_name = args.ckpt or DEFAULT_MOGE_MODEL
+        wf = moge_3d_workflow(
+            upload_name, model_name=moge_name, resolution_level=args.resolution_level,
+            decimation=args.decimation, filename_prefix="bt_%s_moge" % tag,
+        )
+        if client is not None:
+            client.check_nodes(wf)
+            moge_name = client.check_model("LoadMoGeModel", "model_name", moge_name)
+            stored = client.upload_image(png_bytes(rgb), upload_name)
+            wf = moge_3d_workflow(
+                stored, model_name=moge_name, resolution_level=args.resolution_level,
+                decimation=args.decimation, filename_prefix="bt_%s_moge" % tag,
+            )
+            print("[comfy] 3d[moge2] %s frame %d %s -> %s" % (tag, frame, cam.id, client.base_url))
+            res = client.run_outputs(wf, timeout_s=args.timeout)
+            for idx_3d, item in enumerate(res["3d"]):
+                ext = Path(item["filename"]).suffix or ".glb"
+                dest = out_dir / ("mesh%s" % ext if idx_3d == 0 else "mesh_%d%s" % (idx_3d, ext))
+                dest.write_bytes(item["bytes"])
+                assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
+            img_names = ("depth.png", "normal.png")
+            for i, item in enumerate(res["images"]):
+                fname = img_names[i] if i < len(img_names) else ("view_%03d.png" % i)
+                (out_dir / fname).write_bytes(item["bytes"])
+        else:
+            _write_json(out_dir / "workflow.json", wf)
+            print("[comfy] 3d[moge2] %s frame %d %s (dry run)" % (tag, frame, cam.id))
+
+    elif model == "triposplat":
+        try:
+            cam = take.camera(args.cam)
+        except KeyError:
+            raise UsageError("take has no camera %r (cameras: %s)" % (args.cam, ", ".join(c.id for c in take.cameras)))
+        rgb = take.read_rgb(cam.id, frame)
+        use_bg = args.bg_removal == "birefnet"
+        if use_bg:
+            upload_arr = rgb
+        else:
+            mask = take.read_mask(cam.id, frame)
+            if mask is None or not mask.any():
+                mask = depth_band_matte(take.read_depth_m(cam.id, frame))
+            alpha = np.where(np.asarray(mask, bool), 255, 0).astype(np.uint8)
+            upload_arr = np.dstack([rgb, alpha])
+        _save(out_dir / "input.png", upload_arr)
+        upload_name = "bt_%s_f%06d_%s_triposplat.png" % (tag, frame, cam.id)
+        unet_name = args.ckpt or DEFAULT_TRIPOSPLAT_UNET
+        cv_name = args.clip_vision
+        fvae_name = args.flux_vae
+        svae_name = args.splat_vae
+        bg_name = args.bg_model
+        wf_kw = dict(
+            unet_name=unet_name, clip_vision_name=cv_name, flux_vae_name=fvae_name,
+            splat_vae_name=svae_name, bg_model_name=bg_name, use_bg_removal=use_bg,
+            num_gaussians=args.gaussians, seed=args.seed, steps=args.steps or 20,
+            cfg=args.cfg if args.cfg is not None else 3.0,
+            render_size=args.render_size, orbit_frames=args.views,
+            splat_format=args.splat_format, filename_prefix="bt_%s_triposplat" % tag,
+        )
+        wf = triposplat_3dgs_workflow(upload_name, **wf_kw)
+        if client is not None:
+            client.check_nodes(wf)
+            wf_kw["unet_name"] = client.check_model("UNETLoader", "unet_name", unet_name)
+            wf_kw["clip_vision_name"] = client.check_model("CLIPVisionLoader", "clip_name", cv_name)
+            wf_kw["flux_vae_name"] = client.check_model("VAELoader", "vae_name", fvae_name)
+            wf_kw["splat_vae_name"] = client.check_model("VAELoader", "vae_name", svae_name)
+            if use_bg:
+                wf_kw["bg_model_name"] = client.check_model("LoadBackgroundRemovalModel", "bg_removal_name", bg_name)
+            stored = client.upload_image(png_bytes(upload_arr), upload_name)
+            wf = triposplat_3dgs_workflow(stored, **wf_kw)
+            print("[comfy] 3d[triposplat] %s frame %d %s (%d gaussians, %d orbit views) -> %s"
+                  % (tag, frame, cam.id, args.gaussians, args.views, client.base_url))
+            res = client.run_outputs(wf, timeout_s=args.timeout)
+            for idx_3d, item in enumerate(res["3d"]):
+                ext = Path(item["filename"]).suffix or ("." + args.splat_format)
+                dest = out_dir / ("splat%s" % ext if idx_3d == 0 else "splat_%d%s" % (idx_3d, ext))
+                dest.write_bytes(item["bytes"])
+                assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
+            n_img = len(res["images"])
+            for i, item in enumerate(res["images"]):
+                fname = "view_%03d.png" % i
+                _save(out_dir / fname, decode_rgb(item["bytes"]))
+                views_meta.append({"file": fname, "yaw_deg": round(360.0 * i / max(1, n_img), 4), "pitch_deg": 0.0})
+        else:
+            _write_json(out_dir / "workflow.json", wf)
+            print("[comfy] 3d[triposplat] %s frame %d %s (dry run)" % (tag, frame, cam.id))
+
+    elif model == "hunyuan3d-mv":
+        # Map up to 4 cameras (front, left, back, right) -> Hunyuan3D 2.0 MV Turbo
+        slot_names = ("front", "left", "back", "right")
+        slot_imgs: Dict[str, Tuple[str, np.ndarray]] = {}
+        for slot, cam in zip(slot_names, take.cameras[:4]):
+            rgb = take.read_rgb(cam.id, frame)
+            mask = take.read_mask(cam.id, frame)
+            if mask is None or not mask.any():
+                mask = depth_band_matte(take.read_depth_m(cam.id, frame))
+            cropped, _ = sv3d_input(rgb, mask, size=518, margin=0.12)
+            _save(out_dir / ("input_%s.png" % slot), cropped)
+            slot_imgs[slot] = ("bt_%s_f%06d_%s_hy3d.png" % (tag, frame, slot), cropped)
+        ckpt_name = args.ckpt or DEFAULT_HUNYUAN3D_MV_CKPT
+        wf_kw = dict(
+            ckpt_name=ckpt_name, seed=args.seed, steps=args.steps or 20,
+            cfg=args.cfg if args.cfg is not None else 4.0,
+            octree_resolution=args.octree_resolution,
+            filename_prefix="bt_%s_hy3d_mv" % tag,
+        )
+        names_kw = {slot + "_image": slot_imgs[slot][0] for slot in slot_imgs}
+        wf = hunyuan3d_mv_workflow(**names_kw, **wf_kw)
+        if client is not None:
+            client.check_nodes(wf)
+            wf_kw["ckpt_name"] = client.check_model("ImageOnlyCheckpointLoader", "ckpt_name", ckpt_name)
+            uploaded_kw = {}
+            for slot, (uname, arr) in slot_imgs.items():
+                uploaded_kw[slot + "_image"] = client.upload_image(png_bytes(arr), uname)
+            wf = hunyuan3d_mv_workflow(**uploaded_kw, **wf_kw)
+            print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%d view(s)) -> %s"
+                  % (tag, frame, len(slot_imgs), client.base_url))
+            res = client.run_outputs(wf, timeout_s=args.timeout)
+            for idx_3d, item in enumerate(res["3d"]):
+                ext = Path(item["filename"]).suffix or ".glb"
+                dest = out_dir / ("mesh%s" % ext if idx_3d == 0 else "mesh_%d%s" % (idx_3d, ext))
+                dest.write_bytes(item["bytes"])
+                assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
+        else:
+            _write_json(out_dir / "workflow.json", wf)
+            print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%d view(s), dry run)" % (tag, frame, len(slot_imgs)))
+
+    _write_json(out_dir / "index.json", {
+        "kind": "3d_" + model.replace("-", "_"),
+        "label": "ComfyUI 3D (%s)" % model,
+        "model": model,
+        "frame": frame,
+        "source": take.name,
+        "take_dir": tag,
+        "server": client.base_url if client else None,
+        "dry_run": bool(args.dry_run),
+        "seed": args.seed,
+        "assets": assets_meta,
+        "views": views_meta,
+    })
+    print("[comfy] wrote %s (%d 3D asset(s), %d view(s))" % (out_dir, len(assets_meta), len(views_meta)))
+    return 0
+
+
 # --------------------------------------------------------------------- CLI
 def _server_opts(q: argparse.ArgumentParser) -> None:
     q.add_argument("--server", default=os.environ.get("COMFYUI_URL", DEFAULT_URL),
@@ -714,6 +889,32 @@ def register(subparsers) -> None:
                         "or linear")
     _server_opts(q)
 
+    q = sp.add_parser("3d", help="3D reconstruction via ComfyUI 0.46 native models (moge2, triposplat, hunyuan3d-mv)")
+    q.add_argument("--take", required=True)
+    q.add_argument("--model", choices=RECONSTRUCT_MODELS, default="moge2",
+                   help="moge2 (8GB metric 3D GLB), triposplat (8GB single-image 3DGS .ply + 360 views), "
+                        "or hunyuan3d-mv (1-4 cam ring -> 3D GLB, P8 recommended)")
+    q.add_argument("--frame", "--freeze", dest="frame", type=int, default=None,
+                   help="capture frame to reconstruct (default: middle)")
+    q.add_argument("--cam", default="cam0", help="camera for single-view models (moge2/triposplat)")
+    q.add_argument("--ckpt", default=None, help="override primary model filename")
+    q.add_argument("--resolution-level", type=int, default=9, help="MoGe-2 detail level (0..9)")
+    q.add_argument("--decimation", type=int, default=2, help="MoGe-2 mesh vertex stride (1..8)")
+    q.add_argument("--bg-removal", choices=("birefnet", "matte"), default="birefnet",
+                   help="TripoSplat foreground mask source: birefnet (RGB AI) or matte (take depth mask)")
+    q.add_argument("--bg-model", default=DEFAULT_BIREFNET_MODEL)
+    q.add_argument("--clip-vision", default=DEFAULT_TRIPOSPLAT_CLIP_VISION)
+    q.add_argument("--flux-vae", default=DEFAULT_TRIPOSPLAT_FLUX_VAE)
+    q.add_argument("--splat-vae", default=DEFAULT_TRIPOSPLAT_VAE)
+    q.add_argument("--gaussians", type=int, default=262144, help="TripoSplat splat count (32768..1048576)")
+    q.add_argument("--splat-format", choices=("ply", "spz", "ksplat"), default="ply")
+    q.add_argument("--render-size", type=int, default=512, help="TripoSplat 360 orbit render resolution")
+    q.add_argument("--views", type=int, default=12, help="TripoSplat 360 orbit preview frame count")
+    q.add_argument("--octree-resolution", type=int, default=256, help="Hunyuan3D VAE octree resolution (16..512)")
+    q.add_argument("--steps", type=int, default=None, help="sampling steps (default 20)")
+    q.add_argument("--cfg", type=float, default=None, help="CFG scale (default 3.0 triposplat / 4.0 hunyuan3d-mv)")
+    _server_opts(q)
+
     q = sp.add_parser("dump-workflows", help="write the API-format workflow JSON files")
     q.add_argument("--out", default=str(ROOT / "comfy" / "workflows"))
 
@@ -727,6 +928,8 @@ def main(args: argparse.Namespace) -> int:
             return run_inpaint(args)
         if cmd == "sv3d":
             return run_sv3d(args)
+        if cmd == "3d":
+            return run_reconstruct(args)
         if cmd == "dump-workflows":
             for path in dump_workflows(args.out):
                 print("wrote", path)
