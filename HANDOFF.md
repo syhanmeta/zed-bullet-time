@@ -39,7 +39,7 @@
       - 미완료 원인이었던 2가지 결함 수정: (1) `InpaintScene.render()` 1차 `splat=1`이 `d==0` 경계로 1px 번지던 halo를 `real_core = erode(~holes, 1)`로 해결(`yaw=0` 원본 일치율 `0.9699 → 0.9960`, 짧은 `--shell-depth 0.5m`에서도 실물 기하 우선권 유지), (2) `_inpaint_point_cloud`에서 `island_erosions`를 `filter_depth_edges` 이전 원본 유효 깊이에 먼저 적용하고 기본 `--edge-jump`를 `0.10`(`RENDER_DEPTH_TOL` 일치)으로 조정해 기울어진 바닥 연쇄 삭제 해소.
       - 전용 단위 테스트 4건 추가 및 실제 `D:\ComfyUI`(RTX 3070) 실생성 육안 검증 완료: `demo`(SD1.5, 5시점 **43.33초**, `yaw=0°` 0.0% / `±30°` 4.5~4.7%·환각 0건), 실물 `zed_live_test`(`--backend auto`→LaMa, 5시점 **8.91초**, `yaw=0°` 0.0%·결손 26.8% 원본 RGB 유지, `yaw=-30°` 4.3%).
       - `CLAUDE.md`에 **재작업 금지(Anti-Duplication Guard)** 추가 및 `wip/claude-inpaint` 로컬/원격 브랜치 종료(삭제).
-  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 185 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
+  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 186 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
 - **구 Claude WIP 브랜치 (`wip/claude-inpaint`) 상태**: **완료·통합·삭제됨** (`ebe6cd5`의 모든 변경을 버그 수정·테스트·실검증까지 마쳐 `main`에 통합했으며, 중복 작업을 막기 위해 로컬/원격 브랜치를 삭제하고 `CLAUDE.md`에 재작업 금지 가드를 추가함).
 - **아직 실물 미검증**
   - **ZED 2i USB 3.0 고해상도(HD720/HD1080) 촬영**: 현재 케이블이 USB 2.0으로 폴백 → USB 3.0 정품 케이블 교체 후 고해상도 촬영 및 인물이 프레임에 들어온 상태의 `BODY_38`→마네킹 실촬영 검증 필요.
@@ -67,6 +67,25 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `main` · 3회 심도 테스트(4캠 링·실물 ZED 4옵션·8GB 4모델 연속 전환·퍼징·UE 5.8·브라우저) 및 TripoSplat 빈 마스크 자동 폴백 수정
+- **요약**: 전 파이프라인을 대상으로 3라운드 심도 스트레스 테스트를 수행하고, 포착된 실사용 결함 2건을 즉시 수정·회귀 테스트했습니다.
+  1. **테스트 1 (4카메라 360° 링 풀 파이프라인 & 원거리 쉘 이음새)**: 4대 링 8방위 검증(정면 `0/90/180/270°` 마스크 0.0%, 이음새 `45/135/225/315°` 11.2~11.5%, 아티팩트 0건) + `export-web`(AI 8뷰)·`export-gs`(43,550 스플랫, 쿼터니언 노름 `1.000000`)·`export-unreal`(12 GLB, 18본 리타게팅)·`export-video`(MP4/비교 GIF) 전 단계 일치 통과.
+  2. **테스트 2 (실물 ZED 2i 4옵션 동시 실촬영 & 8GB 단일 세션 4모델 전환)**:
+     - 실물 ZED 2i에서 `--usb2-fallback + --body BODY_38 + --matte auto-fixed + --stream-save` 4옵션 동시 실행 통과(30프레임 2.3초, 유효 깊이 83.0%, 매트 81.6~83.8% 안정).
+     - 실물 ZED 구/신 마스크 정책 실측: LaMa 마스크 `28.7% → 4.5%`(5.83→4.07초), SD1.5 마스크 `28.7% → 4.5%`(14.10→8.55초, 구 정책의 계단·베개 환각 완전 제거 육안 확인).
+     - 단일 `D:\ComfyUI` 8GB 서버에서 `SD1.5 (8.31s) → MoGe-2 (2.72s) → TripoSplat --bg-removal matte (37.40s, 17.83 MB PLY)` 연속 전환 OOM 0건 통과.
+  3. **테스트 3 (적대적 퍼징 + 실UE 5.8.4 4캠 링 임포트 + 실제 브라우저 WebGL2 뷰어)**:
+     - 홀수 해상도(`101×57`), 4캠 중 1캠 렌즈 완전 가림, 전면 깊이 0%, 극단 피치(`±85°`)·주점 오프셋, 단일 픽셀 깊이 통과.
+     - 실제 UE 5.8.4에서 4캠 링 12 GLB + 101프레임 360° 시퀀스 + 18본 마네킹 리타게팅 9.9초 임포트(축 오차 **0.0 cm**, 카메라 키 오차 **2.4e-5**, 오류 0).
+     - 실제 브라우저(`bt view`)에서 새 `far shell` 인페인트 5시점(15 PNG HTTP 200), 비교 모드 3종, 깊이 클리핑(`0.8–4.5 m`), 3D 오빗, 패널 비겹침, 콘솔 오류 0건 확인.
+  4. **포착 결함 2건 수정 (`bt/comfy_stage.py`, `tests/test_comfy.py`)**:
+     - `triposplat --bg-removal matte`에서 마스크·깊이가 모두 빈 경우 업로드 전 `UsageError`로 사전 차단.
+     - `--bg-removal auto`(기본) 추가: 배경 위주 실촬영 장면에서 BiRefNet이 빈 마스크를 반환하면 ZED 깊이 매트(`matte`)로 자동 재시도하고, 명시적 `birefnet` 실패 시 `--bg-removal matte` 안내 출력.
+- **변경 파일**: `bt/comfy_stage.py`, `tests/test_comfy.py`, `README.md`, `HANDOFF.md`
+- **테스트**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 186 passed, `node` 20 passed, Python 3.8 AST 통과).
+- **규약 변경**: 없음(하위 호환 옵션 확장).
+- **다음 작업자에게**: 남은 항목은 하드웨어 의존 2건(USB 3.0 케이블 교체 후 고해상도 실촬영, ThinkStation P8 48GB 모델 실행)뿐입니다.
 
 ### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `antigravity/p8-setup-and-features` → `main` 머지 · Claude 인페인트 WIP 인수·완성·실검증 및 중복 작업 방지
 - **요약**: 사용자 요청으로 Claude가 주간 사용량 한도로 중단했던 `wip/claude-inpaint`(`ebe6cd5`)을 분석·인수해 버그 수정, 전용 단위 테스트, 실제 GPU 육안 검증까지 완성하고, `main`에 `--no-ff` 머지한 뒤 구 WIP 브랜치를 종료하고 `CLAUDE.md`에 재작업 금지 가드를 추가했습니다.

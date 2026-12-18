@@ -722,3 +722,40 @@ def test_inpaint_cli_mask_policy_options(tmp_path, capsys):
     # Invalid --shell-depth fails cleanly
     assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=0", "--shell-depth", "0", "--dry-run"]) == 2
     assert "--shell-depth must be > 0" in capsys.readouterr().err
+
+
+def test_triposplat_empty_mask_guard_and_auto_fallback(tmp_path, capsys, monkeypatch):
+    # 1. All-zero depth + empty mask with --bg-removal matte -> clean UsageError before server call
+    t_empty = generate(tmp_path / "z0", frames=2, width=64, height=36)
+    for f in range(2):
+        Image.fromarray(np.zeros((36, 64), np.uint16)).save(t_empty.root / "cam0" / ("%06d_depth.png" % f))
+        Image.fromarray(np.zeros((36, 64), np.uint8)).save(t_empty.root / "cam0" / ("%06d_mask.png" % f))
+    assert run_cli(["comfy", "3d", "--take", str(t_empty.root), "--model", "triposplat",
+                    "--bg-removal", "matte", "--dry-run"]) == 2
+    assert "subject mask is empty" in capsys.readouterr().err
+
+    # 2. --bg-removal auto retries with take depth matte when BiRefNet yields an empty mask
+    t_ok = generate(tmp_path / "ok", frames=2, width=64, height=36)
+    orig_run_outputs = ComfyClient.run_outputs
+    calls = []
+
+    def fake_run_outputs(self, workflow, timeout_s=1200.0):
+        has_bg = any(n.get("class_type") == "RemoveBackground" for n in workflow.values())
+        calls.append(has_bg)
+        if has_bg:
+            raise ComfyError("TripoSplatPreprocessImage: mask is empty (no foreground pixels).")
+        return orig_run_outputs(self, workflow, timeout_s=timeout_s)
+
+    monkeypatch.setattr(ComfyClient, "run_outputs", fake_run_outputs)
+    with FakeComfy() as fake:
+        rc = run_cli(["comfy", "3d", "--take", str(t_ok.root), "--model", "triposplat",
+                      "--bg-removal", "auto", "--views", "4", "--render-size", "64",
+                      "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        assert calls == [True, False]  # first BiRefNet, then automatic depth-matte retry
+        assert (t_ok.root / "bullet" / "3d_triposplat" / "splat.ply").is_file()
+        # Explicit --bg-removal birefnet fails cleanly with actionable hint
+        rc2 = run_cli(["comfy", "3d", "--take", str(t_ok.root), "--model", "triposplat",
+                       "--bg-removal", "birefnet", "--server", fake.url, "--poll", "0.01"])
+        assert rc2 == 2
+        assert "--bg-removal matte" in capsys.readouterr().err

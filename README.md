@@ -320,7 +320,7 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
-| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 185개 + `node` 20개 통과, Python 3.8 AST 통과) |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 186개 + `node` 20개 통과, Python 3.8 AST 통과) |
 | 환경 진단·USB 2.0 폴백 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·ZED 2i USB 2.0 폴백 허브 감지 + 실물 ZED 2i `--usb2-fallback` (`HD720→VGA@15`) 5프레임 실촬영 통과 |
 | 멀티 ZED 성능 (`capture_zed.py`) | ✅ | pytest 53개 통과 + **실물 ZED 2i에서 `--stream-save`·`--matte auto-fixed`·`--body BODY_38`·`--usb2-fallback` 실검증 통과** |
 | **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 5개 통과 + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |
@@ -329,7 +329,7 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 | **언리얼 5.8.4 (임포트·오프셋·마네킹·MRQ·ZED)** | ✅ | `D:\UnrealProjects58\ZedBulletTime` 실제 에디터 실행: 합성 `demo` 마네킹+MRQ + **실물 ZED 2i(`zed_live_test`) 주점 오프셋 반영 임포트 + MRQ 1280×720 실GPU PNG 렌더 육안 검증**, `ZEDLiveLink`(66에셋) + `Stereolabs zed-UE5 v5.6.0`(292에셋) 빌드·로드 |
 | glTF 규격 | ✅ | Khronos 공식 glTF Validator: 오류 0, 경고 0 (1대와 4대 GLB 모두) |
 | **ComfyUI 멀티 백엔드 & 마스크 정책 (`auto`/`sd15`/`lama`/`flux-fill`)** | ✅ | `D:\ComfyUI` 0.46.0 실서버: 4종 워크플로 스키마 통과 + 원거리 쉘·화각 커버리지(`--outside fill`)·1px halo 수정 실검증: **`sd15`(`demo` 5시점 43.3초, `yaw=0` 0% / `±30°` 4.5~4.7%, 환각 0건)** · **`--backend auto`→`lama`(`zed_live_test` 5시점 8.9초, 결손 26.8% 원본 RGB 보존, 플라잉 픽셀 0건)**. `flux-fill`은 P8 48GB 모델 배치 후 즉시 실행 가능 |
-| **ComfyUI 네이티브 3D 재구성 (`bt comfy 3d`)** | ✅ | `D:\ComfyUI` 0.46.0 RTX 3070 8GB 실생성 통과: **MoGe-2**(`zed_live_test` → 2.96 MB `.glb` + 깊이/법선, **4.84초**), **TripoSplat 3DGS + BiRefNet**(`demo` → 262K `.ply` 17.83 MB + 360° 12시점, **43.07초**), **Hunyuan3D 2.0 MV** 실서버 스키마 검증 + P8 48GB 3D 모델 원클릭 키트([setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)) 준비 완료 |
+| **ComfyUI 네이티브 3D 재구성 (`bt comfy 3d`)** | ✅ | `D:\ComfyUI` 0.46.0 RTX 3070 8GB 실생성·연속 4모델 전환 통과(OOM 0): **MoGe-2**(2.7~4.8초, `.glb` + 깊이/법선), **TripoSplat 3DGS**(`--bg-removal auto`로 BiRefNet 빈 마스크 시 ZED 깊이 매트 자동 폴백; 262K `.ply` 17.83 MB + 360° 렌더), **Hunyuan3D 2.0 MV** 스키마 검증 + P8 48GB 설치 키트([setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)) |
 | ComfyUI SV3D | ⏳ | `sv3d_u/p` 모델 미설치(HF 라이선스 동의 필요) |
 | Python 3.8~3.15 호환 | ✅ | Python 3.8 AST 통과 · ZED SDK 5.6.1 + `pyzed 5.6` Python 3.15.2(`C:\Users\MFC\venvs\zed-bt`) 실구동 검증 완료 |
 | **ZED 2i 실제 촬영** | ✅ | **CUDA 13.0.88 + ZED SDK 5.6.1 + `pyzed 5.6` 실촬영 통과**(`S/N 37719865`, 4mm 렌즈 `HFOV 68.5°`, `NEURAL` 깊이 + `BODY_38` + `--stream-save` → 웹·4DGS·LaMa·UE5 MRQ 전 단계 통과; USB 3.0 케이블 교체 시 HD720/1080 가능) |

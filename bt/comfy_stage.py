@@ -936,15 +936,26 @@ def run_reconstruct(args) -> int:
         except KeyError:
             raise UsageError("take has no camera %r (cameras: %s)" % (args.cam, ", ".join(c.id for c in take.cameras)))
         rgb = take.read_rgb(cam.id, frame)
-        use_bg = args.bg_removal == "birefnet"
+        bg_mode = getattr(args, "bg_removal", "auto")
+        use_bg = bg_mode in ("auto", "birefnet")
+
+        def _matte_upload() -> Optional[np.ndarray]:
+            m = take.read_mask(cam.id, frame)
+            if m is None or not m.any():
+                m = depth_band_matte(take.read_depth_m(cam.id, frame))
+            if m is None or not m.any():
+                return None
+            alpha = np.where(np.asarray(m, bool), 255, 0).astype(np.uint8)
+            return np.dstack([rgb, alpha])
+
         if use_bg:
             upload_arr = rgb
         else:
-            mask = take.read_mask(cam.id, frame)
-            if mask is None or not mask.any():
-                mask = depth_band_matte(take.read_depth_m(cam.id, frame))
-            alpha = np.where(np.asarray(mask, bool), 255, 0).astype(np.uint8)
-            upload_arr = np.dstack([rgb, alpha])
+            matte_arr = _matte_upload()
+            if matte_arr is None:
+                raise UsageError("the subject mask is empty - nothing to send to TripoSplat "
+                                 "(try --bg-removal birefnet)")
+            upload_arr = matte_arr
         _save(out_dir / "input.png", upload_arr)
         upload_name = "bt_%s_f%06d_%s_triposplat.png" % (tag, frame, cam.id)
         unet_name = args.ckpt or DEFAULT_TRIPOSPLAT_UNET
@@ -973,7 +984,25 @@ def run_reconstruct(args) -> int:
             wf = triposplat_3dgs_workflow(stored, **wf_kw)
             print("[comfy] 3d[triposplat] %s frame %d %s (%d gaussians, %d orbit views) -> %s"
                   % (tag, frame, cam.id, args.gaussians, args.views, client.base_url))
-            res = client.run_outputs(wf, timeout_s=args.timeout)
+            try:
+                res = client.run_outputs(wf, timeout_s=args.timeout)
+            except ComfyError as e:
+                if use_bg and "mask is empty" in str(e).lower():
+                    matte_arr = _matte_upload() if bg_mode == "auto" else None
+                    if matte_arr is not None:
+                        print("[comfy] note: BiRefNet returned an empty foreground mask; "
+                              "retrying with take depth matte (--bg-removal matte)")
+                        _save(out_dir / "input.png", matte_arr)
+                        wf_kw["use_bg_removal"] = False
+                        fb_name = "bt_%s_f%06d_%s_triposplat_matte.png" % (tag, frame, cam.id)
+                        client.check_nodes(triposplat_3dgs_workflow(fb_name, **wf_kw))
+                        stored_fb = client.upload_image(png_bytes(matte_arr), fb_name)
+                        res = client.run_outputs(triposplat_3dgs_workflow(stored_fb, **wf_kw), timeout_s=args.timeout)
+                    else:
+                        raise ComfyError("%s\n  hint: BiRefNet found no foreground subject; "
+                                         "retry with --bg-removal matte" % e)
+                else:
+                    raise
             for idx_3d, item in enumerate(res["3d"]):
                 ext = Path(item["filename"]).suffix or ("." + args.splat_format)
                 dest = out_dir / ("splat%s" % ext if idx_3d == 0 else "splat_%d%s" % (idx_3d, ext))
@@ -1135,8 +1164,9 @@ def register(subparsers) -> None:
     q.add_argument("--ckpt", default=None, help="override primary model filename")
     q.add_argument("--resolution-level", type=int, default=9, help="MoGe-2 detail level (0..9)")
     q.add_argument("--decimation", type=int, default=2, help="MoGe-2 mesh vertex stride (1..8)")
-    q.add_argument("--bg-removal", choices=("birefnet", "matte"), default="birefnet",
-                   help="TripoSplat foreground mask source: birefnet (RGB AI) or matte (take depth mask)")
+    q.add_argument("--bg-removal", choices=("auto", "birefnet", "matte"), default="auto",
+                   help="TripoSplat foreground mask: auto (BiRefNet, falling back to depth matte if empty), "
+                        "birefnet (RGB AI), or matte (take depth mask)")
     q.add_argument("--bg-model", default=DEFAULT_BIREFNET_MODEL)
     q.add_argument("--clip-vision", default=DEFAULT_TRIPOSPLAT_CLIP_VISION)
     q.add_argument("--flux-vae", default=DEFAULT_TRIPOSPLAT_FLUX_VAE)
