@@ -17,6 +17,7 @@ STAGES = [
     "comfy_stage",    # comfy     : ComfyUI novel-view inpaint / SV3D orbit
     "export_web",     # export-web: take -> browser bullet-time viewer data
     "export_unreal",  # export-unreal: take -> glTF frames + sequence manifest
+    "export_gs",      # export-gs : take -> 3DGS/4DGS PLY frames + transforms.json
 ]
 
 
