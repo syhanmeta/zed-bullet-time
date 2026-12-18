@@ -1,0 +1,429 @@
+{
+  "schema": "zed-bullet-time-comfy-3d-models/1",
+  "verified_on": "2026-12-18",
+  "comfyui_min_version": "0.46.0",
+  "note": "All non-gated URLs were HTTP-200 verified against ComfyUI 0.46 native core 3D templates (zero extra custom CUDA extensions required).",
+  "profiles": {
+    "rtx3070_8gb": [
+      "moge2",
+      "triposplat",
+      "da3",
+      "sam3d_body"
+    ],
+    "rtx3070_8gb_quick": [
+      "moge2",
+      "triposplat"
+    ],
+    "p8_48gb": [
+      "moge2",
+      "triposplat",
+      "da3",
+      "sam3d_body",
+      "hunyuan3d_mv_turbo",
+      "hunyuan3d_2_1",
+      "trellis2_pixal3d",
+      "ultratex",
+      "wan22_camera_14b"
+    ]
+  },
+  "models": [
+    {
+      "id": "moge2",
+      "name": "Microsoft MoGe-2 (ViT-L Normal FP16)",
+      "category": "monocular_3d_mesh",
+      "vram_min_gb": 4,
+      "recommended_pc": ["rtx3070_8gb", "p8_48gb"],
+      "gated": false,
+      "comfy_template": "3d_moge_perspective_to_mesh.json",
+      "bt_workflow": "comfy/workflows/moge_3d_api.json",
+      "summary": "Single RGB frame -> metric 3D point map + surface normals + textured GLB mesh (<1s on 8GB). Fills ZED stereo dropouts or converts single/PTZ camera frames to 3D.",
+      "files": [
+        {
+          "dir": "geometry_estimation",
+          "filename": "moge_2_vitl_normal_fp16.safetensors",
+          "size_mb": 661.9,
+          "url": "https://huggingface.co/Comfy-Org/MoGe/resolve/main/geometry_estimation/moge_2_vitl_normal_fp16.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "triposplat",
+      "name": "VAST-AI TripoSplat (Single Image -> 3D Gaussian Splat)",
+      "category": "image_to_3dgs",
+      "vram_min_gb": 8,
+      "recommended_pc": ["rtx3070_8gb", "p8_48gb"],
+      "gated": false,
+      "comfy_template": "3d_triposplat_image_to_gaussian_splat.json",
+      "bt_workflow": "comfy/workflows/triposplat_3dgs_api.json",
+      "summary": "Feed-forward single image -> 262K 3D Gaussian Splat (.ply/.spz) + 360-degree orbit renders + mesh directly inside ComfyUI 0.46 core. Also compatible with Comfy-Org/Idol weights.",
+      "files": [
+        {
+          "dir": "background_removal",
+          "filename": "birefnet.safetensors",
+          "size_mb": 444.5,
+          "url": "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors"
+        },
+        {
+          "dir": "clip_vision",
+          "filename": "dino_v3_vit_h.safetensors",
+          "size_mb": 1681.2,
+          "url": "https://huggingface.co/VAST-AI/TripoSplat/resolve/main/clip_vision/dino_v3_vit_h.safetensors"
+        },
+        {
+          "dir": "vae",
+          "filename": "flux2-vae.safetensors",
+          "size_mb": 336.2,
+          "url": "https://huggingface.co/VAST-AI/TripoSplat/resolve/main/vae/flux2-vae.safetensors"
+        },
+        {
+          "dir": "vae",
+          "filename": "triposplat_vae_decoder_fp16.safetensors",
+          "size_mb": 576.1,
+          "url": "https://huggingface.co/VAST-AI/TripoSplat/resolve/main/vae/triposplat_vae_decoder_fp16.safetensors"
+        },
+        {
+          "dir": "diffusion_models",
+          "filename": "triposplat_fp16.safetensors",
+          "size_mb": 741.1,
+          "url": "https://huggingface.co/VAST-AI/TripoSplat/resolve/main/diffusion_models/triposplat_fp16.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "da3",
+      "name": "ByteDance Depth Anything 3 (Mono Large)",
+      "category": "depth_and_pose",
+      "vram_min_gb": 6,
+      "recommended_pc": ["rtx3070_8gb", "p8_48gb"],
+      "gated": false,
+      "comfy_template": "utility_depth_anything3_image_depth_estimation.json",
+      "bt_workflow": null,
+      "summary": "Latest Depth Anything 3 single-image and video depth estimation with strong temporal stability for augmenting or repairing stereo depth maps.",
+      "files": [
+        {
+          "dir": "geometry_estimation",
+          "filename": "depth_anything_3_mono_large.safetensors",
+          "size_mb": 1336.7,
+          "url": "https://huggingface.co/Comfy-Org/Depth-Anything-3/resolve/main/geometry_estimation/depth_anything_3_mono_large.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "sam3d_body",
+      "name": "Meta SAM 3D Body (3D Human Mesh + Hands + Expressions)",
+      "category": "human_3d_reconstruction",
+      "vram_min_gb": 8,
+      "recommended_pc": ["rtx3070_8gb", "p8_48gb"],
+      "gated": false,
+      "comfy_template": "utility_sam3d_body.json",
+      "bt_workflow": null,
+      "summary": "Reconstructs full 3D human body mesh + hand pose + facial expressions (BVH/GLB skeletal export) from RGB frames/video — ideal for concert performers and tennis players.",
+      "files": [
+        {
+          "dir": "detection",
+          "filename": "sam_3d_body_dinov3_bf16.safetensors",
+          "size_mb": 2830.7,
+          "url": "https://huggingface.co/Comfy-Org/sam-3d-body/resolve/main/detection/sam_3d_body_dinov3_bf16.safetensors"
+        },
+        {
+          "dir": "diffusion_models",
+          "filename": "rt_detr_v4-x-hgnet_fp32.safetensors",
+          "size_mb": 247.8,
+          "url": "https://huggingface.co/Comfy-Org/SDPose/resolve/main/diffusion_models/rt_detr_v4-x-hgnet_fp32.safetensors"
+        },
+        {
+          "dir": "geometry_estimation",
+          "filename": "moge_2_vitl_normal_fp16.safetensors",
+          "size_mb": 661.9,
+          "url": "https://huggingface.co/Comfy-Org/MoGe/resolve/main/geometry_estimation/moge_2_vitl_normal_fp16.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "wan21_camera_1_3b",
+      "name": "Alibaba Wan 2.1 Fun Camera v1.1 1.3B (Novel-View Video)",
+      "category": "camera_controlled_video",
+      "vram_min_gb": 8,
+      "recommended_pc": ["rtx3070_8gb"],
+      "gated": false,
+      "comfy_template": "video_wan2.1_fun_camera_v1.1_1.3B.json",
+      "bt_workflow": null,
+      "summary": "Lightweight camera-trajectory controlled video diffusion (1.3B) for generating bullet-time orbit video clips from a reference image on 8-12GB GPUs.",
+      "files": [
+        {
+          "dir": "diffusion_models",
+          "filename": "wan2.1_fun_camera_v1.1_1.3B_bf16.safetensors",
+          "size_mb": 3232.7,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.1_fun_camera_v1.1_1.3B_bf16.safetensors"
+        },
+        {
+          "dir": "clip_vision",
+          "filename": "clip_vision_h.safetensors",
+          "size_mb": 1264.2,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors"
+        },
+        {
+          "dir": "vae",
+          "filename": "wan_2.1_vae.safetensors",
+          "size_mb": 253.8,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"
+        },
+        {
+          "dir": "text_encoders",
+          "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "size_mb": 6735.9,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "hunyuan3d_mv_turbo",
+      "name": "Tencent Hunyuan3D 2.0 Multi-View Turbo (4-Camera Ring -> 3D Mesh)",
+      "category": "multiview_to_3d_mesh",
+      "vram_min_gb": 12,
+      "recommended_pc": ["p8_48gb"],
+      "gated": false,
+      "comfy_template": "3d_hunyuan3d_multiview_to_model_turbo.json",
+      "bt_workflow": "comfy/workflows/hunyuan3d_mv_api.json",
+      "summary": "Takes 1 to 4 orthogonal views (front/left/back/right — a direct 1:1 match for a 4x ZED 2i ring) and reconstructs a watertight 3D GLB mesh via Surface Nets.",
+      "files": [
+        {
+          "dir": "checkpoints",
+          "filename": "hunyuan3d-dit-v2-mv-turbo_fp16.safetensors",
+          "size_mb": 4930.8,
+          "url": "https://huggingface.co/Comfy-Org/hunyuan3D_2.0_repackaged/resolve/main/split_files/hunyuan3d-dit-v2-mv-turbo_fp16.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "hunyuan3d_2_1",
+      "name": "Tencent Hunyuan3D 2.1 (High-Detail Single-View -> 3D Mesh)",
+      "category": "image_to_3d_mesh",
+      "vram_min_gb": 16,
+      "recommended_pc": ["p8_48gb"],
+      "gated": false,
+      "comfy_template": "3d_hunyuan3d-v2.1.json",
+      "bt_workflow": null,
+      "summary": "Latest Hunyuan3D 2.1 checkpoint for high-resolution organic geometry reconstruction (ideal on ThinkStation P8 48GB with octree_resolution=384-512).",
+      "files": [
+        {
+          "dir": "checkpoints",
+          "filename": "hunyuan_3d_v2.1.safetensors",
+          "size_mb": 7365.9,
+          "url": "https://huggingface.co/Comfy-Org/hunyuan3D_2.1_repackaged/resolve/main/hunyuan_3d_v2.1.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "trellis2_pixal3d",
+      "name": "Microsoft TRELLIS.2 & Pixal3D Single/Multi-View (O-Voxel + Full PBR)",
+      "category": "image_and_multiview_to_3d_pbr",
+      "vram_min_gb": 24,
+      "recommended_pc": ["p8_48gb"],
+      "gated": false,
+      "comfy_template": "3d_pixal3d_trellis2_image_to_model.json",
+      "bt_workflow": null,
+      "summary": "Flagship 4B-parameter Structured Latent / O-Voxel 3D generator with native ComfyUI PBR baking (albedo, metallic, roughness, normal, AO) at 1024^3-1536^3 on P8 48GB. Includes Pixal3D Multi-View for 4-camera ZED takes.",
+      "files": [
+        {
+          "dir": "diffusion_models",
+          "filename": "trellis_2_int8_convrot.safetensors",
+          "size_mb": 5253.0,
+          "url": "https://huggingface.co/Comfy-Org/TRELLIS.2/resolve/main/diffusion_models/trellis_2_int8_convrot.safetensors"
+        },
+        {
+          "dir": "diffusion_models",
+          "filename": "pixal3d_multiview_int8_convrot.safetensors",
+          "size_mb": 5584.6,
+          "url": "https://huggingface.co/Comfy-Org/Pixal3D/resolve/main/diffusion_models/pixal3d_multiview_int8_convrot.safetensors"
+        },
+        {
+          "dir": "vae",
+          "filename": "trellis_2_shape_vae_bf16.safetensors",
+          "size_mb": 1095.8,
+          "url": "https://huggingface.co/Comfy-Org/Pixal3D/resolve/main/vae/trellis_2_shape_vae_bf16.safetensors"
+        },
+        {
+          "dir": "vae",
+          "filename": "trellis_2_texture_vae_bf16.safetensors",
+          "size_mb": 948.5,
+          "url": "https://huggingface.co/Comfy-Org/Pixal3D/resolve/main/vae/trellis_2_texture_vae_bf16.safetensors"
+        },
+        {
+          "dir": "clip_vision",
+          "filename": "dino_v3_L_naf_fp32.safetensors",
+          "size_mb": 1215.2,
+          "url": "https://huggingface.co/Comfy-Org/Pixal3D/resolve/main/clip_vision/dino_v3_L_naf_fp32.safetensors"
+        },
+        {
+          "dir": "background_removal",
+          "filename": "birefnet.safetensors",
+          "size_mb": 444.5,
+          "url": "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "ultratex",
+      "name": "UltraTex 2K PBR 3D Mesh Texturer (FLUX.2 Klein 9B)",
+      "category": "3d_pbr_texturing",
+      "vram_min_gb": 24,
+      "recommended_pc": ["p8_48gb"],
+      "gated": false,
+      "comfy_template": "3d_ultratex_texture_3d_model.json",
+      "bt_workflow": null,
+      "summary": "Generates 2K multi-view coherent Albedo + Metallic + Roughness PBR textures for any untextured 3D mesh (e.g. Hunyuan3D or ZED mesh) using FLUX.2 Klein 9B on P8 48GB.",
+      "files": [
+        {
+          "dir": "diffusion_models",
+          "filename": "flux-2-klein-base-9b_int8_convrot.safetensors",
+          "size_mb": 9439.9,
+          "url": "https://huggingface.co/Comfy-Org/UltraTex/resolve/main/diffusion_models/flux-2-klein-base-9b_int8_convrot.safetensors"
+        },
+        {
+          "dir": "loras",
+          "filename": "ultratex_flux2_klein_9b_albedo_lora_bf16.safetensors",
+          "size_mb": 478.2,
+          "url": "https://huggingface.co/Comfy-Org/UltraTex/resolve/main/loras/ultratex_flux2_klein_9b_albedo_lora_bf16.safetensors"
+        },
+        {
+          "dir": "loras",
+          "filename": "ultratex_flux2_klein_9b_metallic_roughness_lora_bf16.safetensors",
+          "size_mb": 478.2,
+          "url": "https://huggingface.co/Comfy-Org/UltraTex/resolve/main/loras/ultratex_flux2_klein_9b_metallic_roughness_lora_bf16.safetensors"
+        },
+        {
+          "dir": "loras",
+          "filename": "flux-2-klein-9b_distill_lora_avg_rank_345_bf16.safetensors",
+          "size_mb": 1955.4,
+          "url": "https://huggingface.co/Comfy-Org/UltraTex/resolve/main/loras/flux-2-klein-9b_distill_lora_avg_rank_345_bf16.safetensors"
+        },
+        {
+          "dir": "vae",
+          "filename": "ultratex_flux2_vae_fp32.safetensors",
+          "size_mb": 336.2,
+          "url": "https://huggingface.co/Comfy-Org/UltraTex/resolve/main/vae/ultratex_flux2_vae_fp32.safetensors"
+        },
+        {
+          "dir": "embeddings",
+          "filename": "flux-2-klein-9b_empty_prompt.safetensors",
+          "size_mb": 25.2,
+          "url": "https://huggingface.co/Comfy-Org/UltraTex/resolve/main/embeddings/flux-2-klein-9b_empty_prompt.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "wan22_camera_14b",
+      "name": "Alibaba Wan 2.2 Fun Camera 14B FP8 + 4-Step LightX2V",
+      "category": "camera_controlled_video",
+      "vram_min_gb": 32,
+      "recommended_pc": ["p8_48gb"],
+      "gated": false,
+      "comfy_template": "video_wan2_2_14B_fun_camera.json",
+      "bt_workflow": null,
+      "summary": "Cinema-grade 14B camera-trajectory controlled 3D orbit / bullet-time video synthesis with 4-step LightX2V acceleration — tailored for ThinkStation P8 RTX 6000 Ada 48GB.",
+      "files": [
+        {
+          "dir": "diffusion_models",
+          "filename": "wan2.2_fun_camera_high_noise_14B_fp8_scaled.safetensors",
+          "size_mb": 15301.4,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_fun_camera_high_noise_14B_fp8_scaled.safetensors"
+        },
+        {
+          "dir": "diffusion_models",
+          "filename": "wan2.2_fun_camera_low_noise_14B_fp8_scaled.safetensors",
+          "size_mb": 15301.4,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_fun_camera_low_noise_14B_fp8_scaled.safetensors"
+        },
+        {
+          "dir": "loras",
+          "filename": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+          "size_mb": 1227.0,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors"
+        },
+        {
+          "dir": "loras",
+          "filename": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+          "size_mb": 1227.0,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"
+        },
+        {
+          "dir": "vae",
+          "filename": "wan_2.1_vae.safetensors",
+          "size_mb": 253.8,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"
+        },
+        {
+          "dir": "text_encoders",
+          "filename": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "size_mb": 6735.9,
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "flux_fill_dev",
+      "name": "Black Forest Labs FLUX.1 Fill [dev] (3D Disocclusion Inpaint)",
+      "category": "novel_view_inpaint",
+      "vram_min_gb": 24,
+      "recommended_pc": ["p8_48gb"],
+      "gated": true,
+      "license_url": "https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev",
+      "comfy_template": null,
+      "bt_workflow": "comfy/workflows/flux_fill_api.json",
+      "summary": "Highest-fidelity diffusion inpainting for large novel-view disocclusions on P8 48GB (use with: python -m bt comfy inpaint --backend flux-fill). Requires Hugging Face license acceptance + HF_TOKEN.",
+      "files": [
+        {
+          "dir": "diffusion_models",
+          "filename": "flux1-fill-dev.safetensors",
+          "size_mb": 23800.0,
+          "url": "https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev/resolve/main/flux1-fill-dev.safetensors"
+        },
+        {
+          "dir": "vae",
+          "filename": "ae.safetensors",
+          "size_mb": 335.3,
+          "url": "https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev/resolve/main/ae.safetensors"
+        },
+        {
+          "dir": "text_encoders",
+          "filename": "clip_l.safetensors",
+          "size_mb": 246.1,
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors"
+        },
+        {
+          "dir": "text_encoders",
+          "filename": "t5xxl_fp16.safetensors",
+          "size_mb": 9787.0,
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp16.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "sv3d",
+      "name": "Stability AI SV3D (21-View Generative 360 Orbit)",
+      "category": "generative_360_orbit",
+      "vram_min_gb": 16,
+      "recommended_pc": ["p8_48gb"],
+      "gated": true,
+      "license_url": "https://huggingface.co/stabilityai/sv3d",
+      "comfy_template": null,
+      "bt_workflow": "comfy/workflows/sv3d_api.json",
+      "summary": "Generates 21-frame 360-degree object orbit from a single masked frame (use with: python -m bt comfy sv3d). Requires Hugging Face license acceptance + HF_TOKEN.",
+      "files": [
+        {
+          "dir": "checkpoints",
+          "filename": "sv3d_u.safetensors",
+          "size_mb": 4700.0,
+          "url": "https://huggingface.co/stabilityai/sv3d/resolve/main/sv3d_u.safetensors"
+        },
+        {
+          "dir": "checkpoints",
+          "filename": "sv3d_p.safetensors",
+          "size_mb": 4700.0,
+          "url": "https://huggingface.co/stabilityai/sv3d/resolve/main/sv3d_p.safetensors"
+        }
+      ]
+    }
+  ]
+}

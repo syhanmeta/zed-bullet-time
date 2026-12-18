@@ -54,21 +54,19 @@ powershell -ExecutionPolicy Bypass -File .\setup\post_install_pyzed.ps1
 
 ## 4단계: ComfyUI 플러그인 및 모델 설치
 ```powershell
-# ComfyUI-Manager v4 + Inpaint-CropAndStitch + comfyui-inpaint-nodes + big-lama.pt(196MB) 자동 설치
-# (8GB 폴백용 sd-v1-5-inpainting.ckpt 4.27GB도 받으려면 -DownloadSD15 추가)
+# (A) 기본 인페인트 플러그인 + big-lama.pt(196MB) 자동 설치
+#     (8GB 폴백용 sd-v1-5-inpainting.ckpt 4.27GB도 받으려면 -DownloadSD15 추가)
 powershell -ExecutionPolicy Bypass -File .\setup\setup_thinkstation_p8.ps1 -SetupComfyUI -ComfyDir "D:\ComfyUI" -DownloadSD15
+
+# (B) ThinkStation P8 (48GB) 최신 3D 재생성 모델 원클릭 설치 (공개 모델 전부: TRELLIS.2/Pixal3D,
+#     Hunyuan3D 2.0-mv-turbo/2.1, UltraTex, Wan 2.2 Fun Camera 14B, SAM 3D Body, MoGe-2, TripoSplat)
+#     상세 카탈로그는 setup/README_COMFY_3D_MODELS.md 참고
+powershell -ExecutionPolicy Bypass -File .\setup\install_comfy_3d_models.ps1 -ComfyDir "D:\ComfyUI" -Profile p8_48gb
 ```
-* **ThinkStation P8 (48GB VRAM) 전용 대형 모델 (HF 라이선스 동의 후 수동 다운로드)**:
+* **HF 게이트 모델 (`FLUX.1 Fill [dev]`, `SV3D`)**: 각 모델 페이지에서 라이선스 동의 후 `$env:HF_TOKEN` 설정 시 같은 스크립트로 자동 다운로드 가능합니다:
   ```powershell
-  D:\ComfyUI\venv\Scripts\huggingface-cli.exe login
-
-  # 1) SV3D (bt comfy sv3d) — https://huggingface.co/stabilityai/sv3d 동의 필요
-  D:\ComfyUI\venv\Scripts\huggingface-cli.exe download stabilityai/sv3d sv3d_u.safetensors sv3d_p.safetensors --local-dir D:\ComfyUI\models\checkpoints
-
-  # 2) FLUX.1 Fill [dev] (P8 고화질 인페인트) — https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev 동의 필요
-  D:\ComfyUI\venv\Scripts\huggingface-cli.exe download black-forest-labs/FLUX.1-Fill-dev flux1-fill-dev.safetensors --local-dir D:\ComfyUI\models\diffusion_models
-  D:\ComfyUI\venv\Scripts\huggingface-cli.exe download black-forest-labs/FLUX.1-Fill-dev ae.safetensors --local-dir D:\ComfyUI\models\vae
-  D:\ComfyUI\venv\Scripts\huggingface-cli.exe download comfyanonymous/flux_text_encoders clip_l.safetensors t5xxl_fp16.safetensors --local-dir D:\ComfyUI\models\text_encoders
+  $env:HF_TOKEN = "hf_..."
+  powershell -ExecutionPolicy Bypass -File .\setup\install_comfy_3d_models.ps1 -ComfyDir "D:\ComfyUI" -Models flux_fill_dev,sv3d -IncludeGated
   ```
 
 ---
