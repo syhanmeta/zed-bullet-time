@@ -38,6 +38,12 @@
     <label class="col">점 크기 <span class="en">point size</span>
       <input type="range" id="pointSize" min="0.4" max="4" step="0.1" value="1.6">
     </label>
+    <label class="col">깊이 범위 <span class="en mono" id="depthRangeLabel">0.0 – 20.0 m</span>
+      <div class="dualRange">
+        <input type="range" id="depthMin" min="0" max="15" step="0.1" value="0" aria-label="min depth">
+        <input type="range" id="depthMax" min="0.5" max="20" step="0.1" value="20" aria-label="max depth">
+      </div>
+    </label>
     <div class="hints">
       <div>드래그 <span class="en">drag</span> → 회전 orbit</div>
       <div>휠 <span class="en">wheel</span> → 줌 zoom</div>
@@ -51,6 +57,14 @@
     <div class="aiHead">
       <span>AI 뷰 <span class="en">generated views</span></span>
       <select id="aiSelect" aria-label="AI view set"></select>
+    </div>
+    <div class="aiControls">
+      <select id="aiMode" aria-label="AI display mode" hidden>
+        <option value="file" selected>AI 결과</option>
+        <option value="render">원본 렌더</option>
+        <option value="mask">마스크</option>
+      </select>
+      <label class="aiSync"><input type="checkbox" id="tAiSync" checked> 3D 시점 연동</label>
     </div>
     <div class="aiImgWrap"><img id="aiImg" alt="AI generated view"></div>
     <input type="range" id="aiSlider" min="0" max="0" step="1" value="0" aria-label="AI view">
@@ -70,6 +84,7 @@
       <option value="2">2×</option>
     </select>
     <button id="bBullet" class="hot" title="불릿타임 재생 (B)">불릿타임 <kbd>B</kbd></button>
+    <button id="bRec" class="rec" title="WebM 영상 녹화 (WebGL 캔버스)">● REC</button>
   </footer>
 
   <div id="message" class="glass" hidden role="alert">

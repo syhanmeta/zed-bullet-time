@@ -318,3 +318,44 @@ def test_viewer_hint_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(EW.os.path, "commonpath", no_common)
     lines = viewer_hint(tmp_path / "web" / "manifest.json")
     assert len(lines) == 1 and "different drives" in lines[0]
+
+
+def test_ai_discovery_preserves_render_and_mask_and_preview_server(take1):
+    import threading
+    import urllib.request
+    from bt.preview import resolve_serve_target, start_server
+
+    bullet = take1.root / "bullet" / "inpaint"
+    bullet.mkdir(parents=True, exist_ok=True)
+    for name in ("view_000.png", "render_000.png", "mask_000.png"):
+        Image.new("RGB", (8, 8)).save(bullet / name)
+    (bullet / "index.json").write_text(json.dumps({
+        "label": "ComfyUI inpaint (lama)", "kind": "inpaint", "frame": 1,
+        "views": [{"file": "view_000.png", "render": "render_000.png",
+                   "mask": "mask_000.png", "yaw_deg": -30, "pitch_deg": 0}],
+    }), encoding="utf-8")
+    try:
+        m = export_web(take1, max_width=48)
+        v = m["ai"][0]["views"][0]
+        assert v["file"] == "view_000.png"
+        assert v["render"] == "render_000.png"
+        assert v["mask"] == "mask_000.png"
+
+        # Preview server resolves target and serves manifest.json over HTTP
+        root, man, url_path = resolve_serve_target(take1.root, viewer_dir=take1.root / "viewer")
+        assert man == take1.root / "web" / "manifest.json"
+        assert "manifest.json" in url_path
+        srv, port = start_server(root, port=0)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/web/manifest.json" % port, timeout=3) as resp:
+                assert resp.status == 200
+                data = json.loads(resp.read().decode("utf-8"))
+                assert data["ai"][0]["views"][0]["render"] == "render_000.png"
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        import shutil
+        shutil.rmtree(take1.root / "bullet")

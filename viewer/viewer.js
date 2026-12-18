@@ -23,8 +23,11 @@ const S = {
   orbit: null, home: null,
   show: { points: true, skeleton: true, frustums: true, tint: false },
   pointScale: 1.6,
+  depthMin: 0.0,
+  depthMax: 20.0,
   loaded: 0, total: 0, failed: 0, lastError: "",
-  ai: [], aiEntry: 0, aiView: -1,
+  ai: [], aiEntry: 0, aiView: -1, aiMode: "file", aiSync: true,
+  recorder: null, recChunks: [],
   fpsCount: 0, fpsT: 0, fpsValue: 0, hudT: 0, lastT: 0,
   bodyFrame: null,
 };
@@ -56,6 +59,7 @@ uniform int uW;
 uniform vec4 uIntr;            // fx fy cx cy (OpenCV, pixel centres)
 uniform mat4 uWorldFromCam, uView, uProj;
 uniform float uDepthScale, uSizeScale, uViewportH, uMaxSize;
+uniform vec2 uDepthRange;      // min/max Z metres
 uniform vec4 uTint;            // rgb + mix amount
 out vec3 vColor;
 void main() {
@@ -63,6 +67,7 @@ void main() {
   uint d = texelFetch(uDepth, px, 0).r;
   if (d == 0u) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 1.0; vColor = vec3(0.0); return; }
   float z = float(d) * uDepthScale;
+  if (z < uDepthRange.x || z > uDepthRange.y) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 1.0; vColor = vec3(0.0); return; }
   vec3 pc = vec3((float(px.x) - uIntr.z) * z / uIntr.x, (float(px.y) - uIntr.w) * z / uIntr.y, z);
   vec4 pv = uView * (uWorldFromCam * vec4(pc, 1.0));
   gl_Position = uProj * pv;
@@ -407,6 +412,21 @@ function buildBodies(frame) {
 }
 
 // ------------------------------------------------------------------ AI panel
+const AI_MODE_LABELS = { file: "AI", render: "원본", mask: "마스크" };
+function syncAIModeOptions() {
+  const e = S.ai[S.aiEntry];
+  const hasCompare = Boolean(e && e.views.some((v) => v.render || v.mask));
+  $("aiMode").hidden = !hasCompare;
+  if (!hasCompare) {
+    S.aiMode = "file";
+    $("aiMode").value = "file";
+  }
+}
+function syncAIWithOrbit() {
+  if (!S.ai.length || !S.aiSync || !S.orbit || !S.home) return;
+  const yaw = M.wrapDeg(S.orbit.az - S.home.az);
+  setAIView(M.closestView(S.ai[S.aiEntry].views, yaw));
+}
 function setupAI(m) {
   S.ai = (m.ai || []).filter((e) => e && Array.isArray(e.views) && e.views.length);
   if (!S.ai.length) return;
@@ -418,23 +438,44 @@ function setupAI(m) {
     o.textContent = `${e.label}${e.frame != null ? " · f" + e.frame : ""} (${e.views.length})`;
     sel.appendChild(o);
   });
-  sel.addEventListener("change", () => { S.aiEntry = Number(sel.value); S.aiView = -1; setAIView(0); });
-  $("aiSlider").addEventListener("input", (e) => setAIView(Number(e.target.value)));
+  sel.addEventListener("change", () => {
+    S.aiEntry = Number(sel.value);
+    S.aiView = -1;
+    syncAIModeOptions();
+    setAIView(0, true);
+  });
+  $("aiMode").addEventListener("change", (e) => {
+    S.aiMode = e.target.value || "file";
+    setAIView(Math.max(0, S.aiView), true);
+  });
+  $("tAiSync").addEventListener("change", (e) => {
+    S.aiSync = e.target.checked;
+    if (S.aiSync) syncAIWithOrbit();
+  });
+  $("aiSlider").addEventListener("input", (e) => {
+    S.aiSync = false;
+    $("tAiSync").checked = false;
+    setAIView(Number(e.target.value), true);
+  });
   $("aiImg").addEventListener("error", () => { $("aiCaption").textContent = "이미지를 불러오지 못했습니다 · image failed"; });
-  setAIView(0);
+  syncAIModeOptions();
+  setAIView(0, true);
+  syncAIWithOrbit();
 }
-function setAIView(i) {
+function setAIView(i, force = false) {
   const e = S.ai[S.aiEntry];
   if (!e) return;
   i = Math.max(0, Math.min(e.views.length - 1, i));
-  if (i === S.aiView) return;
+  if (!force && i === S.aiView) return;
   S.aiView = i;
   const v = e.views[i];
-  $("aiImg").src = new URL(M.relUrl(e.base + v.file), manifestUrl).href;
+  const fileKey = (S.aiMode !== "file" && v[S.aiMode]) ? S.aiMode : "file";
+  $("aiImg").src = new URL(M.relUrl(e.base + v[fileKey]), manifestUrl).href;
   $("aiSlider").max = String(e.views.length - 1);
   $("aiSlider").value = String(i);
   const sgn = (x) => (x >= 0 ? "+" : "") + Number(x).toFixed(1);
-  $("aiCaption").textContent = `${e.kind} · ${i + 1}/${e.views.length} · yaw ${sgn(v.yaw_deg)}° pitch ${sgn(v.pitch_deg)}°`;
+  const modeTag = fileKey !== "file" ? ` [${AI_MODE_LABELS[fileKey] || fileKey}]` : "";
+  $("aiCaption").textContent = `${e.kind}${modeTag} · ${i + 1}/${e.views.length} · yaw ${sgn(v.yaw_deg)}° pitch ${sgn(v.pitch_deg)}°`;
 }
 
 // ------------------------------------------------------------------ playback
@@ -482,6 +523,46 @@ function toggleBullet() {
 function resetView() {
   stopBullet();
   S.orbit = { ...S.home, target: S.home.target.slice() };
+  syncAIWithOrbit();
+}
+
+function toggleRecording() {
+  const btn = $("bRec");
+  if (S.recorder && S.recorder.state !== "inactive") {
+    S.recorder.stop();
+    return;
+  }
+  if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
+    btn.disabled = true;
+    return;
+  }
+  const stream = canvas.captureStream(30);
+  const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+    ? "video/webm;codecs=vp9"
+    : (MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "");
+  const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  S.recChunks = [];
+  rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) S.recChunks.push(ev.data); };
+  rec.onstop = () => {
+    btn.classList.remove("active");
+    btn.textContent = "● REC";
+    stream.getTracks().forEach((t) => t.stop());
+    const blob = new Blob(S.recChunks, { type: mime || "video/webm" });
+    S.recChunks = [];
+    S.recorder = null;
+    if (blob.size > 0) {
+      const a = document.createElement("a");
+      const name = ((S.m && S.m.name) || "bullet_time").replace(/[^A-Za-z0-9_.-]+/g, "_");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${name}_viewer.webm`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }
+  };
+  S.recorder = rec;
+  rec.start(250);
+  btn.classList.add("active");
+  btn.textContent = "■ STOP";
 }
 
 function showShot(shot) {
@@ -550,6 +631,7 @@ function draw(dpr) {
     gl.uniformMatrix4fv(u.uView, false, M.toGL(view));
     gl.uniformMatrix4fv(u.uProj, false, M.toGL(proj));
     gl.uniform1f(u.uDepthScale, Number(S.m.depth_scale_m) || 0.001);
+    gl.uniform2f(u.uDepthRange, S.depthMin, S.depthMax);
     gl.uniform1f(u.uSizeScale, S.pointScale);
     gl.uniform1f(u.uViewportH, H);
     gl.uniform1f(u.uMaxSize, P.maxPoint);
@@ -685,6 +767,7 @@ function bindInput() {
     } else {
       S.orbit.az -= dx * 0.3;
       S.orbit.el = Math.max(-89, Math.min(89, S.orbit.el + dy * 0.3));
+      syncAIWithOrbit();
     }
   });
   const end = (e) => {
@@ -731,9 +814,29 @@ function bindInput() {
   $("bStepBack").addEventListener("click", () => step(-1));
   $("bStepFwd").addEventListener("click", () => step(1));
   $("bBullet").addEventListener("click", toggleBullet);
+  const bRec = $("bRec");
+  if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
+    bRec.disabled = true;
+    bRec.title = "이 브라우저는 WebM 캔버스 녹화를 지원하지 않습니다";
+  } else {
+    bRec.addEventListener("click", toggleRecording);
+  }
   $("timeline").addEventListener("input", (e) => { stopBullet(); setPos(Number(e.target.value)); });
   $("speed").addEventListener("change", (e) => { S.speed = Number(e.target.value) || 1; });
   $("pointSize").addEventListener("input", (e) => { S.pointScale = Number(e.target.value); });
+  const syncDepthRange = (changed) => {
+    let lo = Number($("depthMin").value);
+    let hi = Number($("depthMax").value);
+    if (lo > hi - 0.1) {
+      if (changed === "min") { hi = Math.min(20, lo + 0.1); $("depthMax").value = hi.toFixed(1); }
+      else { lo = Math.max(0, hi - 0.1); $("depthMin").value = lo.toFixed(1); }
+    }
+    S.depthMin = lo;
+    S.depthMax = hi;
+    $("depthRangeLabel").textContent = `${lo.toFixed(1)} – ${hi.toFixed(1)} m`;
+  };
+  $("depthMin").addEventListener("input", () => syncDepthRange("min"));
+  $("depthMax").addEventListener("input", () => syncDepthRange("max"));
   for (const [id, key] of [["tPoints", "points"], ["tSkeleton", "skeleton"], ["tFrustums", "frustums"], ["tTint", "tint"]])
     $(id).addEventListener("change", (e) => { S.show[key] = e.target.checked; });
   if (window.matchMedia("(max-width: 760px)").matches) $("panel").open = false;
