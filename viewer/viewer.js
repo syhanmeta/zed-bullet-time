@@ -283,58 +283,58 @@ async function loadFrame(pos, ci) {
   bitmap.close();
 }
 
+// Bound resident textures even when a long take contains thousands of frames.
+const resident = new Set();
+const failedTextures = new Set();
+let loadingWindow = false;
+function windowPositions() {
+  const bytes = Math.max(1, M.gpuBytes(S.cams, 1));
+  const count = Math.min(S.frames.length, Math.max(1, Math.floor(128 * 1024 ** 2 / bytes)), 64);
+  return Array.from({length: count}, (_, i) =>
+    (S.pos + (i % 4 === 3 ? -Math.ceil(i / 4) : i - Math.floor((i + 1) / 4)) + S.frames.length) % S.frames.length);
+}
 async function loadAll() {
-  const n = S.frames.length;
-  const order = [S.pos, ...Array.from({ length: n }, (_, i) => i).filter((i) => i !== S.pos)];
-  const jobs = [];
-  for (const pos of order) for (let ci = 0; ci < S.cams.length; ci++) jobs.push([pos, ci]);
-  S.total = jobs.length;
-  $("loader").hidden = false;
-  updateLoader();
-  let next = 0;
-  const worker = async () => {
-    while (next < jobs.length) {
-      const [pos, ci] = jobs[next++];
-      try {
-        await loadFrame(pos, ci);
-      } catch (e) {
-        S.failed++;
-        S.lastError = e.message || String(e);
-        console.warn("[viewer]", S.lastError);
+  if (loadingWindow || !S.frames.length) return;
+  loadingWindow = true;
+  try {
+    for (;;) {
+      const positions = windowPositions();
+      const wanted = new Set(positions);
+      for (const pos of resident) {
+        if (wanted.has(pos)) continue;
+        for (const cam of S.cams) {
+          const pair = cam.tex[pos];
+          if (pair) {
+            gl.deleteTexture(pair.rgb);
+            gl.deleteTexture(pair.depth);
+            delete cam.tex[pos];
+          }
+        }
+        resident.delete(pos);
       }
-      S.loaded++;
-      updateLoader();
+      const pos = positions.find(p => !resident.has(p));
+      if (pos === undefined) break;
+      await Promise.all(S.cams.map(async (cam, ci) => {
+        const key = ci + "/" + pos;
+        if (failedTextures.has(key)) return;
+        try { await loadFrame(pos, ci); }
+        catch (e) {
+          failedTextures.add(key);
+          $("hudWarn").hidden = false;
+          $("hudWarn").textContent = cam.id + " frame " + S.frames[pos] + ": " + e.message;
+        }
+      }));
+      resident.add(pos);
+      $("loader").hidden = true;
     }
-  };
-  await Promise.all(Array.from({ length: 6 }, worker));
-  if (S.failed) {
-    $("hudWarn").hidden = false;
-    $("hudWarn").textContent = `⚠ ${S.failed}/${S.total} 파일 로드 실패 · failed: ${S.lastError}`;
-    if (S.failed === S.total) showMessage("프레임을 불러오지 못했습니다 · frames failed to load", S.lastError + "\n\n" + howToText());
-  }
-  setTimeout(() => $("loader").classList.add("done"), 400);
+  } finally { loadingWindow = false; }
 }
-
-function updateLoader() {
-  const frac = S.total ? S.loaded / S.total : 0;
-  $("loadBar").style.width = (100 * frac).toFixed(1) + "%";
-  const nf = Math.floor(S.loaded / Math.max(1, S.cams.length));
-  $("loadText").textContent = `불러오는 중 loading ${nf}/${S.frames.length} 프레임 × ${S.cams.length} cam` +
-    (S.failed ? ` · 실패 ${S.failed}` : "");
-  if (S.loaded >= S.total) {
-    const mb = M.gpuBytes(S.cams, S.frames.length) / 1e6; // textures stay resident for scrubbing
-    $("loadText").textContent = `완료 ready · ${S.frames.length} 프레임 × ${S.cams.length} cam · GPU ≈${mb.toFixed(0)} MB`;
-  }
-}
-
-/** Texture pair for camera at frame position pos, or the nearest loaded one while loading. */
 function texFor(cam, pos) {
   if (cam.tex[pos]) return cam.tex[pos];
-  for (let d = 1; d < cam.tex.length; d++) {
-    if (cam.tex[pos - d]) return cam.tex[pos - d];
-    if (cam.tex[pos + d]) return cam.tex[pos + d];
-  }
-  return null;
+  let nearest;
+  for (const p of resident)
+    if (cam.tex[p] && (nearest === undefined || Math.abs(p-pos) < Math.abs(nearest-pos))) nearest = p;
+  return cam.tex[nearest];
 }
 
 // ------------------------------------------------------------------ scene setup
@@ -481,7 +481,8 @@ function setAIView(i, force = false) {
 // ------------------------------------------------------------------ playback
 function setPos(p) {
   const n = S.frames.length;
-  S.pos = ((Math.round(p) % n) + n) % n;
+  const next = ((Math.round(p) % n) + n) % n;
+  if (next !== S.pos) { S.pos = next; void loadAll(); }
   syncTimeline();
 }
 function syncTimeline() {
@@ -854,7 +855,7 @@ async function main() {
   if (location.protocol === "file:") return;
   canvas.addEventListener("webglcontextlost", (e) => {
     e.preventDefault(); // allows webglcontextrestored to fire
-    const mb = S.m ? ` (≈${(M.gpuBytes(S.cams, S.frames.length) / 1e6).toFixed(0)} MB textures)` : "";
+    const mb = S.m ? ` (≈${(M.gpuBytes(S.cams, resident.size) / 1e6).toFixed(0)} MB textures)` : "";
     showMessage("WebGL 컨텍스트 손실 · context lost",
       `GPU 메모리가 부족했을 수 있습니다${mb}. 복구되면 자동으로 새로고침합니다 (reloads when the GPU is back).\n` +
       "Try a smaller export: --max-width 320 or --frames a:b:2");

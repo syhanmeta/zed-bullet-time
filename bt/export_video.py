@@ -372,7 +372,9 @@ def export_take_video(
     wrap_360 = use_mode == "orbit" and abs(float(use_orbit)) >= 360.0 - 1e-6
     ai_samples: Optional[List[Tuple[float, np.ndarray]]] = None
     if use_ai:
-        views, sub, _meta = _load_ai_views(Path(take.root), "inpaint")
+        views, sub, meta = _load_ai_views(Path(take.root), "inpaint")
+        if meta.get("frame") != freeze_frame:
+            raise VideoExportError("AI views must match freeze frame %d (index frame: %s); regenerate inpaint views" % (freeze_frame, meta.get("frame")))
         pairs = []
         for v in views:
             y = float(v.get("yaw_deg", 0.0))
@@ -394,12 +396,14 @@ def export_take_video(
         for i, shot in enumerate(plan):
             if shot.phase != "freeze" and abs(shot.yaw_deg) < 1e-6 and abs(shot.pitch_deg) < 1e-6:
                 img = _resize_rgb(take.read_rgb(cam0.id, shot.capture_frame), w, h)
-            elif ai_samples is not None:
+            elif ai_samples is not None and shot.phase == "freeze":
                 img = _blend_ai_view(shot.yaw_deg, ai_samples, wrap_360=wrap_360)
             else:
-                assert scene is not None
+                current_scene = scene if shot.phase == "freeze" else InpaintScene(
+                    take, shot.capture_frame, draw_shell=True, edge_jump=edge_jump, island_erosions=island_erosions)
+                assert current_scene is not None
                 pose = orbit_from_reference(cam0.pose, take.pivot, shot.yaw_deg, shot.pitch_deg)
-                base, _mask, ai_holes, out_holes, _shell = scene.view(pose, cam, w, h, outside="keep")
+                base, _mask, ai_holes, out_holes, _shell = current_scene.view(pose, cam, w, h, outside="keep")
                 holes = ai_holes | out_holes
                 img = np.where(holes[..., None], pushpull_fill(base, ~holes), base) if holes.any() else base
             if progress and (i % 15 == 0 or i == total - 1):

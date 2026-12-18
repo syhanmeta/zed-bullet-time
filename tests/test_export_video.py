@@ -130,3 +130,7 @@ def test_blend_ai_view_360_wrap_around_and_4cam_far_shell(tmp_path):
     # Top sky strip retains dominant blue channel from far-shell sky instead of grey/black
     top = arr[:4, :, :]
     assert float(top[:, :, 2].mean()) > float(top[:, :, 0].mean()) + 40.0
+
+def test_ai_freeze_mismatch(sample_take, tmp_path):
+    with pytest.raises(VideoExportError, match="freeze frame"):
+        export_take_video(sample_take, tmp_path / "bad.gif", use_ai=True, freeze=1)

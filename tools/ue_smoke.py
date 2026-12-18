@@ -86,7 +86,7 @@ def tick(dt):
             name, frame = state["shots"][i]
             unreal.LevelSequenceEditorBlueprintLibrary.set_current_time(int(frame))
             unreal.AutomationLibrary.take_high_res_screenshot(1280, 720, "bt_%d_%s.png" % (i, name), camera=state["cam"])
-            state["shot%d" % i] = True; step("screenshot", name=name, frame=frame)
+            state["shot%d" % i] = True; step("screenshot", shot_name=name, frame=frame)
         if el > 24 + 12 * len(state["shots"]) + 10 and not state["done"]:
             state["done"] = True; save(); unreal.SystemLibrary.quit_editor()
     except Exception:

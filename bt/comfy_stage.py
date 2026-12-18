@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import argparse
 import io
+from contextlib import contextmanager
+import tempfile
 import itertools
 import json
 import os
@@ -76,7 +78,7 @@ OUTSIDE_POLICIES = ("fill", "ai", "keep")
 
 INPAINT_FILES = ("render_*.png", "mask_*.png", "view_*.png", "upload_*.png", "workflow_*.json", "index.json")
 SV3D_FILES = ("input.png", "view_*.png", "workflow.json", "index.json")
-RECONSTRUCT_FILES = ("input*.png", "view_*.png", "depth.png", "normal.png", "mesh.*", "splat.*",
+RECONSTRUCT_FILES = ("input*.png", "view_*.png", "depth.png", "normal.png", "mesh.*", "mesh_*.*", "splat.*", "splat_*.*",
                      "workflow.json", "index.json")
 
 
@@ -535,11 +537,32 @@ def _tag(take: Take) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(take.root).resolve().name or take.name) or "take"
 
 
-def _prepare_out(out_dir: Path, patterns: Sequence[str]) -> None:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for pat in patterns:  # drop our own stale outputs from a previous run
-        for f in out_dir.glob(pat):
-            f.unlink()
+@contextmanager
+def staged_outputs(destination, patterns):
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        stage = Path(tmp) / "new"
+        backup = Path(tmp) / "previous"
+        stage.mkdir()
+        backup.mkdir()
+        yield stage
+        moved, published = [], []
+        try:
+            for pattern in patterns:
+                for path in destination.glob(pattern):
+                    path.replace(backup / path.name)
+                    moved.append(path)
+            # Publish the index only after all referenced files exist.
+            for path in sorted(stage.iterdir(), key=lambda f: f.name == "index.json"):
+                target = destination / path.name
+                path.replace(target)
+                published.append(target)
+        except BaseException:
+            for target in published:
+                target.unlink()
+            for target in moved:
+                (backup / target.name).replace(target)
+            raise
 
 
 def _write_json(path: Path, data) -> None:
@@ -735,76 +758,77 @@ def run_inpaint(args) -> int:
             ckpt = client.check_model("CheckpointLoaderSimple", "ckpt_name", ckpt)
 
     out_dir = Path(take.root) / "bullet" / "inpaint"
-    _prepare_out(out_dir, INPAINT_FILES)
-    scene = InpaintScene(take, frame, shell_depth, draw_shell, edge_jump=edge_jump, island_erosions=island_erosions)
-    if len(scene.pts) == 0:
-        raise UsageError("frame %d of %s has no valid depth" % (frame, take.root))
-    shell_depths = scene.shell_depths
-    tag = _tag(take)
-    print("[comfy] inpaint[%s] %s frame %d: %d views (%s), %dx%d, %s"
-          % (backend, tag, frame, len(views), mode, width, height, "dry run" if args.dry_run else client.base_url))
-    print("  mask policy: shell %s, outside view -> %s"
-          % ("%s m" % "/".join("%.1f" % d for d in shell_depths) if draw_shell else "off", outside))
+    destination = out_dir
+    with staged_outputs(destination, INPAINT_FILES) as out_dir:
+        scene = InpaintScene(take, frame, shell_depth, draw_shell, edge_jump=edge_jump, island_erosions=island_erosions)
+        if len(scene.pts) == 0:
+            raise UsageError("frame %d of %s has no valid depth" % (frame, take.root))
+        shell_depths = scene.shell_depths
+        tag = _tag(take)
+        print("[comfy] inpaint[%s] %s frame %d: %d views (%s), %dx%d, %s"
+              % (backend, tag, frame, len(views), mode, width, height, "dry run" if args.dry_run else client.base_url))
+        print("  mask policy: shell %s, outside view -> %s"
+              % ("%s m" % "/".join("%.1f" % d for d in shell_depths) if draw_shell else "off", outside))
 
-    entries = []
-    for i, (yaw, pitch) in enumerate(views):
-        pose = orbit_from_reference(cam0.pose, take.pivot, yaw, pitch)
-        base, mask, ai_holes, out_holes, shell_px = scene.view(pose, cam, width, height, outside)
-        rgba = upload_rgba(base, mask)
-        upload_name = "bt_%s_f%06d_v%03d.png" % (tag, frame, i)
-        used_ai = False
-        if args.dry_run:
-            _save(out_dir / ("upload_%03d.png" % i), rgba)
-            _write_json(out_dir / ("workflow_%03d.json" % i), _build_wf(upload_name))
-            unfilled = ai_holes | out_holes if outside == "keep" else ai_holes
-            final = np.where(ai_holes[..., None], pushpull_fill(base, ~unfilled), base)
-        elif mask.any():
-            stored = client.upload_image(png_bytes(rgba), upload_name)
-            images = client.run(_build_wf(stored), timeout_s=args.timeout)
-            ai = fit_result(decode_rgb(images[0]), rgba.shape[:2], (height, width))
-            final = composite(base, ai, mask)
-            used_ai = True
-        else:
-            final = base  # nothing to paint
-        _save(out_dir / ("render_%03d.png" % i), base)
-        _save(out_dir / ("mask_%03d.png" % i), mask.astype(np.uint8) * 255)
-        _save(out_dir / ("view_%03d.png" % i), final)
-        frac, out_frac, shell_frac = float(mask.mean()), float(out_holes.mean()), float(shell_px.mean())
-        print("  view %d/%d yaw %+7.2f pitch %+6.2f  mask %5.1f%%  outside %5.1f%% (%s)  shell %5.1f%%%s"
-              % (i + 1, len(views), yaw, pitch, 100 * frac, 100 * out_frac, outside, 100 * shell_frac,
-                 "  -> AI" if used_ai else ""))
-        entries.append({"file": "view_%03d.png" % i, "yaw_deg": round(yaw, 4), "pitch_deg": round(pitch, 4),
-                        "render": "render_%03d.png" % i, "mask": "mask_%03d.png" % i,
-                        "mask_fraction": round(frac, 5),  # = mask_frac (kept for older readers)
-                        "mask_frac": round(frac, 5), "outside_frac": round(out_frac, 5),
-                        "shell_frac": round(shell_frac, 5), "ai": used_ai})
+        entries = []
+        for i, (yaw, pitch) in enumerate(views):
+            pose = orbit_from_reference(cam0.pose, take.pivot, yaw, pitch)
+            base, mask, ai_holes, out_holes, shell_px = scene.view(pose, cam, width, height, outside)
+            rgba = upload_rgba(base, mask)
+            upload_name = "bt_%s_f%06d_v%03d.png" % (tag, frame, i)
+            used_ai = False
+            if args.dry_run:
+                _save(out_dir / ("upload_%03d.png" % i), rgba)
+                _write_json(out_dir / ("workflow_%03d.json" % i), _build_wf(upload_name))
+                unfilled = ai_holes | out_holes if outside == "keep" else ai_holes
+                final = np.where(ai_holes[..., None], pushpull_fill(base, ~unfilled), base)
+            elif mask.any():
+                stored = client.upload_image(png_bytes(rgba), upload_name)
+                images = client.run(_build_wf(stored), timeout_s=args.timeout)
+                ai = fit_result(decode_rgb(images[0]), rgba.shape[:2], (height, width))
+                final = composite(base, ai, mask)
+                used_ai = True
+            else:
+                final = base  # nothing to paint
+            _save(out_dir / ("render_%03d.png" % i), base)
+            _save(out_dir / ("mask_%03d.png" % i), mask.astype(np.uint8) * 255)
+            _save(out_dir / ("view_%03d.png" % i), final)
+            frac, out_frac, shell_frac = float(mask.mean()), float(out_holes.mean()), float(shell_px.mean())
+            print("  view %d/%d yaw %+7.2f pitch %+6.2f  mask %5.1f%%  outside %5.1f%% (%s)  shell %5.1f%%%s"
+                  % (i + 1, len(views), yaw, pitch, 100 * frac, 100 * out_frac, outside, 100 * shell_frac,
+                     "  -> AI" if used_ai else ""))
+            entries.append({"file": "view_%03d.png" % i, "yaw_deg": round(yaw, 4), "pitch_deg": round(pitch, 4),
+                            "render": "render_%03d.png" % i, "mask": "mask_%03d.png" % i,
+                            "mask_fraction": round(frac, 5),  # = mask_frac (kept for older readers)
+                            "mask_frac": round(frac, 5), "outside_frac": round(out_frac, 5),
+                            "shell_frac": round(shell_frac, 5), "ai": used_ai})
 
-    index = {
-        "kind": "inpaint", "label": "ComfyUI inpaint (%s)" % backend if backend != "sd15" else "ComfyUI inpaint",
-        "backend": backend, "frame": frame, "width": width, "height": height,
-        "views": entries, "source": take.name, "take_dir": tag,
-        "server": client.base_url if client else None, "dry_run": bool(args.dry_run),
-        "ckpt": ckpt, "seed": args.seed,
-        "mask_policy": {
-            "outside": outside, "shell": draw_shell,
-            "shell_depth_m": [round(d, 4) for d in shell_depths],
-            "shell_depth_rule": ("--shell-depth" if shell_depth else
-                                 "%g x p%g of valid depth per camera" % (SHELL_SCALE, SHELL_PERCENTILE)),
-            "shell_min_erosions": SHELL_MIN_EROSIONS, "speckle_erosions": SPECKLE_EROSIONS,
-            "island_erosions": island_erosions, "edge_jump": edge_jump, "mask_grow_px": MASK_GROW,
-            "coverage": "seen by a source camera at its shell depth and at the local scene depth",
-            "note": ("mask_frac = AI mask (disocclusions inside coverage, dilated); outside_frac = holes "
-                     "no source camera saw (handled by 'outside'); shell_frac = no-depth pixels drawn "
-                     "from the far shell"),
-        },
-        "plan_meta": {"mode": mode, "orbit_deg": orbit_deg, "freeze_frame": frame,
-                      "frame_count": take.frame_count, "fps": take.fps,
-                      "orbit_frames": len(freeze), "pitch_deg": args.pitch,
-                      "views_from": "yaws" if args.yaws else "plan", "reference_camera": cam0.id,
-                      "pivot": [float(v) for v in take.pivot]},
-    }
-    _write_json(out_dir / "index.json", index)
-    print("[comfy] wrote %d views to %s" % (len(entries), out_dir))
+        index = {
+            "kind": "inpaint", "label": "ComfyUI inpaint (%s)" % backend if backend != "sd15" else "ComfyUI inpaint",
+            "backend": backend, "frame": frame, "width": width, "height": height,
+            "views": entries, "source": take.name, "take_dir": tag,
+            "server": client.base_url if client else None, "dry_run": bool(args.dry_run),
+            "ckpt": ckpt, "seed": args.seed,
+            "mask_policy": {
+                "outside": outside, "shell": draw_shell,
+                "shell_depth_m": [round(d, 4) for d in shell_depths],
+                "shell_depth_rule": ("--shell-depth" if shell_depth else
+                                     "%g x p%g of valid depth per camera" % (SHELL_SCALE, SHELL_PERCENTILE)),
+                "shell_min_erosions": SHELL_MIN_EROSIONS, "speckle_erosions": SPECKLE_EROSIONS,
+                "island_erosions": island_erosions, "edge_jump": edge_jump, "mask_grow_px": MASK_GROW,
+                "coverage": "seen by a source camera at its shell depth and at the local scene depth",
+                "note": ("mask_frac = AI mask (disocclusions inside coverage, dilated); outside_frac = holes "
+                         "no source camera saw (handled by 'outside'); shell_frac = no-depth pixels drawn "
+                         "from the far shell"),
+            },
+            "plan_meta": {"mode": mode, "orbit_deg": orbit_deg, "freeze_frame": frame,
+                          "frame_count": take.frame_count, "fps": take.fps,
+                          "orbit_frames": len(freeze), "pitch_deg": args.pitch,
+                          "views_from": "yaws" if args.yaws else "plan", "reference_camera": cam0.id,
+                          "pivot": [float(v) for v in take.pivot]},
+        }
+        _write_json(out_dir / "index.json", index)
+        print("[comfy] wrote %d views to %s" % (len(entries), destination))
     return 0
 
 
@@ -836,43 +860,44 @@ def run_sv3d(args) -> int:
     variant = sv3d_variant(ckpt, args.variant)
 
     out_dir = Path(take.root) / "bullet" / "sv3d"
-    _prepare_out(out_dir, SV3D_FILES)
-    _save(out_dir / "input.png", image)
-    print("[comfy] sv3d %s frame %d %s (matte: %s, model: sv3d_%s), %s"
-          % (tag, frame, cam.id, matte, variant, "dry run" if args.dry_run else client.base_url))
-    if variant == "u" and args.elevation:
-        print("  note: sv3d_u is not camera-conditioned and ignores --elevation (only sv3d_p uses it)")
-    views = []
-    if args.dry_run:
-        _write_json(out_dir / "workflow.json", sv3d_workflow(upload_name, ckpt_name=ckpt, **wf_kw))
-    else:
-        stored = client.upload_image(png_bytes(image), upload_name)
-        images = client.run(sv3d_workflow(stored, ckpt_name=ckpt, **wf_kw), timeout_s=args.timeout)
-        n = len(images)
-        azimuths = sv3d_azimuths(n, variant)
-        for i, (data, yaw) in enumerate(zip(images, sv3d_yaws(n, variant))):
-            _save(out_dir / ("view_%03d.png" % i), decode_rgb(data))
-            # SV3D orbits stay at the input view's elevation (sv3d_u: paper, static orbits;
-            # sv3d_p: the same elevation is sent for every frame), so the offset from cam0 is 0.
-            views.append({"file": "view_%03d.png" % i, "yaw_deg": yaw, "pitch_deg": 0.0,
-                          "sv3d_azimuth_deg": round(azimuths[i], 4)})
-        if n != SV3D_FRAMES:
-            print("  warning: expected %d frames, got %d" % (SV3D_FRAMES, n))
-        print("  received %d views" % n)
-    n_views = len(views) or SV3D_FRAMES
-    _write_json(out_dir / "index.json", {
-        "kind": "sv3d", "label": "ComfyUI SV3D (generative 360)", "frame": frame,
-        "width": SV3D_SIZE, "height": SV3D_SIZE, "views": views, "source": take.name, "take_dir": tag,
-        "server": client.base_url if client else None, "dry_run": bool(args.dry_run),
-        "camera": cam.id, "matte": matte, "crop": crop, "input": "input.png", "ckpt": ckpt,
-        "seed": args.seed, "elevation_deg": float(args.elevation), "sv3d_variant": variant,
-        "guidance": args.guidance, "input_view_index": sv3d_input_view(n_views, variant),
-        "yaw_sign": SV3D_YAW_SIGN, "yaw_direction_verified": False,
-        "yaw_note": ("yaw_deg = SV3D frame azimuth relative to the input view (input view = yaw 0); "
-                     "sv3d_u: frame i at 360*(i+1)/N, last frame = input view; sv3d_p: frame i at "
-                     "360*i/(N-1), first frame = input view. Turning direction (yaw_sign) unverified."),
-    })
-    print("[comfy] wrote %s" % out_dir)
+    destination = out_dir
+    with staged_outputs(destination, SV3D_FILES) as out_dir:
+        _save(out_dir / "input.png", image)
+        print("[comfy] sv3d %s frame %d %s (matte: %s, model: sv3d_%s), %s"
+              % (tag, frame, cam.id, matte, variant, "dry run" if args.dry_run else client.base_url))
+        if variant == "u" and args.elevation:
+            print("  note: sv3d_u is not camera-conditioned and ignores --elevation (only sv3d_p uses it)")
+        views = []
+        if args.dry_run:
+            _write_json(out_dir / "workflow.json", sv3d_workflow(upload_name, ckpt_name=ckpt, **wf_kw))
+        else:
+            stored = client.upload_image(png_bytes(image), upload_name)
+            images = client.run(sv3d_workflow(stored, ckpt_name=ckpt, **wf_kw), timeout_s=args.timeout)
+            n = len(images)
+            azimuths = sv3d_azimuths(n, variant)
+            for i, (data, yaw) in enumerate(zip(images, sv3d_yaws(n, variant))):
+                _save(out_dir / ("view_%03d.png" % i), decode_rgb(data))
+                # SV3D orbits stay at the input view's elevation (sv3d_u: paper, static orbits;
+                # sv3d_p: the same elevation is sent for every frame), so the offset from cam0 is 0.
+                views.append({"file": "view_%03d.png" % i, "yaw_deg": yaw, "pitch_deg": 0.0,
+                              "sv3d_azimuth_deg": round(azimuths[i], 4)})
+            if n != SV3D_FRAMES:
+                print("  warning: expected %d frames, got %d" % (SV3D_FRAMES, n))
+            print("  received %d views" % n)
+        n_views = len(views) or SV3D_FRAMES
+        _write_json(out_dir / "index.json", {
+            "kind": "sv3d", "label": "ComfyUI SV3D (generative 360)", "frame": frame,
+            "width": SV3D_SIZE, "height": SV3D_SIZE, "views": views, "source": take.name, "take_dir": tag,
+            "server": client.base_url if client else None, "dry_run": bool(args.dry_run),
+            "camera": cam.id, "matte": matte, "crop": crop, "input": "input.png", "ckpt": ckpt,
+            "seed": args.seed, "elevation_deg": float(args.elevation), "sv3d_variant": variant,
+            "guidance": args.guidance, "input_view_index": sv3d_input_view(n_views, variant),
+            "yaw_sign": SV3D_YAW_SIGN, "yaw_direction_verified": False,
+            "yaw_note": ("yaw_deg = SV3D frame azimuth relative to the input view (input view = yaw 0); "
+                         "sv3d_u: frame i at 360*(i+1)/N, last frame = input view; sv3d_p: frame i at "
+                         "360*i/(N-1), first frame = input view. Turning direction (yaw_sign) unverified."),
+        })
+        print("[comfy] wrote %s" % destination)
     return 0
 
 
@@ -937,200 +962,203 @@ def run_reconstruct(args) -> int:
     frame = freeze_shots(bullet_time_plan(take.frame_count, args.frame))[0].capture_frame
     tag = _tag(take)
     out_dir = Path(take.root) / "bullet" / ("3d_%s" % model.replace("-", "_"))
-    _prepare_out(out_dir, RECONSTRUCT_FILES)
+    destination = out_dir
+    with staged_outputs(destination, RECONSTRUCT_FILES) as out_dir:
 
-    client: Optional[ComfyClient] = None
-    if not args.dry_run:
-        client = _connect(args)
+        client: Optional[ComfyClient] = None
+        if not args.dry_run:
+            client = _connect(args)
 
-    views_meta: List[Dict[str, object]] = []
-    assets_meta: List[Dict[str, object]] = []
-    camera_slots: Optional[Dict[str, str]] = None
+        views_meta: List[Dict[str, object]] = []
+        assets_meta: List[Dict[str, object]] = []
+        camera_slots: Optional[Dict[str, str]] = None
 
-    cam_id = args.cam if args.cam is not None else take.cameras[0].id
+        cam_id = args.cam if args.cam is not None else take.cameras[0].id
 
-    if model == "moge2":
-        try:
-            cam = take.camera(cam_id)
-        except KeyError:
-            raise UsageError("take has no camera %r (cameras: %s)" % (cam_id, ", ".join(c.id for c in take.cameras)))
-        rgb = take.read_rgb(cam.id, frame)
-        _save(out_dir / "input.png", rgb)
-        upload_name = "bt_%s_f%06d_%s_moge.png" % (tag, frame, cam.id)
-        moge_name = args.ckpt or DEFAULT_MOGE_MODEL
-        wf = moge_3d_workflow(
-            upload_name, model_name=moge_name, resolution_level=args.resolution_level,
-            decimation=args.decimation, filename_prefix="bt_%s_moge" % tag,
-        )
-        if client is not None:
-            client.check_nodes(wf)
-            moge_name = client.check_model("LoadMoGeModel", "model_name", moge_name)
-            stored = client.upload_image(png_bytes(rgb), upload_name)
+        if model == "moge2":
+            try:
+                cam = take.camera(cam_id)
+            except KeyError:
+                raise UsageError("take has no camera %r (cameras: %s)" % (cam_id, ", ".join(c.id for c in take.cameras)))
+            rgb = take.read_rgb(cam.id, frame)
+            _save(out_dir / "input.png", rgb)
+            upload_name = "bt_%s_f%06d_%s_moge.png" % (tag, frame, cam.id)
+            moge_name = args.ckpt or DEFAULT_MOGE_MODEL
             wf = moge_3d_workflow(
-                stored, model_name=moge_name, resolution_level=args.resolution_level,
+                upload_name, model_name=moge_name, resolution_level=args.resolution_level,
                 decimation=args.decimation, filename_prefix="bt_%s_moge" % tag,
             )
-            print("[comfy] 3d[moge2] %s frame %d %s -> %s" % (tag, frame, cam.id, client.base_url))
-            res = client.run_outputs(wf, timeout_s=args.timeout)
-            for idx_3d, item in enumerate(res["3d"]):
-                ext = Path(item["filename"]).suffix or ".glb"
-                dest = out_dir / ("mesh%s" % ext if idx_3d == 0 else "mesh_%d%s" % (idx_3d, ext))
-                dest.write_bytes(item["bytes"])
-                assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
-            img_names = ("depth.png", "normal.png")
-            for i, item in enumerate(res["images"]):
-                fname = img_names[i] if i < len(img_names) else ("view_%03d.png" % i)
-                (out_dir / fname).write_bytes(item["bytes"])
-        else:
-            _write_json(out_dir / "workflow.json", wf)
-            print("[comfy] 3d[moge2] %s frame %d %s (dry run)" % (tag, frame, cam.id))
-
-    elif model == "triposplat":
-        try:
-            cam = take.camera(cam_id)
-        except KeyError:
-            raise UsageError("take has no camera %r (cameras: %s)" % (cam_id, ", ".join(c.id for c in take.cameras)))
-        rgb = take.read_rgb(cam.id, frame)
-        bg_mode = getattr(args, "bg_removal", "auto")
-        use_bg = bg_mode in ("auto", "birefnet")
-
-        def _matte_upload() -> Optional[np.ndarray]:
-            m = take.read_mask(cam.id, frame)
-            if m is None or not m.any():
-                m = depth_band_matte(take.read_depth_m(cam.id, frame))
-            if m is None or not m.any():
-                return None
-            alpha = np.where(np.asarray(m, bool), 255, 0).astype(np.uint8)
-            return np.dstack([rgb, alpha])
-
-        if use_bg:
-            upload_arr = rgb
-        else:
-            matte_arr = _matte_upload()
-            if matte_arr is None:
-                raise UsageError("the subject mask is empty - nothing to send to TripoSplat "
-                                 "(try --bg-removal birefnet)")
-            upload_arr = matte_arr
-        _save(out_dir / "input.png", upload_arr)
-        upload_name = "bt_%s_f%06d_%s_triposplat.png" % (tag, frame, cam.id)
-        unet_name = args.ckpt or DEFAULT_TRIPOSPLAT_UNET
-        cv_name = args.clip_vision
-        fvae_name = args.flux_vae
-        svae_name = args.splat_vae
-        bg_name = args.bg_model
-        wf_kw = dict(
-            unet_name=unet_name, clip_vision_name=cv_name, flux_vae_name=fvae_name,
-            splat_vae_name=svae_name, bg_model_name=bg_name, use_bg_removal=use_bg,
-            num_gaussians=args.gaussians, seed=args.seed, steps=args.steps or 20,
-            cfg=args.cfg if args.cfg is not None else 3.0,
-            render_size=args.render_size, orbit_frames=args.views,
-            splat_format=args.splat_format, filename_prefix="bt_%s_triposplat" % tag,
-        )
-        wf = triposplat_3dgs_workflow(upload_name, **wf_kw)
-        if client is not None:
-            client.check_nodes(wf)
-            wf_kw["unet_name"] = client.check_model("UNETLoader", "unet_name", unet_name)
-            wf_kw["clip_vision_name"] = client.check_model("CLIPVisionLoader", "clip_name", cv_name)
-            wf_kw["flux_vae_name"] = client.check_model("VAELoader", "vae_name", fvae_name)
-            wf_kw["splat_vae_name"] = client.check_model("VAELoader", "vae_name", svae_name)
-            if use_bg:
-                wf_kw["bg_model_name"] = client.check_model("LoadBackgroundRemovalModel", "bg_removal_name", bg_name)
-            stored = client.upload_image(png_bytes(upload_arr), upload_name)
-            wf = triposplat_3dgs_workflow(stored, **wf_kw)
-            print("[comfy] 3d[triposplat] %s frame %d %s (%d gaussians, %d orbit views) -> %s"
-                  % (tag, frame, cam.id, args.gaussians, args.views, client.base_url))
-            try:
+            if client is not None:
+                client.check_nodes(wf)
+                moge_name = client.check_model("LoadMoGeModel", "model_name", moge_name)
+                stored = client.upload_image(png_bytes(rgb), upload_name)
+                wf = moge_3d_workflow(
+                    stored, model_name=moge_name, resolution_level=args.resolution_level,
+                    decimation=args.decimation, filename_prefix="bt_%s_moge" % tag,
+                )
+                print("[comfy] 3d[moge2] %s frame %d %s -> %s" % (tag, frame, cam.id, client.base_url))
                 res = client.run_outputs(wf, timeout_s=args.timeout)
-            except ComfyError as e:
-                if use_bg and "mask is empty" in str(e).lower():
-                    matte_arr = _matte_upload() if bg_mode == "auto" else None
-                    if matte_arr is not None:
-                        print("[comfy] note: BiRefNet returned an empty foreground mask; "
-                              "retrying with take depth matte (--bg-removal matte)")
-                        _save(out_dir / "input.png", matte_arr)
-                        wf_kw["use_bg_removal"] = False
-                        fb_name = "bt_%s_f%06d_%s_triposplat_matte.png" % (tag, frame, cam.id)
-                        client.check_nodes(triposplat_3dgs_workflow(fb_name, **wf_kw))
-                        stored_fb = client.upload_image(png_bytes(matte_arr), fb_name)
-                        res = client.run_outputs(triposplat_3dgs_workflow(stored_fb, **wf_kw), timeout_s=args.timeout)
-                    else:
-                        raise ComfyError("%s\n  hint: BiRefNet found no foreground subject; "
-                                         "retry with --bg-removal matte" % e)
-                else:
-                    raise
-            for idx_3d, item in enumerate(res["3d"]):
-                ext = Path(item["filename"]).suffix or ("." + args.splat_format)
-                dest = out_dir / ("splat%s" % ext if idx_3d == 0 else "splat_%d%s" % (idx_3d, ext))
-                dest.write_bytes(item["bytes"])
-                assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
-            n_img = len(res["images"])
-            for i, item in enumerate(res["images"]):
-                fname = "view_%03d.png" % i
-                _save(out_dir / fname, decode_rgb(item["bytes"]))
-                views_meta.append({"file": fname, "yaw_deg": round(360.0 * i / max(1, n_img), 4), "pitch_deg": 0.0})
-        else:
-            _write_json(out_dir / "workflow.json", wf)
-            print("[comfy] 3d[triposplat] %s frame %d %s (dry run)" % (tag, frame, cam.id))
+                for idx_3d, item in enumerate(res["3d"]):
+                    ext = Path(item["filename"]).suffix or ".glb"
+                    dest = out_dir / ("mesh%s" % ext if idx_3d == 0 else "mesh_%d%s" % (idx_3d, ext))
+                    dest.write_bytes(item["bytes"])
+                    assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
+                img_names = ("depth.png", "normal.png")
+                for i, item in enumerate(res["images"]):
+                    fname = img_names[i] if i < len(img_names) else ("view_%03d.png" % i)
+                    (out_dir / fname).write_bytes(item["bytes"])
+            else:
+                _write_json(out_dir / "workflow.json", wf)
+                print("[comfy] 3d[moge2] %s frame %d %s (dry run)" % (tag, frame, cam.id))
 
-    elif model == "hunyuan3d-mv":
-        # Assign up to 4 cameras to (front, left, back, right) by actual world azimuth around pivot
-        slot_cams = assign_multiview_slots(take.cameras, take.pivot, front_cam_id=cam_id)
-        camera_slots = {slot: cam.id for slot, cam in slot_cams.items()}
-        slot_imgs: Dict[str, Tuple[str, np.ndarray]] = {}
-        for slot, cam in slot_cams.items():
+        elif model == "triposplat":
+            try:
+                cam = take.camera(cam_id)
+            except KeyError:
+                raise UsageError("take has no camera %r (cameras: %s)" % (cam_id, ", ".join(c.id for c in take.cameras)))
             rgb = take.read_rgb(cam.id, frame)
-            mask = take.read_mask(cam.id, frame)
-            if mask is None or not mask.any():
-                mask = depth_band_matte(take.read_depth_m(cam.id, frame))
-            cropped, _ = sv3d_input(rgb, mask, size=518, margin=0.12)
-            _save(out_dir / ("input_%s.png" % slot), cropped)
-            slot_imgs[slot] = ("bt_%s_f%06d_%s_hy3d.png" % (tag, frame, slot), cropped)
-        ckpt_name = args.ckpt or DEFAULT_HUNYUAN3D_MV_CKPT
-        wf_kw = dict(
-            ckpt_name=ckpt_name, seed=args.seed, steps=args.steps or 20,
-            cfg=args.cfg if args.cfg is not None else 4.0,
-            octree_resolution=args.octree_resolution,
-            filename_prefix="bt_%s_hy3d_mv" % tag,
-        )
-        names_kw = {slot + "_image": slot_imgs[slot][0] for slot in slot_imgs}
-        wf = hunyuan3d_mv_workflow(**names_kw, **wf_kw)
-        mapping_txt = ", ".join("%s=%s" % (s, cid) for s, cid in camera_slots.items())
-        if client is not None:
-            client.check_nodes(wf)
-            wf_kw["ckpt_name"] = client.check_model("ImageOnlyCheckpointLoader", "ckpt_name", ckpt_name)
-            uploaded_kw = {}
-            for slot, (uname, arr) in slot_imgs.items():
-                uploaded_kw[slot + "_image"] = client.upload_image(png_bytes(arr), uname)
-            wf = hunyuan3d_mv_workflow(**uploaded_kw, **wf_kw)
-            print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%s) -> %s"
-                  % (tag, frame, mapping_txt, client.base_url))
-            res = client.run_outputs(wf, timeout_s=args.timeout)
-            for idx_3d, item in enumerate(res["3d"]):
-                ext = Path(item["filename"]).suffix or ".glb"
-                dest = out_dir / ("mesh%s" % ext if idx_3d == 0 else "mesh_%d%s" % (idx_3d, ext))
-                dest.write_bytes(item["bytes"])
-                assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
-        else:
-            _write_json(out_dir / "workflow.json", wf)
-            print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%s, dry run)" % (tag, frame, mapping_txt))
+            bg_mode = getattr(args, "bg_removal", "auto")
+            use_bg = bg_mode in ("auto", "birefnet")
 
-    index_3d: Dict[str, object] = {
-        "kind": "3d_" + model.replace("-", "_"),
-        "label": "ComfyUI 3D (%s)" % model,
-        "model": model,
-        "frame": frame,
-        "source": take.name,
-        "take_dir": tag,
-        "server": client.base_url if client else None,
-        "dry_run": bool(args.dry_run),
-        "seed": args.seed,
-        "assets": assets_meta,
-        "views": views_meta,
-    }
-    if camera_slots is not None:
-        index_3d["camera_slots"] = camera_slots
-    _write_json(out_dir / "index.json", index_3d)
-    print("[comfy] wrote %s (%d 3D asset(s), %d view(s))" % (out_dir, len(assets_meta), len(views_meta)))
+            def _matte_upload() -> Optional[np.ndarray]:
+                m = take.read_mask(cam.id, frame)
+                if m is None or not m.any():
+                    m = depth_band_matte(take.read_depth_m(cam.id, frame))
+                if m is None or not m.any():
+                    return None
+                alpha = np.where(np.asarray(m, bool), 255, 0).astype(np.uint8)
+                return np.dstack([rgb, alpha])
+
+            if use_bg:
+                upload_arr = rgb
+            else:
+                matte_arr = _matte_upload()
+                if matte_arr is None:
+                    raise UsageError("the subject mask is empty - nothing to send to TripoSplat "
+                                     "(try --bg-removal birefnet)")
+                upload_arr = matte_arr
+            _save(out_dir / "input.png", upload_arr)
+            upload_name = "bt_%s_f%06d_%s_triposplat.png" % (tag, frame, cam.id)
+            unet_name = args.ckpt or DEFAULT_TRIPOSPLAT_UNET
+            cv_name = args.clip_vision
+            fvae_name = args.flux_vae
+            svae_name = args.splat_vae
+            bg_name = args.bg_model
+            wf_kw = dict(
+                unet_name=unet_name, clip_vision_name=cv_name, flux_vae_name=fvae_name,
+                splat_vae_name=svae_name, bg_model_name=bg_name, use_bg_removal=use_bg,
+                num_gaussians=args.gaussians, seed=args.seed, steps=args.steps or 20,
+                cfg=args.cfg if args.cfg is not None else 3.0,
+                render_size=args.render_size, orbit_frames=args.views,
+                splat_format=args.splat_format, filename_prefix="bt_%s_triposplat" % tag,
+            )
+            wf = triposplat_3dgs_workflow(upload_name, **wf_kw)
+            if client is not None:
+                client.check_nodes(wf)
+                wf_kw["unet_name"] = client.check_model("UNETLoader", "unet_name", unet_name)
+                wf_kw["clip_vision_name"] = client.check_model("CLIPVisionLoader", "clip_name", cv_name)
+                wf_kw["flux_vae_name"] = client.check_model("VAELoader", "vae_name", fvae_name)
+                wf_kw["splat_vae_name"] = client.check_model("VAELoader", "vae_name", svae_name)
+                if use_bg:
+                    wf_kw["bg_model_name"] = client.check_model("LoadBackgroundRemovalModel", "bg_removal_name", bg_name)
+                stored = client.upload_image(png_bytes(upload_arr), upload_name)
+                wf = triposplat_3dgs_workflow(stored, **wf_kw)
+                print("[comfy] 3d[triposplat] %s frame %d %s (%d gaussians, %d orbit views) -> %s"
+                      % (tag, frame, cam.id, args.gaussians, args.views, client.base_url))
+                try:
+                    res = client.run_outputs(wf, timeout_s=args.timeout)
+                except ComfyError as e:
+                    if use_bg and "mask is empty" in str(e).lower():
+                        matte_arr = _matte_upload() if bg_mode == "auto" else None
+                        if matte_arr is not None:
+                            print("[comfy] note: BiRefNet returned an empty foreground mask; "
+                                  "retrying with take depth matte (--bg-removal matte)")
+                            _save(out_dir / "input.png", matte_arr)
+                            wf_kw["use_bg_removal"] = False
+                            fb_name = "bt_%s_f%06d_%s_triposplat_matte.png" % (tag, frame, cam.id)
+                            client.check_nodes(triposplat_3dgs_workflow(fb_name, **wf_kw))
+                            stored_fb = client.upload_image(png_bytes(matte_arr), fb_name)
+                            res = client.run_outputs(triposplat_3dgs_workflow(stored_fb, **wf_kw), timeout_s=args.timeout)
+                        else:
+                            raise ComfyError("%s\n  hint: BiRefNet found no foreground subject; "
+                                             "retry with --bg-removal matte" % e)
+                    else:
+                        raise
+                for idx_3d, item in enumerate(res["3d"]):
+                    ext = Path(item["filename"]).suffix or ("." + args.splat_format)
+                    dest = out_dir / ("splat%s" % ext if idx_3d == 0 else "splat_%d%s" % (idx_3d, ext))
+                    dest.write_bytes(item["bytes"])
+                    assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
+                n_img = len(res["images"])
+                for i, item in enumerate(res["images"]):
+                    fname = "view_%03d.png" % i
+                    _save(out_dir / fname, decode_rgb(item["bytes"]))
+                    views_meta.append({"file": fname, "yaw_deg": round(360.0 * i / max(1, n_img), 4), "pitch_deg": 0.0})
+            else:
+                _write_json(out_dir / "workflow.json", wf)
+                print("[comfy] 3d[triposplat] %s frame %d %s (dry run)" % (tag, frame, cam.id))
+
+        elif model == "hunyuan3d-mv":
+            # Assign up to 4 cameras to (front, left, back, right) by actual world azimuth around pivot
+            slot_cams = assign_multiview_slots(take.cameras, take.pivot, front_cam_id=cam_id)
+            camera_slots = {slot: cam.id for slot, cam in slot_cams.items()}
+            slot_imgs: Dict[str, Tuple[str, np.ndarray]] = {}
+            for slot, cam in slot_cams.items():
+                rgb = take.read_rgb(cam.id, frame)
+                mask = take.read_mask(cam.id, frame)
+                if mask is None or not mask.any():
+                    mask = depth_band_matte(take.read_depth_m(cam.id, frame))
+                cropped, _ = sv3d_input(rgb, mask, size=518, margin=0.12)
+                _save(out_dir / ("input_%s.png" % slot), cropped)
+                slot_imgs[slot] = ("bt_%s_f%06d_%s_hy3d.png" % (tag, frame, slot), cropped)
+            ckpt_name = args.ckpt or DEFAULT_HUNYUAN3D_MV_CKPT
+            wf_kw = dict(
+                ckpt_name=ckpt_name, seed=args.seed, steps=args.steps or 20,
+                cfg=args.cfg if args.cfg is not None else 4.0,
+                octree_resolution=args.octree_resolution,
+                filename_prefix="bt_%s_hy3d_mv" % tag,
+            )
+            names_kw = {slot + "_image": slot_imgs[slot][0] for slot in slot_imgs}
+            wf = hunyuan3d_mv_workflow(**names_kw, **wf_kw)
+            mapping_txt = ", ".join("%s=%s" % (s, cid) for s, cid in camera_slots.items())
+            if client is not None:
+                client.check_nodes(wf)
+                wf_kw["ckpt_name"] = client.check_model("ImageOnlyCheckpointLoader", "ckpt_name", ckpt_name)
+                uploaded_kw = {}
+                for slot, (uname, arr) in slot_imgs.items():
+                    uploaded_kw[slot + "_image"] = client.upload_image(png_bytes(arr), uname)
+                wf = hunyuan3d_mv_workflow(**uploaded_kw, **wf_kw)
+                print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%s) -> %s"
+                      % (tag, frame, mapping_txt, client.base_url))
+                res = client.run_outputs(wf, timeout_s=args.timeout)
+                for idx_3d, item in enumerate(res["3d"]):
+                    ext = Path(item["filename"]).suffix or ".glb"
+                    dest = out_dir / ("mesh%s" % ext if idx_3d == 0 else "mesh_%d%s" % (idx_3d, ext))
+                    dest.write_bytes(item["bytes"])
+                    assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
+            else:
+                _write_json(out_dir / "workflow.json", wf)
+                print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%s, dry run)" % (tag, frame, mapping_txt))
+
+        if not args.dry_run and not assets_meta:
+            raise ComfyError("reconstruction returned no 3D assets")
+        index_3d: Dict[str, object] = {
+            "kind": "3d_" + model.replace("-", "_"),
+            "label": "ComfyUI 3D (%s)" % model,
+            "model": model,
+            "frame": frame,
+            "source": take.name,
+            "take_dir": tag,
+            "server": client.base_url if client else None,
+            "dry_run": bool(args.dry_run),
+            "seed": args.seed,
+            "assets": assets_meta,
+            "views": views_meta,
+        }
+        if camera_slots is not None:
+            index_3d["camera_slots"] = camera_slots
+        _write_json(out_dir / "index.json", index_3d)
+        print("[comfy] wrote %s (%d 3D asset(s), %d view(s))" % (destination, len(assets_meta), len(views_meta)))
     return 0
 
 

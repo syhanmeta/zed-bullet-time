@@ -390,11 +390,12 @@ def render(manifest_path, out_dir=None, resolution=None, fmt="png", frame_range=
     if sub_cls is None:
         raise RuntimeError("MovieRenderPipeline plugin is not enabled (MoviePipelineQueueSubsystem missing)")
     subsystem = unreal.get_editor_subsystem(sub_cls)
-    if subsystem.is_rendering():
+    if subsystem.is_rendering() or _ACTIVE_EXECUTOR is not None:
         raise RuntimeError("Movie Render Queue is already rendering")
 
-    queue = subsystem.get_queue()
-    queue.delete_all_jobs()
+    editor_queue = subsystem.get_queue()
+    private_queue = mode == "save_queue" or (mode == "pie" and bool(editor_queue.get_jobs()))
+    queue = unreal.MoviePipelineQueue() if private_queue else editor_queue
     job = configure_job(
         queue=queue,
         sequence_path=seq_obj,
@@ -456,7 +457,15 @@ def render(manifest_path, out_dir=None, resolution=None, fmt="png", frame_range=
     _ACTIVE_STATE = state
     _log("starting MRQ render: %s on %s -> %s (%dx%d %s, frames=%s)"
          % (seq_obj, resolved_level, resolved_out, res[0], res[1], fmt, frange or "full"))
-    subsystem.render_queue_with_executor_instance(executor)
+    try:
+        if private_queue:
+            executor.execute(queue)
+        else:
+            subsystem.render_queue_with_executor_instance(executor)
+    except BaseException:
+        _ACTIVE_EXECUTOR = None
+        _ACTIVE_STATE = None
+        raise
     return state
 
 

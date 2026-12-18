@@ -619,12 +619,16 @@ def fuse_bodies(per_cam_bodies: Sequence[List[Dict[str, Any]]],
             for kp, conf in cl["items"]:
                 if j < len(kp) and np.all(np.isfinite(kp[j])):
                     pts_j.append(kp[j])
-                    cval = float(conf[j]) if (j < len(conf) and np.isfinite(conf[j]) and conf[j] > 0) else 50.0
-                    w_j.append(cval)
+                    cval = float(conf[j]) if (j < len(conf) and np.isfinite(conf[j])) else 50.0
+                    w_j.append(max(0.0, cval))
             if not pts_j:
                 continue
             arr = np.asarray(pts_j, dtype=np.float64)
             wts = np.asarray(w_j, dtype=np.float64)
+            positive = wts > 0
+            if not positive.any():
+                continue
+            arr, wts = arr[positive], wts[positive]
             if len(arr) >= 3:
                 med = np.median(arr, axis=0)
                 inlier = np.linalg.norm(arr - med, axis=1) <= float(outlier_m)
@@ -1260,6 +1264,9 @@ def grab_tick(sl, units: List[_Unit], runtime,
         rgb, dmm, ts, bodies = payload
         return "ok", Tick([rgb], [dmm], [ts], bodies)
 
+    if all(getattr(u, "is_svo", False) for u in units):
+        return align_svo_units(sl, units, runtime, max(u.fps for u in units), executor, body_tracks=body_tracks)
+
     if executor is not None:
         results = _grab_units_parallel(sl, units, runtime, eof, executor)
     else:
@@ -1340,7 +1347,7 @@ def align_svo_units(sl, units: List[_Unit], runtime, fps: float,
     if len(units) <= 1 or any(not (t > 0) for t in tss):
         return "ok", Tick(rgbs, depths, tss, _fused_bodies())
 
-    threshold_ms = 0.5 * (1000.0 / float(fps or 30.0))
+    threshold_ms = 0.5 * (1000.0 / max(u.fps for u in units)) + 0.5  # integer-ms rounding
     skipped = [0] * len(units)
     stalled = 0
     fails = 0
@@ -1573,6 +1580,7 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
             recording = True
             _log("recording SVO to %s" % path)
         unit = _Unit(sl, zed, cam, fps, recording)
+        unit.is_svo = bool(svo)
         unit.svo_left = svo_left
         unit.usb2_fallback = used_usb2_fallback
         unit.applied_settings = applied_cfg

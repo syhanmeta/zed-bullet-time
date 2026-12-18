@@ -797,6 +797,7 @@ def test_render_script_compiles_and_configures_mrq(mock_export, monkeypatch, tmp
     assert state_exr["queue_asset"] == "/Game/BulletTime/m/MRQ_BulletTime_m.MRQ_BulletTime_m"
     saved_q = fake.STATE.assets["/Game/BulletTime/m/MRQ_BulletTime_m"]
     assert isinstance(saved_q, fake.MoviePipelineQueue)
+    assert sub.get_queue().get_jobs() == [job]
     exr_cfg = saved_q.get_jobs()[0].get_configuration()
     assert exr_cfg.find_setting_by_class(fake.MoviePipelineImageSequenceOutput_EXR) is not None
 
@@ -807,6 +808,15 @@ def test_render_script_compiles_and_configures_mrq(mock_export, monkeypatch, tmp
     png2_out = saved_q.get_jobs()[0].get_configuration().find_setting_by_class(fake.MoviePipelineOutputSetting)
     assert png2_out.get_editor_property("custom_start_frame") == 50
     assert png2_out.get_editor_property("custom_end_frame") == 53
+
+
+    # A private PIE queue must execute only the new job.
+    private_jobs = []
+    monkeypatch.setattr(fake.MoviePipelinePIEExecutor, "execute",
+                        lambda self, q: private_jobs.extend(q.get_jobs()), raising=False)
+    ns["main"](argv=[], env=env)
+    assert len(private_jobs) == 1 and private_jobs[0] is not job
+    assert sub.get_queue().get_jobs() == [job]
 
 
 def test_cine_camera_principal_point_offset_and_import(tmp_path, monkeypatch):
