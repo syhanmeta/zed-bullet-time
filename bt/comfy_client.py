@@ -323,6 +323,15 @@ class ComfyClient:
                 "Update ComfyUI) or install the custom nodes that provide them."
                 % (self.base_url, ", ".join(missing)))
 
+    _MODEL_DIRS = {
+        "CheckpointLoaderSimple": "ComfyUI/models/checkpoints/",
+        "ImageOnlyCheckpointLoader": "ComfyUI/models/checkpoints/",
+        "INPAINT_LoadInpaintModel": "ComfyUI/models/inpaint/",
+        "UNETLoader": "ComfyUI/models/diffusion_models/",
+        "DualCLIPLoader": "ComfyUI/models/text_encoders/",
+        "VAELoader": "ComfyUI/models/vae/",
+    }
+
     def check_model(self, loader_class: str, input_name: str, model_name: str) -> str:
         """Ensure ``model_name`` is installed for ``loader_class``; returns the exact name to use.
 
@@ -344,8 +353,9 @@ class ComfyClient:
         if len(same) == 1:
             return same[0]
         avail = ", ".join(options) if options else "(none installed)"
+        model_dir = self._MODEL_DIRS.get(loader_class, "ComfyUI/models/")
         raise ComfyError(
             "model '%s' is not installed in ComfyUI (%s.%s). Available: %s.\n"
-            "Download it into ComfyUI/models/checkpoints/ (then refresh/restart ComfyUI) or pass --ckpt NAME."
-            % (model_name, loader_class, input_name, avail))
+            "Download it into %s (then refresh/restart ComfyUI) or pass --ckpt NAME."
+            % (model_name, loader_class, input_name, avail, model_dir))
 

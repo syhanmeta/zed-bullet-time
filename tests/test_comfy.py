@@ -524,3 +524,51 @@ def test_inpaint_lama_and_flux_fill_backends(tmp_path):
     assert wf_saved["1"]["class_type"] == "UNETLoader"
     assert wf_saved["6"]["class_type"] == "FluxGuidance" and wf_saved["6"]["inputs"]["guidance"] == 30.0
     assert wf_saved["10"]["inputs"]["cfg"] == 1.0 and wf_saved["10"]["inputs"]["steps"] == 20
+
+
+def test_clean_holes_absorbs_flying_pixel_islands():
+    h, w = 40, 60
+    rgb = np.full((h, w, 3), 120, np.uint8)
+    holes = np.zeros((h, w), bool)
+    holes[8:32, 15:45] = True  # large disocclusion hole
+    # 3x3 (single splat=1 flying pixel) and 3x6 streak floating inside the big hole
+    holes[17:20, 27:30] = False
+    holes[23:26, 21:27] = False
+    _, remaining_on, mask_on = comfy_stage.clean_holes(rgb, holes)
+    assert remaining_on[17:20, 27:30].all() and remaining_on[23:26, 21:27].all()
+    assert mask_on[17:20, 27:30].all() and mask_on[23:26, 21:27].all()
+    # disabling island_erosions keeps them unmasked
+    _, remaining_off, _ = comfy_stage.clean_holes(rgb, holes, island_erosions=0)
+    assert not remaining_off[18, 28]
+
+
+def test_auto_backend_and_model_dir_hints(tmp_path):
+    # LF line endings from dump_workflows even on Windows
+    paths = dump_workflows(tmp_path / "lf")
+    for p in paths:
+        assert b"\r\n" not in p.read_bytes()
+
+    take = generate(tmp_path / "t", frames=4, width=96, height=54)
+    # Default FakeComfy has no 48GB GPU stats -> --backend auto picks lama
+    with FakeComfy() as fake:
+        c = ComfyClient(fake.url)
+        with pytest.raises(ComfyError, match="models/inpaint/"):
+            c.check_model("INPAINT_LoadInpaintModel", "model_name", "missing.pt")
+        with pytest.raises(ComfyError, match="models/diffusion_models/"):
+            c.check_model("UNETLoader", "unet_name", "missing.safetensors")
+        rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "auto",
+                      "--yaws=-20,0,20", "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        idx = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
+        assert idx["backend"] == "lama" and idx["ckpt"] == "big-lama.pt"
+        # On a >=20 GB GPU, choose_auto_backend prefers flux-fill when installed
+        stats_48g = {"devices": [{"vram_total": 48 * 1024 ** 3}]}
+        assert comfy_stage.choose_auto_backend(c, stats_48g) == "flux-fill"
+
+    # Without comfyui-inpaint-nodes, --backend auto falls back to sd15
+    with FakeComfy(missing_nodes={"INPAINT_LoadInpaintModel", "INPAINT_ExpandMask", "INPAINT_InpaintWithModel"}) as fake:
+        rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "auto",
+                      "--yaws=-20", "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        idx = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
+        assert idx["backend"] == "sd15"

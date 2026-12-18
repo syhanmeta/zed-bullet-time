@@ -220,6 +220,7 @@ def dump_workflows(out_dir) -> List[Path]:
                      ("flux_fill_api.json", flux_fill_workflow("bt_input.png")),
                      ("sv3d_api.json", sv3d_workflow("bt_input.png"))):
         p = out / name
-        p.write_text(json.dumps(wf, indent=2), encoding="utf-8")
+        with open(p, "w", encoding="utf-8", newline="\n") as fp:
+            fp.write(json.dumps(wf, indent=2))
         paths.append(p)
     return paths

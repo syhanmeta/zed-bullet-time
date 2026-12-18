@@ -31,7 +31,8 @@ from .comfy_workflows import (DEFAULT_FLUX_CLIP1, DEFAULT_FLUX_CLIP2, DEFAULT_FL
                               DEFAULT_INPAINT_NEGATIVE, DEFAULT_INPAINT_PROMPT, DEFAULT_LAMA_MODEL,
                               DEFAULT_SD15_CKPT, INPAINT_BACKENDS, dump_workflows, flux_fill_workflow,
                               inpaint_workflow, lama_inpaint_workflow, sv3d_workflow)
-from .geometry import orbit_from_reference, render_points, take_point_cloud
+from .geometry import (filter_depth_edges, orbit_from_reference, render_points, take_point_cloud,
+                       transform_points, unproject_depth)
 from .matte import bbox, depth_band_matte, dilate, erode
 from .timeline import MODES, bullet_time_plan, default_mode, default_orbit_deg, freeze_shots
 
@@ -148,10 +149,13 @@ def pushpull_fill(rgb: np.ndarray, known: np.ndarray) -> np.ndarray:
 
 
 def clean_holes(rgb: np.ndarray, holes: np.ndarray, small_erosions: int = 2,
-                mask_grow: int = 2) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+                mask_grow: int = 2, island_erosions: int = 2) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Split render holes into point-sparsity speckles (filled locally) and real disocclusions.
 
     A hole is "small" if it vanishes after ``small_erosions`` erosions of the hole mask.
+    When ``island_erosions`` > 0, tiny isolated known pixel specks/streaks (e.g. stereo
+    flying pixels left inside a disocclusion hole) are absorbed into ``remaining`` so the
+    inpainter paints cleanly over them instead of leaving floating dots.
     Returns (rgb with speckles filled, remaining big holes, inpaint mask = dilate(remaining)).
     """
     holes = np.asarray(holes, bool)
@@ -159,6 +163,11 @@ def clean_holes(rgb: np.ndarray, holes: np.ndarray, small_erosions: int = 2,
     small = holes & ~big
     filled, known = neighbour_fill(rgb, ~holes, small, max_iter=2 * small_erosions + 2)
     remaining = holes & ~known
+    if int(island_erosions) > 0 and remaining.any():
+        kept = dilate(erode(known, int(island_erosions)), int(island_erosions))
+        islands = known & ~kept
+        if islands.any():
+            remaining = remaining | islands
     return filled, remaining, dilate(remaining, mask_grow)
 
 
@@ -334,6 +343,98 @@ def _connect(args) -> ComfyClient:
     return client
 
 
+def _inpaint_point_cloud(take: Take, frame: int, edge_jump: float = 0.04, island_erosions: int = 2):
+    """Fuse take cameras at ``frame`` into world points, dropping stereo edge/island specks.
+
+    ``edge_jump`` drops flying pixels across depth discontinuities; ``island_erosions`` applies a
+    morphological opening to each camera's valid-depth mask so tiny isolated depth speckles
+    floating inside invalid regions (common on stereo cameras) are removed before unprojection
+    instead of projecting onto distant surfaces or surviving 3x3 point splatting.
+    """
+    if (not edge_jump or edge_jump <= 0) and (not island_erosions or island_erosions <= 0):
+        return take_point_cloud(take, frame, stride=1)
+    pts_all, col_all, idx_all = [], [], []
+    for ci, cam in enumerate(take.cameras):
+        depth = take.read_depth_m(cam.id, frame)
+        if edge_jump and edge_jump > 0:
+            depth = filter_depth_edges(depth, max_rel_jump=float(edge_jump))
+        if island_erosions and island_erosions > 0:
+            valid_d = np.isfinite(depth) & (depth > 0)
+            kept_d = dilate(erode(valid_d, int(island_erosions)), int(island_erosions))
+            depth = np.where(kept_d, depth, 0.0).astype(np.float32)
+        rgb = take.read_rgb(cam.id, frame)
+        pts, valid = unproject_depth(depth, cam.fx, cam.fy, cam.cx, cam.cy, stride=1)
+        if len(pts) == 0:
+            continue
+        pts_all.append(transform_points(cam.pose, pts).astype(np.float32))
+        col_all.append(rgb[valid])
+        idx_all.append(np.full(len(pts), ci, dtype=np.int16))
+    if not pts_all:
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint8), np.zeros((0,), np.int16)
+    return np.concatenate(pts_all), np.concatenate(col_all), np.concatenate(idx_all)
+
+
+def _gpu_vram_gb(stats: dict) -> float:
+    """Best-effort total GPU VRAM (GB) from ComfyUI /system_stats."""
+    devs = stats.get("devices") if isinstance(stats, dict) else None
+    if not isinstance(devs, list):
+        return 0.0
+    best = 0.0
+    for d in devs:
+        if isinstance(d, dict):
+            v = float(d.get("vram_total") or 0)
+            if v > best:
+                best = v
+    return best / float(1024 ** 3)
+
+
+def _backend_ready(client: ComfyClient, backend: str, ckpt: Optional[str],
+                   clip1: str, clip2: str, vae: str) -> bool:
+    """Return True if all nodes and models required by ``backend`` exist on ``client``."""
+    try:
+        if backend == "lama":
+            client.check_nodes(lama_inpaint_workflow("probe.png"))
+            client.check_model("INPAINT_LoadInpaintModel", "model_name", ckpt or DEFAULT_LAMA_MODEL)
+            return True
+        if backend == "flux-fill":
+            client.check_nodes(flux_fill_workflow("probe.png"))
+            client.check_model("UNETLoader", "unet_name", ckpt or DEFAULT_FLUX_UNET)
+            client.check_model("DualCLIPLoader", "clip_name1", clip1)
+            client.check_model("DualCLIPLoader", "clip_name2", clip2)
+            client.check_model("VAELoader", "vae_name", vae)
+            return True
+        if backend == "sd15":
+            client.check_nodes(inpaint_workflow("probe.png"))
+            client.check_model("CheckpointLoaderSimple", "ckpt_name", ckpt or DEFAULT_SD15_CKPT)
+            return True
+    except ComfyError:
+        return False
+    return False
+
+
+def choose_auto_backend(client: Optional[ComfyClient], stats: Optional[dict] = None,
+                        ckpt: Optional[str] = None, clip1: str = DEFAULT_FLUX_CLIP1,
+                        clip2: str = DEFAULT_FLUX_CLIP2, vae: str = DEFAULT_FLUX_VAE) -> str:
+    """Pick the best ready inpaint backend for the server's GPU and installed models.
+
+    Prefers ``flux-fill`` on >= 20 GB GPUs (e.g. ThinkStation P8 48 GB) if installed,
+    otherwise ``lama`` (fast, zero hallucinations, runs well on 8 GB GPUs), then ``sd15``.
+    """
+    if client is None:
+        return "lama"
+    vram_gb = _gpu_vram_gb(stats or {})
+    order = ("flux-fill", "lama", "sd15") if vram_gb >= 20.0 else ("lama", "sd15", "flux-fill")
+    for cand in order:
+        if _backend_ready(client, cand, ckpt, clip1, clip2, vae):
+            return cand
+    raise ComfyError(
+        "no inpaint backend is ready on %s (checked: %s). "
+        "Install big-lama.pt + comfyui-inpaint-nodes (recommended for 8 GB), "
+        "sd-v1-5-inpainting.ckpt, or FLUX.1 Fill [dev] (for >=24 GB)."
+        % (client.base_url, ", ".join(order))
+    )
+
+
 # ----------------------------------------------------------------- inpaint
 def run_inpaint(args) -> int:
     take = _load_take(args.take)
@@ -360,17 +461,34 @@ def run_inpaint(args) -> int:
     height = max(8, int(round(width * cam0.height / float(cam0.width))))
     cam = cam0 if (width, height) == (cam0.width, cam0.height) else cam0.scaled(width, height)
 
-    backend = getattr(args, "backend", "sd15")
-    if backend not in INPAINT_BACKENDS:
-        raise UsageError("--backend must be one of %s" % ", ".join(INPAINT_BACKENDS))
-    ckpt = args.ckpt
-    if ckpt is None:
-        ckpt = {"sd15": DEFAULT_SD15_CKPT, "lama": DEFAULT_LAMA_MODEL, "flux-fill": DEFAULT_FLUX_UNET}[backend]
+    req_backend = getattr(args, "backend", "sd15")
+    if req_backend != "auto" and req_backend not in INPAINT_BACKENDS:
+        raise UsageError("--backend must be auto or one of %s" % ", ".join(INPAINT_BACKENDS))
     flux_clip1 = getattr(args, "clip1", DEFAULT_FLUX_CLIP1)
     flux_clip2 = getattr(args, "clip2", DEFAULT_FLUX_CLIP2)
     flux_vae = getattr(args, "vae", DEFAULT_FLUX_VAE)
     flux_guidance = float(getattr(args, "flux_guidance", 30.0))
     weight_dtype = getattr(args, "weight_dtype", "default")
+    edge_jump = float(getattr(args, "edge_jump", 0.04))
+    island_erosions = int(getattr(args, "island_erosions", 2))
+    if edge_jump < 0:
+        raise UsageError("--edge-jump must be >= 0")
+    if island_erosions < 0:
+        raise UsageError("--island-erosions must be >= 0")
+
+    client: Optional[ComfyClient] = None
+    stats: Optional[dict] = None
+    if not args.dry_run:
+        client = ComfyClient(args.server, poll_s=args.poll)
+        stats = client.system_stats()
+
+    backend = (
+        choose_auto_backend(client, stats, ckpt=args.ckpt, clip1=flux_clip1, clip2=flux_clip2, vae=flux_vae)
+        if req_backend == "auto" else req_backend
+    )
+    ckpt = args.ckpt
+    if ckpt is None:
+        ckpt = {"sd15": DEFAULT_SD15_CKPT, "lama": DEFAULT_LAMA_MODEL, "flux-fill": DEFAULT_FLUX_UNET}[backend]
     steps = args.steps if args.steps is not None else (20 if backend == "flux-fill" else 25)
     cfg = args.cfg if args.cfg is not None else (1.0 if backend == "flux-fill" else 7.0)
     grow_mask = args.grow_mask if args.grow_mask is not None else (4 if backend == "lama" else 8)
@@ -387,9 +505,7 @@ def run_inpaint(args) -> int:
         return inpaint_workflow(img_name, ckpt_name=ckpt, prompt=args.prompt, negative=args.negative,
                                 seed=args.seed, steps=steps, cfg=cfg, grow_mask_by=grow_mask)
 
-    client: Optional[ComfyClient] = None
-    if not args.dry_run:
-        client = _connect(args)
+    if client is not None:
         client.check_nodes(_build_wf("probe.png"))
         if backend == "lama":
             ckpt = client.check_model("INPAINT_LoadInpaintModel", "model_name", ckpt)
@@ -403,7 +519,7 @@ def run_inpaint(args) -> int:
 
     out_dir = Path(take.root) / "bullet" / "inpaint"
     _prepare_out(out_dir, INPAINT_FILES)
-    pts, cols, cam_idx = take_point_cloud(take, frame, stride=1)
+    pts, cols, cam_idx = _inpaint_point_cloud(take, frame, edge_jump=edge_jump, island_erosions=island_erosions)
     cam_pos = np.array([c.position for c in take.cameras])
     if len(pts) == 0:
         raise UsageError("frame %d of %s has no valid depth" % (frame, take.root))
@@ -418,7 +534,7 @@ def run_inpaint(args) -> int:
         prio = np.linalg.norm(cam_pos - pose[:3, 3], axis=1)[cam_idx]
         rgb, _, holes = render_points(pts, cols, pose, cam.fx, cam.fy, cam.cx, cam.cy, width, height, splat=1,
                                       depth_tol=RENDER_DEPTH_TOL, priority=prio)
-        base, remaining, mask = clean_holes(rgb, holes)
+        base, remaining, mask = clean_holes(rgb, holes, island_erosions=island_erosions)
         rgba = upload_rgba(base, mask)
         upload_name = "bt_%s_f%06d_v%03d.png" % (tag, frame, i)
         used_ai = False
@@ -557,9 +673,13 @@ def register(subparsers) -> None:
     q.add_argument("--orbit-seconds", type=float, default=3.0,
                    help="plan orbit duration (only recorded in index.json plan_meta, as export-web)")
     q.add_argument("--width", type=int, default=None, help="render width (default: cam0 width)")
-    q.add_argument("--backend", choices=INPAINT_BACKENDS, default="sd15",
-                   help="inpainting workflow: sd15 (default 8GB), lama (fast non-hallucinating big-lama.pt), "
-                        "or flux-fill (FLUX.1 Fill [dev] for ThinkStation P8 48GB)")
+    q.add_argument("--backend", choices=("auto",) + INPAINT_BACKENDS, default="sd15",
+                   help="inpainting workflow: auto (best ready for GPU/server), sd15 (default), "
+                        "lama (fast non-hallucinating big-lama.pt), or flux-fill (FLUX.1 Fill [dev] for 48GB)")
+    q.add_argument("--edge-jump", type=float, default=0.04,
+                   help="drop stereo flying pixels across depth jumps > ratio before rendering (0 disables)")
+    q.add_argument("--island-erosions", type=int, default=2,
+                   help="morphological opening radius to absorb isolated flying-pixel specks into holes (0 disables)")
     q.add_argument("--ckpt", default=None,
                    help="model filename (default per backend: sd-v1-5-inpainting.ckpt / big-lama.pt / flux1-fill-dev.safetensors)")
     q.add_argument("--clip1", default=DEFAULT_FLUX_CLIP1, help="FLUX.1 Fill clip_l encoder filename")
