@@ -57,6 +57,15 @@
 > **실제 운용 PC(예정)**: Lenovo ThinkStation P8: Threadripper PRO 7985WX, **RTX 6000 Ada 48GB**, RAM 128GB.
 > P8 이전은 `setup/README_P8_SETUP.md`와 GitHub Release `p8-setup-v1`으로 원클릭 재현 가능합니다.
 
+0. **확인된 미수정 결함·운용 위험 8건 수정 (다른 AI 수정 예정 — 2026-12-19 팩트체크 완료, 코드 미수정 상태)**
+   - **[높음] ComfyUI 3D 실패 시 이전 결과 삭제** (`bt/comfy_stage.py#L940`): `_prepare_out()`이 `_connect()` 전에 실행되어 실패 시 기존 `mesh.glb`/`index.json` 삭제 → 연결·검증 후 임시 스테이징 폴더에 완성 뒤 교체(`inpaint`/`sv3d` 포함 권장).
+   - **[높음] 혼합 FPS 멀티 SVO 첫 프레임 이후 동기화 풀림** (`bt/capture_zed.py#L1746`): 최초 1회 정렬 후 매 스텝 각 SVO를 1프레임씩만 읽어 30fps+15fps 혼합 시 16번째 묶음에서 500 ms 드리프트 → 매 출력 시각 기준 스트림별 프레임 선택/동기 전진 필요.
+   - **[높음] UE MRQ 렌더 시 기존 큐 전체 삭제** (`unreal/render_bullet_time.py#L397`): 에디터 공용 큐에 `delete_all_jobs()` 호출 → 전용 큐 사용 또는 이번 실행 잡만 관리.
+   - **[중간] 부분 회전 영상(`orbit 90°` 등) 정지 후 `post` 구간 계속 멈춤** (`bt/export_video.py#L385,L395-L404`): 끝 `yaw != 0°`이면 `post` 구간도 `freeze_frame` `scene`(또는 `ai_samples`)만 재사용 → `post` 구간은 `shot.capture_frame`으로 렌더.
+   - **[중간] 멀티캠 관절 융합에서 신뢰도 `0`을 가중치 `50`으로 처리** (`bt/capture_zed.py#L622`): 유한 좌표 + `conf == 0.0`이 `else 50.0` 분기로 들어가 관절이 끌림 → 누락/`NaN`과 명시적 `0` 구분.
+   - **[중간] UE 스크린샷 스모크 테스트 1장째 중단** (`tools/ue_smoke.py#L89`): `step("screenshot", name=name, ...)`이 `def step(name, **kw)`와 인자명 충돌(`TypeError`) → `shot_name=name`으로 변경.
+   - **[중간] `export-video --use-ai` 생성 프레임 불일치 미검사** (`bt/export_video.py#L375`): `_meta`를 버려 `index.json["frame"] != freeze_frame`이어도 그대로 합성 → 불일치 검사 추가.
+   - **[중간] 웹 뷰어 전 프레임 GPU 텍스처 상주** (`viewer/viewer.js#L282`): 480×270 × 4캠 × 30fps × 60초 ≈ 5.6 GB VRAM → 재생 위치 주변 슬라이딩 윈도우/LRU 텍스처 캐시 도입.
 1. **ZED 2i USB 3.0 케이블 교체 후 고해상도 + 실인물 `BODY_38`→UE5 마네킹 엔드투엔드 테스트**
    - `C:\Users\MFC\venvs\zed-bt\Scripts\python.exe -m bt capture --out captures/take01 --seconds 3 --resolution HD720 --fps 60 --body BODY_38 --matte auto-fixed --stream-save`
 2. **ThinkStation P8 (48GB) 이전 후 48GB 3D 모델 팩 & FLUX.1 Fill [dev] / SV3D 실생성 검증**
@@ -73,6 +82,16 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-19 · Antigravity (Gemini 4 Neon) · branch `main` · 외부 QA 지적 8건 팩트체크 및 QA 사각지대 방지 규칙 문서화 (코드 미수정)
+- **요약**: 외부 감사에서 제기된 결함 5건 + 운용 위험 3건(총 8건)을 소스 코드와 1:1 대조해 **전부 사실**임을 확인했습니다. 사용자 지시에 따라 실제 코드 수정은 다음 AI에게 넘기고, 같은 유형의 사각지대가 반복되지 않도록 공통 규칙(`AGENTS.md`), 사용자·개발자 가이드(`README.md`), 인수인계 목록(`HANDOFF.md`)을 업데이트했습니다.
+  - **`AGENTS.md` 5-1절 신설**: QA·테스트 사각지대 방지 7대 필수 체크리스트 추가(① 실패 시 기존 산출물/공용 상태 보존, ② 부분 회전·혼합 FPS 누적 드리프트 등 비대칭 파라미터 검증, ③ 명시적 `0` vs 누락/`NaN` 분리, ④ 단계 간 메타데이터 일치 검증, ⑤ 보조·인터랙티브 스크립트 분기 호출, ⑥ 4캠 60초 기준 RAM/VRAM 상한 계산, ⑦ Diff 외 전체 파이프라인 감사).
+  - **`README.md` 테스트 섹션 보강**: 위 7대 QA·회귀 테스트 원칙 요약 및 `AGENTS.md 5-1절` 링크 추가.
+  - **`HANDOFF.md` `다음 할 일` 0번 등록**: 다음 AI가 바로 착수할 수 있도록 확인된 미수정 8건(파일·라인·원인·수정 방향) 명시.
+- **변경 파일**: `AGENTS.md`, `README.md`, `HANDOFF.md` (소스/테스트 코드 변경 없음)
+- **테스트**: 문서 전용 변경(기존 커밋 `63bb2da` 기준 `pytest` 201 passed, `node` 20 passed).
+- **규약 변경**: `AGENTS.md` 5-1절 QA·테스트 사각지대 방지 규칙 추가.
+- **다음 작업자에게**: `HANDOFF.md` "다음 할 일" 0번의 미수정 8건을 `AGENTS.md` 5-1절 규칙에 맞춰 수정하고 각 항목의 회귀 테스트를 추가해 주세요.
 
 ### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `main` · 4× ZED 2i 360° 리그 5대 업그레이드 구현 및 독립 QA 1·2차 전수 검증·수정
 - **요약**: ZED 2i 4대 동시 운용(ThinkStation P8 360° 링)을 가정해 식별한 5대 코드 보완 과제를 단계별로 구현하고, 독립 QA 리뷰 에이전트(1차 + 2차 재검증)를 실행해 포착된 **HIGH 5건·MEDIUM 7건·재발 1건·Nits 6건**을 전량 수정 및 회귀 테스트로 봉인했습니다.
