@@ -6,29 +6,24 @@
 ## 현재 상태
 
 - **기준 브랜치**: `main` · 마지막 갱신: 2026-12-18 · Claude (Opus 5.5, Claude Code)
-- **동작 확인됨(이 PC, 하드웨어 없이)**
-  - 합성 테이크 → 브라우저 뷰어: 1대(±30° sweep), 4대 링(360° orbit), 스켈레톤 오버레이, AI 패널, 콘솔 오류 없음
-  - `capture`(가짜 pyzed로 실시간, SVO, 바디, 리플레이 버퍼, 멀티캠 + ZED360 보정 경로)
-  - `comfy inpaint/sv3d`(가짜 ComfyUI 서버와 `--dry-run`), `export-web`, `export-unreal`(GLB 구조 검증 + 가짜 unreal로 스크립트 실행)
-  - 같은 옵션이면 웹, 언리얼, ComfyUI의 샷(plan)이 동일함. 언리얼 카메라 키를 되돌리면 궤도 포즈와 3e-6 m 이내로 일치
-  - 테스트: `python tools/handoff.py check` → **pytest 119 passed, node 20 passed**
-- **검증 안 됨(실물 필요)**
-  - 실제 ZED 2i, ZED SDK 4.x/5.x, CUDA: pyzed 소스와 공식 샘플을 대조해 이름과 의미만 확인
-  - 실제 ComfyUI 서버와 모델(`sd-v1-5-inpainting.ckpt`, `sv3d_u/p.safetensors`): 결과 품질, **SV3D 회전 방향**(index.json의 `yaw_direction_verified: false`)
-  - 실제 언리얼 에디터: glTF 임포트, Level Sequence 생성, 메시와 카메라 정렬을 눈으로 확인하지 못함(좌표 매핑 `UE = 100·(x, z, y)`은 엔진 소스로 확인)
-  - Python 3.8 실제 실행(문법만 3.8 기준으로 검사), Firefox와 Safari, 저사양 GPU
+- **실제 환경으로 검증 완료**
+  - **Unreal 5.8.4**(테스트 프로젝트 `D:\UnrealProjects58\ZedBulletTime`): `import_bullet_time.py`가 오류 없이 실행됨. GLB 60개 → StaticMesh 60개,
+    149프레임 시퀀스(카메라 컷, 바인딩 77개), 메시 경계 기준 축 매핑 오차 **0.0 cm**, 카메라 키와 매니페스트 오차 6e-6, 가시성 키 정상.
+    다시 실행해도 기존 에셋 위로 대화상자 없이 재임포트됨(2회 실행으로 확인). 재검증: `tools/ue_smoke.py`(파일 맨 위 주석)
+  - **ComfyUI 0.46 실제 서버**(`D:\ComfyUI`, RTX 3070): 두 워크플로의 노드, 입력, 링크 타입이 서버 정의와 일치. 업로드 → 실행 → `/view` 왕복이 픽셀 단위로 동일.
+    모델이 없을 때의 오류 메시지도 정상
+  - Khronos glTF Validator: 오류 0, 경고 0 · vermin: Python 3.8 호환 · 테스트: pytest 119, node 20
+- **아직 실물 미검증**
+  - **ZED 2i 촬영**: 카메라는 이 PC에 USB로 인식됨(VID_2B03 PID_F880). **ZED SDK가 미설치**라 가짜 pyzed로만 테스트함
+  - **ComfyUI 생성 품질**: `D:\ComfyUI\models\checkpoints`가 비어 있음(SD1.5 인페인팅, `sv3d_u/p` 필요). SV3D 회전 방향(`SV3D_YAW_SIGN`) 미확정
+  - Firefox, Safari, 저사양 GPU. **시퀀스 렌더 결과 육안 확인**: UE 5.8은 `-ExecutePythonScript` 실행 직후 에디터를 닫아 스크린샷 tick이 돌지 않음. 에디터를 연 뒤 `py tools/ue_smoke.py`로 실행해야 함
 
 ## 다음 할 일 (우선순위)
 
-1. **실제 ZED 2i 촬영 테스트**: `python -m bt capture --out captures/take01 --seconds 3` → `export-web` → 뷰어로 확인합니다.
-   깊이 부호 확인 로그, 자동 피벗과 매트 품질을 봅니다. 문제가 생기면 `--matte near,far`, `--pivot x,y,z`로 우회하고 기록합니다.
-2. **실제 ComfyUI**: `comfy inpaint --take captures/take01` 품질을 확인합니다. `comfy sv3d` 결과로 SV3D 회전 방향을 정하고
-   `bt/comfy_stage.py`의 `SV3D_YAW_SIGN`을 확정합니다(뷰어에서 yaw가 반대로 돌면 -1).
-3. **실제 언리얼(5.3 이상, 가능하면 5.5)**: `export-unreal` → `unreal/import_bullet_time.py`를 실행합니다.
-   메시와 카메라 정렬, 가시성 트랙, 다시 실행했을 때 교체 동작(Interchange 재임포트 대화상자 여부)을 확인합니다.
-4. 멀티 ZED 성능: 카메라별 grab 스레드, 캡처 중 스트리밍 저장(지금은 RAM에 모았다가 끝나면 PNG로 저장)
-5. 접근 ② 강화: BODY_38을 UE 마네킹에 리타게팅(ZED UE5 플러그인 Live Link), 멀티캠 바디 퓨전(`sl.Fusion`)
-6. 장기: 4D Gaussian Splatting 출력, 처리 지연을 RT 360 수준(15~20초)으로 줄이기
+1. **ZED SDK 설치**(5.x + CUDA, 관리자 권한) → `get_python_api.py` → `python -m bt capture --out captures/take01 --seconds 3` → `export-web`과 뷰어로 확인
+2. **ComfyUI 모델 설치** → `comfy inpaint`와 `comfy sv3d`를 실제로 실행해 품질을 보고 `SV3D_YAW_SIGN`을 확정
+3. 실제 촬영 테이크로 언리얼 다시 검증(`export-unreal` → `tools/ue_smoke.py`, `BT_MANIFEST` 지정) → Movie Render Queue로 렌더
+4. 멀티 ZED 성능(카메라별 grab 스레드, 스트리밍 저장), BODY_38을 UE 마네킹에 리타게팅, 4DGS 출력
 
 ## 열린 질문 / 결정 필요
 
@@ -40,6 +35,16 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-18 · Claude (Opus 5.5, Claude Code) · branch `main` · 실제 환경 검증
+- **요약**: 사용자 요청("사용량 한도까지 테스트")에 따라 이 PC의 실제 도구로 검증했습니다. UE 5.8 새 프로젝트를 만들어 실제 에디터에서 임포트와 시퀀스를 확인했고,
+  실제 ComfyUI 서버로 연동을 확인했으며, Khronos 검증기와 vermin도 돌렸습니다. 결함은 발견되지 않았습니다.
+  README에 "큰 개발 후 README 갱신" 규칙과 검증 현황 표를 추가했고, AGENTS.md 체크리스트에도 넣었습니다.
+- **변경 파일**: README.md, AGENTS.md, HANDOFF.md, tools/handoff.py(테스트 요약 파싱), tools/ue_smoke.py(신규), .gitattributes
+- **테스트**: pytest 119, node 20 · UE 5.8.4 실제 실행 통과 · ComfyUI 0.46 연동 통과 · glTF Validator 오류 0
+- **규약 변경**: 없음
+- **검증 안 됨 / 주의**: ZED 실촬영(SDK 없음), ComfyUI 생성(모델 없음). UE 5.8은 `-ExecutePythonScript` 실행 후 (`-unattended`가 없어도) 에디터를 닫으므로 tick 콜백, 즉 스크린샷이 돌지 않습니다. 에디터 안에서 `py`로 실행하세요.
+- **다음 작업자에게**: "다음 할 일" 1~2번은 설치(사용자 동의 필요)부터입니다.
 
 ### 2026-12-18 · Claude (Opus 5.5, Claude Code) · branch `main` · 초기 구축
 - **요약**: RT 360(알리바바, 카메라 64대) 조사 대화를 바탕으로 ZED 2i 한 대 기준 불릿타임 프로토타입을 처음부터 구축했습니다.

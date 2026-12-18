@@ -6,6 +6,9 @@ ZED 2i 스테레오 카메라로 장면을 **컬러와 깊이(RGB-D)** 로 캡�
 
 > **다른 AI가 이어서 작업한다면** [AGENTS.md](AGENTS.md)부터 읽고, 작업이 끝나면 [HANDOFF.md](HANDOFF.md)에 기록하세요.
 > 자세한 절차는 아래 [AI 간 인수인계](#ai-간-인수인계-다른-ai--claude)에 있습니다.
+>
+> **README 갱신 규칙**: 큰(major) 개발을 마칠 때마다, 즉 새 기능이나 단계, 명령과 옵션 변경, 실제 장비 검증 결과, 규약 변경이 생기면 **이 README를 반드시 함께 업데이트하세요.**
+> 사람이든 AI든 README만 읽고 현재 상태와 사용법을 알 수 있어야 합니다.
 
 ---
 
@@ -127,6 +130,7 @@ python -m bt comfy sv3d --take captures/take01
 - ComfyUI 화면에서 직접 열어 보려면 `python -m bt comfy dump-workflows`를 실행한 뒤 `comfy/workflows/*.json`을 ComfyUI 창에 끌어다 놓습니다.
 - 결과는 `<take>/bullet/inpaint/`, `<take>/bullet/sv3d/`에 저장됩니다. `export-web`을 **다시 실행하면** 뷰어 AI 패널에 표시됩니다.
 - 사용하는 노드는 모두 **ComfyUI 기본 노드**입니다(커스텀 노드 불필요).
+- **실제 ComfyUI 0.46 서버로 확인함**: 노드, 입력 이름, 링크 타입이 서버 정의와 모두 일치하고, 업로드 → 실행 → 결과 다운로드도 정상입니다. 이미지 생성 품질은 모델이 아직 없어 확인하지 못했습니다.
 
 ## 4. 언리얼 엔진
 
@@ -146,6 +150,8 @@ py "C:/경로/zed-bullet-time/unreal/import_bullet_time.py" "C:/경로/zed-bulle
   시퀀스에는 프레임 가시성 트랙, 궤도 시네 카메라, 카메라 컷, 스켈레톤 관절 구가 들어 있습니다.
 - Sequencer에서 재생하고, Movie Render Queue로 영상을 뽑습니다.
 - 다시 실행하면 같은 테이크의 이전 액터와 시퀀스를 교체합니다.
+- **UE 5.8.4에서 실제로 확인함**(테스트 프로젝트 `D:\UnrealProjects58\ZedBulletTime`): GLB 60개 임포트(약 106초), 149프레임 시퀀스 생성,
+  메시와 카메라 좌표 정렬 오차 0.0 cm. 같은 검사를 다시 하려면 `tools/ue_smoke.py`를 씁니다. `-ExecutePythonScript`로 실행하면 검사만 하고 에디터가 바로 닫히고, 에디터 안에서 `py`로 실행하면 스크린샷까지 찍습니다.
 
 ## 테이크 데이터 형식
 
@@ -202,10 +208,21 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 - **카메라 한 대**: ±30°를 넘으면 뒷면이 비고, 그 부분은 AI가 추측해서 그립니다. 진짜 360°는 ④(여러 대)가 필요합니다.
 - **동기화**: ZED 2i 여러 대는 하드웨어 동기화가 없어 약 1프레임 오차가 생길 수 있습니다.
 - **속도**: RT 360은 15~20초 안에 나오지만, 이 프로토타입은 PNG 저장 후 오프라인으로 처리합니다(인페인트는 시점당 수 초~수십 초).
-- **확인 범위**: 실제 ZED 2i 하드웨어, 실제 ComfyUI 서버와 모델, 실제 언리얼 에디터에서는 아직 실행해 보지 않았습니다.
-  각각 가짜 모듈과 공식 문서로만 확인했습니다. 상세 내용은 [HANDOFF.md](HANDOFF.md)에 있습니다.
+- **실물 미검증**: ZED 2i 실제 촬영(SDK 미설치), ComfyUI 실제 생성 품질(모델 미설치). 아래 검증 현황 표를 참고하세요.
 - 다음 후보: 4D Gaussian Splatting 출력, ZED 언리얼 플러그인 Live Link로 실시간 미리보기, 바디 트래킹을 UE 마네킹에 리타게팅,
   MV-Performer류 다시점 생성 모델.
+
+## 검증 현황 (2026-12-18 기준, 이 표는 실제 검증이 늘어날 때마다 갱신)
+
+| 항목 | 상태 | 어떻게 확인했나 |
+|---|---|---|
+| 코어와 전체 파이프라인 | ✅ | pytest 119개, node 20개 (`python tools/handoff.py check`) |
+| 브라우저 뷰어 | ✅ | 앱 내장 Chromium에서 1대와 4대 테이크, 불릿타임, 스켈레톤, AI 패널, 콘솔 오류 없음 |
+| **언리얼 5.8.4** | ✅ | 새 프로젝트에서 실제 에디터 실행: 임포트, 시퀀스, 축 매핑 오차 0.0 cm, 카메라 키 오차 6e-6, 가시성 트랙 정상 |
+| glTF 규격 | ✅ | Khronos 공식 glTF Validator: 오류 0, 경고 0 (1대와 4대 GLB 모두) |
+| **ComfyUI 연동** | ✅ 연동 / ⏳ 생성 | 실제 0.46 서버(RTX 3070)로 그래프 검증과 왕복 실행 확인. 생성은 모델(SD1.5 인페인팅, SV3D)을 설치해야 가능 |
+| Python 3.8 호환 | ✅ | vermin: 최소 요구 버전 3.8 |
+| **ZED 2i 실제 촬영** | ⏳ | 카메라는 USB로 인식됨. ZED SDK가 없어 가짜 pyzed로만 테스트함 |
 
 ## 폴더 구조
 
@@ -220,5 +237,5 @@ viewer/        WebGL2 불릿타임 뷰어 (외부 라이브러리 없음)
 unreal/        언리얼 에디터용 파이썬 스크립트
 comfy/workflows/  ComfyUI API 형식 워크플로 JSON
 tests/         pytest + node 테스트, 가짜 pyzed/ComfyUI/unreal
-tools/         인수인계 도구
+tools/         인수인계 도구(handoff.py), 언리얼 실제 검증 스크립트(ue_smoke.py)
 ```
