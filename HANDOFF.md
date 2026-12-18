@@ -5,7 +5,7 @@
 
 ## 현재 상태
 
-- **기준 브랜치**: `antigravity/p8-setup-and-features` (`main`은 `301c7e9` 유지, Claude 인페인트 WIP는 `wip/claude-inpaint` 브랜치에 보존) · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — 실물 ZED→UE5 MRQ·주점 오프셋·LaMa/FLUX Fill 백엔드·BODY_38 실촬영 검증 완료
+- **기준 브랜치**: `antigravity/p8-setup-and-features` (`main`은 `301c7e9` 유지, Claude 인페인트 WIP는 `wip/claude-inpaint` 브랜치에 보존) · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — 현재 PC 기능 보완(깊이 잡음 제거·`--backend auto`·`bt doctor`·USB 2.0 폴백·`export-video`·웹 뷰어 업그레이드) 및 실장비/실브라우저 검증 완료
 - **실제 환경으로 검증 완료**
   - **ZED 2i 실촬영 완료(2026-12-18)**:
     - **CUDA 13.0.88** + **ZED SDK 5.6.1** + **TensorRT 10.13.3** + **`pyzed 5.6`** (`C:\Users\MFC\venvs\zed-bt`, Python 3.15.2) 설치 및 `ZED Diagnostic` GPU/CUDA 통과.
@@ -25,7 +25,12 @@
     - `--backend sd15 | lama | flux-fill` 구현 + `comfy/workflows/{inpaint,lama_inpaint,flux_fill,sv3d}_api.json` 4종 실서버 `GET /object_info` 스키마 검증 통과.
     - **`--backend lama` (`big-lama.pt`) 실생성 검증**: `demo` 5시점 ~11.2s, 실물 `zed_live_test` 3시점 ~3.2s — SD1.5 환각 객체 없이 자연스러운 배경 연장 육안 확인.
     - `ComfyUI-Manager v4.2.2`, `ComfyUI-Inpaint-CropAndStitch`, `comfyui-inpaint-nodes`, `big-lama.pt` 설치 완료.
-  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 168 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
+  - **현재 PC(RTX 3070 8GB + ZED 2i + FFmpeg 9.1 + ComfyUI 0.46 + UE 5.8.4) 기능 보완·실검증(2026-12-18)**:
+    - **ComfyUI 인페인트 실촬영 품질 보완** (`bt/comfy_stage.py`, `bt/comfy_client.py`, `bt/comfy_workflows.py`): 투영 전 깊이 경계 필터(`--edge-jump 0.04`) + 유효 깊이 고립 점 제거(`--island-erosions 2`) + `--backend auto`(GPU VRAM/설치 모델 기반 자동 선택) + 로더별 모델 폴더 안내 수정 + Windows LF 정규화. 실물 `zed_live_test` 9시점 LaMa 실생성 **9.06초**(벽면 플라잉 픽셀 점 45→0건, 육안 확인).
+    - **환경 진단 & USB 2.0 복원력** (`bt/doctor.py`, `bt/capture_zed.py`): `python -m bt doctor` 신규(RTX 3070·ZED USB 2.0 폴백 허브 `VID_0424&PID_2512`·ComfyUI·FFmpeg·UE5 자동 점검) + `bt capture --usb2-fallback`(실물 ZED 2i `HD720@30 → VGA@15` 자동 폴백 5프레임 실촬영 통과).
+    - **불릿타임 MP4/GIF 영상 출력** (`bt/export_video.py`, CLI `export-video`): 실물 `zed_live_test` 전체 불릿타임(`bullet_pc.mp4` 0.20 MB, `--use-ai` `bullet_ai.mp4` 0.28 MB), LaMa 전후 비교 부메랑(`lama_compare.mp4` / `.gif`), 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증.
+    - **WebGL2 뷰어 업그레이드 & `bt view` 로컬 서버** (`viewer/*`, `bt/export_web.py`, `bt/preview.py`): 실시간 GPU 깊이 범위 클리핑(`uDepthRange`), AI 패널 원본/마스크 비교 + 3D 회전 자동 연동, WebM 캔버스 녹화(`● REC`). 실제 브라우저에서 실물 `zed_live_test`(30프레임 + LaMa 9시점) 전 기능·콘솔 오류 0건 검증 및 좌하단 AI 패널 비겹침 레이아웃 반영.
+  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 180 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
 - **보존된 Claude WIP 브랜치 (`wip/claude-inpaint`)**
   - Claude가 작업 중 멈춘 3개 파일(`bt/comfy_stage.py`, `bt/comfy_workflows.py`, `comfy/workflows/inpaint_api.json` — `far shell` + `--outside` 정책)은 `origin/wip/claude-inpaint`(`ebe6cd5`)에 원형 그대로 백업됨.
 - **아직 실물 미검증**
@@ -55,6 +60,17 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `antigravity/p8-setup-and-features` · 현재 PC 기능 보완(인페인트 잡음 제거·`doctor`·USB 2.0 폴백·`export-video`·뷰어 UX) 및 실검증
+- **요약**: 현재 PC(RTX 3070 8GB, ZED 2i USB 2.0 폴백, ComfyUI 0.46, UE 5.8.4, FFmpeg 9.1) 기준으로 실사용 기능 보완점 4개 축을 구현하고 실제 장비·서버·브라우저로 전부 검증했습니다.
+  1. **실촬영 ComfyUI 인페인트 품질·편의 보완** (`bt/comfy_stage.py`, `bt/comfy_client.py`, `bt/comfy_workflows.py`, `tests/test_comfy.py`): 투영 전 `filter_depth_edges` + 유효 깊이 모폴로지 오프닝(`--edge-jump 0.04 --island-erosions 2`)으로 실물 ZED 2i의 벽면 플라잉 픽셀 점(45→0건)과 허공 잡음 완전 제거. GPU VRAM/설치 모델 기반 `--backend auto` 추가, 로더별 모델 폴더 안내 수정, `dump_workflows` LF 정규화. `D:\ComfyUI` 실서버에서 `zed_live_test` 9시점 `--backend auto`→`lama` **9.06초** 실생성·육안 검증.
+  2. **환경 진단 `bt doctor` & ZED USB 2.0 자동 폴백** (`bt/doctor.py`, `bt/capture_zed.py`, `tests/test_doctor.py`, `tests/test_capture_zed.py`, `tests/fake_pyzed/pyzed/sl.py`): `bt doctor`로 Python/GPU/ZED USB 2.0 폴백(`VID_0424&PID_2512`)/ComfyUI/FFmpeg/UE5 일괄 진단. `bt capture --usb2-fallback`으로 실물 ZED 2i에서 `HD720@30` 실패 후 `VGA@15` 자동 복구 5프레임 실촬영 통과.
+  3. **직접 영상/GIF 내보내기 `bt export-video`** (`bt/export_video.py`, `tests/test_export_video.py`): `pointcloud`(`--use-ai` AI 시점 보간 포함), `inpaint`/`sv3d`(`--boomerang`, `--compare` 전후 비교), `--frames-dir`(UE5 MRQ PNG→MP4) 지원. 실물 ZED 2i `bullet_pc.mp4`, `bullet_ai.mp4`, `lama_compare.mp4`/`.gif`, 실UE 5.8.4 `ue5_mrq_zed_live.mp4` 전부 생성 검증.
+  4. **WebGL2 뷰어 UX 업그레이드 & `bt view` 로컬 서버** (`bt/export_web.py`, `bt/preview.py`, `viewer/{index.html,viewer.js,style.css}`, `tests/test_export_web.py`): 실시간 GPU 깊이 범위 클리핑(`uDepthRange`), AI 패널 `AI 결과`/`원본 렌더`/`마스크` 전환 및 3D 시점 회전 자동 연동, `MediaRecorder` WebM 녹화(`● REC`), 원커맨드 `bt view` 서버 추가. 실제 브라우저에서 `zed_live_test` 30프레임 + LaMa 9시점 전 기능·콘솔 오류 0건 검증(1280×800 패널 겹침도 AI 패널 좌하단 배치로 해결).
+- **변경 파일**: `bt/__main__.py`, `bt/comfy_client.py`, `bt/comfy_workflows.py`, `bt/comfy_stage.py`, `bt/capture_zed.py`, `bt/doctor.py`(신규), `bt/export_video.py`(신규), `bt/export_web.py`, `bt/preview.py`(신규), `viewer/index.html`, `viewer/viewer.js`, `viewer/style.css`, `tests/fake_pyzed/pyzed/sl.py`, `tests/test_comfy.py`, `tests/test_capture_zed.py`, `tests/test_doctor.py`(신규), `tests/test_export_video.py`(신규), `tests/test_export_web.py`, `README.md`, `HANDOFF.md`
+- **테스트**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 180 passed, `node` 20 passed, Python 3.8 AST 15/15 통과).
+- **규약 변경**: 없음(`DESIGN.md` 기존 규약 유지; 신규 명령 `doctor`, `export-video`, `view` 및 하위 호환 옵션 추가).
+- **다음 작업자에게**: 현재 PC에서 가능한 모든 소프트웨어 기능과 실장비/브라우저 검증을 마쳤습니다. 남은 것은 USB 3.0 케이블 교체 후 고해상도 실촬영과 ThinkStation P8 48GB에서 FLUX.1 Fill / SV3D 모델 실생성입니다.
 
 ### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `antigravity/p8-setup-and-features` · UE5 주점 오프셋·실물 ZED MRQ·LaMa/FLUX Fill 백엔드·BODY_38 실촬영 검증
 - **요약**: `HANDOFF.md`의 다음 계획 항목들을 실제 장비(UE 5.8.4, `D:\ComfyUI` 0.46, ZED 2i `S/N 37719865`)까지 포함해 구현·검증했습니다.

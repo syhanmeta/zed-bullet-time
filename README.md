@@ -34,17 +34,28 @@ ZED 2i 사양 참고: 1080p 30fps, 2K 15fps, 깊이 0.3~20m(2.1mm 렌즈), 롤�
 ```
 ZED 2i (실시간 / SVO2 녹화본) ──bt capture──▶ captures/<take>/  (RGB · 깊이 · 매트 · 스켈레톤 · take.json)
 또는 bt mock (합성, 하드웨어 불필요)              │
-                                                 ├─ bt export-web ────▶ <take>/web/     ─▶ viewer/index.html (WebGL2)
+                                                 ├─ bt export-web ────▶ <take>/web/     ─▶ bt view → viewer/index.html (WebGL2)
                                                  ├─ bt comfy inpaint ─▶ <take>/bullet/inpaint/ (빈 곳 AI로 채운 시점들)
                                                  ├─ bt comfy sv3d ────▶ <take>/bullet/sv3d/    (21장 생성형 360°)
+                                                 ├─ bt export-video ──▶ bullet_time.mp4 / .gif (불릿타임·비교·MRQ 영상)
                                                  ├─ bt export-gs ─────▶ <take>/gs/      (3DGS/4DGS PLY + transforms.json)
                                                  └─ bt export-unreal ─▶ <take>/unreal/  (프레임별 glTF + 매니페스트 + 리타게팅)
                                                                           └─▶ unreal/import_bullet_time.py → Level Sequence + Mannequin AnimSequence
                                                                           └─▶ unreal/render_bullet_time.py → Movie Render Queue (PNG/EXR)
 ```
 
-`--mode / --orbit-deg / --freeze / --orbit-seconds / --pitch` 옵션은 `export-web`, `export-unreal`, `export-gs`, `comfy inpaint`에서
-**같은 의미**입니다. 같은 값을 주면 네 결과물이 똑같은 불릿타임 샷을 보여 줍니다.
+`--mode / --orbit-deg / --freeze / --orbit-seconds / --pitch` 옵션은 `export-web`, `export-video`, `export-unreal`, `export-gs`, `comfy inpaint`에서
+**같은 의미**입니다. 같은 값을 주면 모든 결과물이 똑같은 불릿타임 샷을 보여 줍니다.
+
+### 환경 진단 (`bt doctor`)
+
+새 PC나 현재 PC에서 Python, GPU VRAM, ZED USB 링크(USB 3.x / USB 2.0 폴백 여부), ComfyUI 사용 가능 백엔드, FFmpeg, 언리얼 엔진 설치 상태를 한 번에 점검하고 PC 사양에 맞는 실행 명령을 추천받을 수 있습니다.
+
+```powershell
+python -m bt doctor
+# ZED SDK(pyzed)까지 점검할 때:
+C:\Users\MFC\venvs\zed-bt\Scripts\python.exe -m bt doctor
+```
 
 ---
 
@@ -66,15 +77,16 @@ python -m bt export-web --take captures/demo
 ```
 
 ```powershell
-python -m http.server 8765
+python -m bt view --take captures/demo
 ```
 
-브라우저에서 `http://localhost:8765/viewer/index.html?take=../captures/demo/web/manifest.json`을 엽니다.
+(수동으로 `python -m http.server 8765`를 띄워 `http://localhost:8765/viewer/index.html?take=../captures/demo/web/manifest.json`으로 열어도 됩니다.)
 
 - **불릿타임 (B)**: 재생 → 점프 정점에서 정지 → 카메라 회전 → 다시 재생
 - 왼쪽 드래그 = 회전, 휠 = 줌, 오른쪽(또는 Shift) 드래그 = 이동, 더블클릭 = 원래 카메라 시점
 - Space = 재생/정지, ←/→ = 한 프레임씩
-- 토글: 점구름 / 스켈레톤 / 캡처 카메라 위치. AI 결과가 있으면 AI 패널이 함께 표시됩니다.
+- 토글: 점구름 / 스켈레톤 / 캡처 카메라 위치 / **실시간 GPU 깊이 범위 클리핑(`최소–최대 m`)** / **WebM 캔버스 녹화(`● REC`)**.
+- AI 결과가 있으면 좌하단 AI 패널이 표시되며, **3D 시점 회전 자동 연동**과 **`AI 결과` / `원본 렌더` / `마스크` 전환 비교**를 지원합니다.
 
 **진짜 360°(카메라 4대 링) 체험:**
 
@@ -113,7 +125,7 @@ python -m bt capture --out captures/take01 --seconds 3
 | 스켈레톤(바디 트래킹) 함께 저장 | `--body BODY_38` (`--body-model FAST/MEDIUM/ACCURATE`) |
 | ZED Explorer로 녹화한 단일/멀티 SVO 변환 (쉼표 구분 시 타임스탬프 자동 정렬) | `--svo recording.svo2` 또는 `--svo cam0.svo2,cam1.svo2 --calib zed360_calib.json` |
 | 촬영하면서 SVO도 남기기 | `--record-svo take01.svo2` |
-| 해상도, fps, 깊이 모드 | `--resolution HD720 --fps 60 --depth-mode NEURAL` |
+| 해상도, fps, 깊이 모드 / USB 2.0 자동 폴백 | `--resolution HD720 --fps 60 --depth-mode NEURAL` (`--usb2-fallback`: USB 2.0 케이블 폴백 시 자동으로 `VGA @ 15fps` 재시도) |
 | 피사체 매트 (자동 / 프레임 간 깜빡임 없는 고정 자동 / 수동 범위 m) | `--matte auto` / `--matte auto-fixed` / `--matte 1.5,3.5` |
 | 같은 폴더에 다시 촬영 | `--force` |
 | **여러 대** (ZED360 보정 후, 카메라별 병렬 `grab` 스레드 자동 적용) | `--serials all --calib zed360_calib.json` |
@@ -132,13 +144,16 @@ python -m bt capture --out captures/take01 --seconds 3
 3. 실행합니다.
 
 ```powershell
-# 고속·무환각 LaMa 인페인트 (RTX 3070 8GB 기준 시점당 ~1~2초)
-python -m bt comfy inpaint --take captures/take01 --backend lama --views 9
+# 현재 PC GPU·서버에 맞는 최적 백엔드 자동 선택 (8GB → lama, 48GB P8 + 모델 설치 시 → flux-fill)
+python -m bt comfy inpaint --take captures/take01 --backend auto --views 9
 
-# SD 1.5 인페인트 (기본) / ThinkStation P8 48GB용 FLUX.1 Fill [dev]
+# 백엔드 직접 지정: lama (8GB 고속·무환각, 시점당 ~1초) / sd15 (기본) / flux-fill (48GB P8)
+python -m bt comfy inpaint --take captures/take01 --backend lama --views 9
 python -m bt comfy inpaint --take captures/take01 --backend sd15 --views 9
 python -m bt comfy inpaint --take captures/take01 --backend flux-fill --views 9
 ```
+
+- 스테레오 깊이 경계 잡음과 빈 구멍 속 고립된 플라잉 픽셀 점은 투영 전에 자동 필터링됩니다(`--edge-jump 0.04 --island-erosions 2`, `0`으로 해제 가능).
 
 ```powershell
 python -m bt comfy sv3d --take captures/take01
@@ -152,7 +167,7 @@ python -m bt comfy sv3d --take captures/take01
 - `sd15`, `flux-fill`, `sv3d`는 모두 **ComfyUI 기본 노드**만 사용하며, `lama`는 `Acly/comfyui-inpaint-nodes`를 사용합니다.
 - **실제 `D:\ComfyUI` 0.46.0 서버(Python 3.11.8, `torch 2.14.1+cu130`, RTX 3070) 검증 완료**:
   - 4개 워크플로(`sd15` 8노드, `lama` 5노드, `flux-fill` 12노드, `sv3d` 7노드) 전부 실서버 `GET /object_info` 스키마·링크 검증 통과.
-  - **`--backend lama` 실생성 통과**: `captures/demo` 5시점 ~11.2초, 실촬영 `captures/zed_live_test` 3시점 ~3.2초 — 환각 객체(램프·액자 등) 없이 자연스러운 배경 연장 육안 확인.
+  - **`--backend auto` → `lama` 실생성 통과**: `captures/demo` 5시점 ~11.2초, 실촬영 `captures/zed_live_test` 9시점 **9.06초**(시점당 ~1.0초) — 깊이 고립 잡음 제거(`--edge-jump 0.04 --island-erosions 2`) 적용 후 벽면 플라잉 픽셀 점 0건·환각 객체 0건 육안 확인.
   - `--backend sd15` 실생성 확인(`sd-v1-5-inpainting.ckpt`, demo 5시점 28초).
   - 미설치(HF 라이선스 동의 필요): `sv3d_u/p.safetensors`, `flux1-fill-dev.safetensors`.
 
@@ -204,6 +219,22 @@ python -m bt export-gs --take captures/demo --stride 1 --format 4dgs
 | 스플랫 크기·두께·불투명도 조절 | `--scale-mult 0.75 --normal-scale 0.15 --opacity 0.95` |
 
 - 출력 위치: `<take>/gs/` (`frames/frame_000000.ply`, `manifest.json`, `transforms.json`). `captures/demo`(~18.4만 스플랫/프레임)와 `captures/ring4`(4대 합산 ~73.5만 스플랫/프레임)에서 정상 출력·법선/쿼터니언 정합 검증 완료.
+
+## 6. 영상 / GIF 바로 내보내기 (`export-video`)
+
+테이크 전체 불릿타임(점구름 또는 AI 보간 회전), ComfyUI 인페인트 전후 비교, 언리얼 MRQ PNG 시퀀스를 **H.264 `.mp4` / `.webm`**(FFmpeg 사용) 또는 **`.gif` / `.webp`**(Pillow 내장, FFmpeg 불필요)로 바로 인코딩합니다.
+
+```powershell
+# 1) 테이크 전체 불릿타임 (pre → 정지 회전 → post; --use-ai 붙이면 정지 구간을 bullet/inpaint 뷰로 보간)
+python -m bt export-video --take captures/zed_live_test --use-ai --out captures/zed_live_test/bullet_ai.mp4
+
+# 2) AI 인페인트 전후 비교(원본 렌더 | AI 결과) 왕복 부메랑 영상 / GIF
+python -m bt export-video --take captures/zed_live_test --source inpaint --boomerang --compare --out compare.mp4
+python -m bt export-video --take captures/zed_live_test --source inpaint --boomerang --compare --width 640 --out compare.gif
+
+# 3) 언리얼 MRQ 렌더링 PNG 폴더 → MP4 변환
+python -m bt export-video --frames-dir D:/UnrealProjects58/ZedBulletTime/Saved/MovieRenders/zed_live_smoke --fps 15 --out ue_mrq.mp4
+```
 
 ## 테이크 데이터 형식
 
@@ -268,13 +299,15 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
-| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 168개 + `node` 20개 통과, Python 3.8 AST 통과) |
-| 멀티 ZED 성능 (`capture_zed.py`) | ✅ | pytest 52개 통과 + **실물 ZED 2i에서 `--stream-save`·`--matte auto-fixed`·`--body BODY_38` 실검증 통과** |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 180개 + `node` 20개 통과, Python 3.8 AST 통과) |
+| 환경 진단·USB 2.0 폴백 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·ZED 2i USB 2.0 폴백 허브 감지 + 실물 ZED 2i `--usb2-fallback` (`HD720→VGA@15`) 5프레임 실촬영 통과 |
+| 멀티 ZED 성능 (`capture_zed.py`) | ✅ | pytest 53개 통과 + **실물 ZED 2i에서 `--stream-save`·`--matte auto-fixed`·`--body BODY_38`·`--usb2-fallback` 실검증 통과** |
+| **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 5개 통과 + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |
 | **4DGS / 3DGS 출력 (`export-gs`)** | ✅ | pytest 12개 통과 + `demo`(18.4만)·`ring4`(73.5만)·실물 `zed_live_test`(36 MB) PLY/`transforms.json` 검증 통과 |
-| 브라우저 뷰어 | ✅ | 앱 내장 Chromium에서 1대와 4대 테이크, 불릿타임, 스켈레톤, AI 패널, 콘솔 오류 없음 |
+| 브라우저 뷰어 (`viewer/` + `bt view`) | ✅ | `bt view` 로컬 서버 + 실제 브라우저 검증: 실물 ZED 2i 30프레임 + LaMa 9시점, 실시간 깊이 클리핑, AI 원본/마스크 비교, 3D 시점 연동, REC 버튼, 콘솔 오류 0건 |
 | **언리얼 5.8.4 (임포트·오프셋·마네킹·MRQ·ZED)** | ✅ | `D:\UnrealProjects58\ZedBulletTime` 실제 에디터 실행: 합성 `demo` 마네킹+MRQ + **실물 ZED 2i(`zed_live_test`) 주점 오프셋 반영 임포트 + MRQ 1280×720 실GPU PNG 렌더 육안 검증**, `ZEDLiveLink`(66에셋) + `Stereolabs zed-UE5 v5.6.0`(292에셋) 빌드·로드 |
 | glTF 규격 | ✅ | Khronos 공식 glTF Validator: 오류 0, 경고 0 (1대와 4대 GLB 모두) |
-| **ComfyUI 멀티 백엔드 (`sd15`/`lama`/`flux-fill`)** | ✅ | `D:\ComfyUI` 0.46.0 실서버: 4종 워크플로 스키마 검증 통과. **`--backend lama` 실생성(`demo` 5시점 ~11s, 실촬영 `zed_live_test` 3시점 ~3s, 환각 0)** · `sd15` 실생성 통과. `flux-fill`은 P8 48GB 모델 배치 후 즉시 실행 가능 |
+| **ComfyUI 멀티 백엔드 (`auto`/`sd15`/`lama`/`flux-fill`)** | ✅ | `D:\ComfyUI` 0.46.0 실서버: 4종 워크플로 스키마 검증 통과. **`--backend auto` → `lama` 실생성(`zed_live_test` 9시점 9.06초, 깊이 고립 잡음 제거 후 플라잉 픽셀·환각 0)** · `sd15` 실생성 통과. `flux-fill`은 P8 48GB 모델 배치 후 즉시 실행 가능 |
 | ComfyUI SV3D | ⏳ | `sv3d_u/p` 모델 미설치(HF 라이선스 동의 필요) |
 | Python 3.8~3.15 호환 | ✅ | Python 3.8 AST 통과 · ZED SDK 5.6.1 + `pyzed 5.6` Python 3.15.2(`C:\Users\MFC\venvs\zed-bt`) 실구동 검증 완료 |
 | **ZED 2i 실제 촬영** | ✅ | **CUDA 13.0.88 + ZED SDK 5.6.1 + `pyzed 5.6` 실촬영 통과**(`S/N 37719865`, 4mm 렌즈 `HFOV 68.5°`, `NEURAL` 깊이 + `BODY_38` + `--stream-save` → 웹·4DGS·LaMa·UE5 MRQ 전 단계 통과; USB 3.0 케이블 교체 시 HD720/1080 가능) |
@@ -284,9 +317,11 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 ```
 bt/            파이프라인 (python -m bt ...)
   bundle.py geometry.py timeline.py matte.py mock_capture.py   ← 코어
-  capture_zed.py                                               ← ZED 2i (병렬 grab, 스트리밍 저장, 멀티 SVO)
-  comfy_client.py comfy_workflows.py comfy_stage.py            ← ComfyUI
-  export_web.py                                                ← 브라우저 뷰어용
+  doctor.py                                                    ← PC 환경·GPU·ZED USB·ComfyUI·UE5·FFmpeg 진단
+  capture_zed.py                                               ← ZED 2i (병렬 grab, 스트리밍 저장, 멀티 SVO, USB 2.0 폴백)
+  comfy_client.py comfy_workflows.py comfy_stage.py            ← ComfyUI (auto/lama/sd15/flux-fill/sv3d, 깊이 잡음 필터)
+  export_web.py preview.py                                     ← 브라우저 뷰어용 데이터 + 로컬 미리보기 서버 (bt view)
+  export_video.py                                              ← 불릿타임·AI 비교·MRQ PNG → MP4/WebM/GIF/WebP 출력
   gltf.py body_retarget.py export_unreal.py                    ← 언리얼 + 마네킹 리타게팅용
   export_gs.py                                                 ← 3DGS / 4DGS PLY + transforms.json 출력
 viewer/        WebGL2 불릿타임 뷰어 (외부 라이브러리 없음)
