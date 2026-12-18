@@ -27,8 +27,10 @@ from PIL import Image
 
 from .bundle import Take
 from .comfy_client import DEFAULT_URL, ComfyClient, ComfyError
-from .comfy_workflows import (DEFAULT_INPAINT_NEGATIVE, DEFAULT_INPAINT_PROMPT, dump_workflows,
-                              inpaint_workflow, sv3d_workflow)
+from .comfy_workflows import (DEFAULT_FLUX_CLIP1, DEFAULT_FLUX_CLIP2, DEFAULT_FLUX_UNET, DEFAULT_FLUX_VAE,
+                              DEFAULT_INPAINT_NEGATIVE, DEFAULT_INPAINT_PROMPT, DEFAULT_LAMA_MODEL,
+                              DEFAULT_SD15_CKPT, INPAINT_BACKENDS, dump_workflows, flux_fill_workflow,
+                              inpaint_workflow, lama_inpaint_workflow, sv3d_workflow)
 from .geometry import orbit_from_reference, render_points, take_point_cloud
 from .matte import bbox, depth_band_matte, dilate, erode
 from .timeline import MODES, bullet_time_plan, default_mode, default_orbit_deg, freeze_shots
@@ -358,12 +360,46 @@ def run_inpaint(args) -> int:
     height = max(8, int(round(width * cam0.height / float(cam0.width))))
     cam = cam0 if (width, height) == (cam0.width, cam0.height) else cam0.scaled(width, height)
 
-    client: Optional[ComfyClient] = None
+    backend = getattr(args, "backend", "sd15")
+    if backend not in INPAINT_BACKENDS:
+        raise UsageError("--backend must be one of %s" % ", ".join(INPAINT_BACKENDS))
     ckpt = args.ckpt
+    if ckpt is None:
+        ckpt = {"sd15": DEFAULT_SD15_CKPT, "lama": DEFAULT_LAMA_MODEL, "flux-fill": DEFAULT_FLUX_UNET}[backend]
+    flux_clip1 = getattr(args, "clip1", DEFAULT_FLUX_CLIP1)
+    flux_clip2 = getattr(args, "clip2", DEFAULT_FLUX_CLIP2)
+    flux_vae = getattr(args, "vae", DEFAULT_FLUX_VAE)
+    flux_guidance = float(getattr(args, "flux_guidance", 30.0))
+    weight_dtype = getattr(args, "weight_dtype", "default")
+    steps = args.steps if args.steps is not None else (20 if backend == "flux-fill" else 25)
+    cfg = args.cfg if args.cfg is not None else (1.0 if backend == "flux-fill" else 7.0)
+    grow_mask = args.grow_mask if args.grow_mask is not None else (4 if backend == "lama" else 8)
+
+    def _build_wf(img_name: str):
+        if backend == "lama":
+            return lama_inpaint_workflow(img_name, model_name=ckpt, seed=args.seed, grow_mask_by=grow_mask)
+        if backend == "flux-fill":
+            return flux_fill_workflow(
+                img_name, unet_name=ckpt, clip_name1=flux_clip1, clip_name2=flux_clip2, vae_name=flux_vae,
+                prompt=args.prompt, seed=args.seed, steps=steps, cfg=cfg, guidance=flux_guidance,
+                weight_dtype=weight_dtype,
+            )
+        return inpaint_workflow(img_name, ckpt_name=ckpt, prompt=args.prompt, negative=args.negative,
+                                seed=args.seed, steps=steps, cfg=cfg, grow_mask_by=grow_mask)
+
+    client: Optional[ComfyClient] = None
     if not args.dry_run:
         client = _connect(args)
-        client.check_nodes(inpaint_workflow("probe.png"))
-        ckpt = client.check_model("CheckpointLoaderSimple", "ckpt_name", args.ckpt)
+        client.check_nodes(_build_wf("probe.png"))
+        if backend == "lama":
+            ckpt = client.check_model("INPAINT_LoadInpaintModel", "model_name", ckpt)
+        elif backend == "flux-fill":
+            ckpt = client.check_model("UNETLoader", "unet_name", ckpt)
+            flux_clip1 = client.check_model("DualCLIPLoader", "clip_name1", flux_clip1)
+            flux_clip2 = client.check_model("DualCLIPLoader", "clip_name2", flux_clip2)
+            flux_vae = client.check_model("VAELoader", "vae_name", flux_vae)
+        else:
+            ckpt = client.check_model("CheckpointLoaderSimple", "ckpt_name", ckpt)
 
     out_dir = Path(take.root) / "bullet" / "inpaint"
     _prepare_out(out_dir, INPAINT_FILES)
@@ -372,8 +408,8 @@ def run_inpaint(args) -> int:
     if len(pts) == 0:
         raise UsageError("frame %d of %s has no valid depth" % (frame, take.root))
     tag = _tag(take)
-    print("[comfy] inpaint %s frame %d: %d views (%s), %dx%d, %s"
-          % (tag, frame, len(views), mode, width, height, "dry run" if args.dry_run else client.base_url))
+    print("[comfy] inpaint[%s] %s frame %d: %d views (%s), %dx%d, %s"
+          % (backend, tag, frame, len(views), mode, width, height, "dry run" if args.dry_run else client.base_url))
 
     entries = []
     for i, (yaw, pitch) in enumerate(views):
@@ -385,16 +421,14 @@ def run_inpaint(args) -> int:
         base, remaining, mask = clean_holes(rgb, holes)
         rgba = upload_rgba(base, mask)
         upload_name = "bt_%s_f%06d_v%03d.png" % (tag, frame, i)
-        wf_kw = dict(ckpt_name=ckpt, prompt=args.prompt, negative=args.negative, seed=args.seed,
-                     steps=args.steps, cfg=args.cfg, grow_mask_by=args.grow_mask)
         used_ai = False
         if args.dry_run:
             _save(out_dir / ("upload_%03d.png" % i), rgba)
-            _write_json(out_dir / ("workflow_%03d.json" % i), inpaint_workflow(upload_name, **wf_kw))
+            _write_json(out_dir / ("workflow_%03d.json" % i), _build_wf(upload_name))
             final = np.where(remaining[..., None], pushpull_fill(base, ~remaining), base)
         elif mask.any():
             stored = client.upload_image(png_bytes(rgba), upload_name)
-            images = client.run(inpaint_workflow(stored, **wf_kw), timeout_s=args.timeout)
+            images = client.run(_build_wf(stored), timeout_s=args.timeout)
             ai = fit_result(decode_rgb(images[0]), rgba.shape[:2], (height, width))
             final = composite(base, ai, mask)
             used_ai = True
@@ -411,7 +445,8 @@ def run_inpaint(args) -> int:
                         "mask_fraction": round(frac, 5), "ai": used_ai})
 
     index = {
-        "kind": "inpaint", "label": "ComfyUI inpaint", "frame": frame, "width": width, "height": height,
+        "kind": "inpaint", "label": "ComfyUI inpaint (%s)" % backend if backend != "sd15" else "ComfyUI inpaint",
+        "backend": backend, "frame": frame, "width": width, "height": height,
         "views": entries, "source": take.name, "take_dir": tag,
         "server": client.base_url if client else None, "dry_run": bool(args.dry_run),
         "ckpt": ckpt, "seed": args.seed,
@@ -522,12 +557,22 @@ def register(subparsers) -> None:
     q.add_argument("--orbit-seconds", type=float, default=3.0,
                    help="plan orbit duration (only recorded in index.json plan_meta, as export-web)")
     q.add_argument("--width", type=int, default=None, help="render width (default: cam0 width)")
-    q.add_argument("--ckpt", default="sd-v1-5-inpainting.ckpt", help="SD inpainting checkpoint")
+    q.add_argument("--backend", choices=INPAINT_BACKENDS, default="sd15",
+                   help="inpainting workflow: sd15 (default 8GB), lama (fast non-hallucinating big-lama.pt), "
+                        "or flux-fill (FLUX.1 Fill [dev] for ThinkStation P8 48GB)")
+    q.add_argument("--ckpt", default=None,
+                   help="model filename (default per backend: sd-v1-5-inpainting.ckpt / big-lama.pt / flux1-fill-dev.safetensors)")
+    q.add_argument("--clip1", default=DEFAULT_FLUX_CLIP1, help="FLUX.1 Fill clip_l encoder filename")
+    q.add_argument("--clip2", default=DEFAULT_FLUX_CLIP2, help="FLUX.1 Fill t5xxl encoder filename")
+    q.add_argument("--vae", default=DEFAULT_FLUX_VAE, help="FLUX.1 Fill VAE filename")
+    q.add_argument("--flux-guidance", type=float, default=30.0, help="FLUX.1 Fill FluxGuidance value (default 30.0)")
+    q.add_argument("--weight-dtype", choices=("default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"),
+                   default="default", help="FLUX.1 Fill UNETLoader weight_dtype")
     q.add_argument("--prompt", default=DEFAULT_INPAINT_PROMPT)
     q.add_argument("--negative", default=DEFAULT_INPAINT_NEGATIVE)
-    q.add_argument("--steps", type=int, default=25)
-    q.add_argument("--cfg", type=float, default=7.0)
-    q.add_argument("--grow-mask", type=int, default=8, help="VAEEncodeForInpaint grow_mask_by")
+    q.add_argument("--steps", type=int, default=None, help="sampling steps (default: 25 sd15 / 20 flux-fill)")
+    q.add_argument("--cfg", type=float, default=None, help="CFG scale (default: 7.0 sd15 / 1.0 flux-fill)")
+    q.add_argument("--grow-mask", type=int, default=None, help="mask expansion px (default: 8 sd15 / 4 lama)")
     _server_opts(q)
 
     q = sp.add_parser("sv3d", help="Stable Video 3D: hallucinated 21-view 360 orbit of the subject")

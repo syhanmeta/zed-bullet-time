@@ -68,9 +68,41 @@ NODE_SPECS = {
                                "output": ["MODEL"]},
     "VideoTriangleCFGGuidance": {"input": {"required": {"model": ["MODEL"], "min_cfg": _f(default=1.0, min=0.0, max=100.0)}},
                                  "output": ["MODEL"]},
+    "INPAINT_LoadInpaintModel": {"input": {"required": {"model_name": [[]]}},
+                                 "output": ["INPAINT_MODEL"]},
+    "INPAINT_ExpandMask": {"input": {"required": {
+        "mask": ["MASK"], "grow": _i(default=16, min=0, max=8096), "blur": _i(default=7, min=0, max=8096),
+        "blur_type": [["gaussian", "box"]]}},
+        "output": ["MASK"]},
+    "INPAINT_InpaintWithModel": {"input": {"required": {
+        "inpaint_model": ["INPAINT_MODEL"], "image": ["IMAGE"], "mask": ["MASK"],
+        "seed": _i(default=0, min=0, max=0xFFFFFFFFFFFFFFFF)}},
+        "output": ["IMAGE"]},
+    "UNETLoader": {"input": {"required": {
+        "unet_name": [[]], "weight_dtype": [["default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"]]}},
+        "output": ["MODEL"]},
+    "DualCLIPLoader": {"input": {"required": {
+        "clip_name1": [[]], "clip_name2": [[]], "type": [["sdxl", "sd3", "flux"]]}},
+        "output": ["CLIP"]},
+    "VAELoader": {"input": {"required": {"vae_name": [[]]}},
+                  "output": ["VAE"]},
+    "FluxGuidance": {"input": {"required": {"conditioning": ["CONDITIONING"], "guidance": _f(default=3.5, min=0.0, max=100.0)}},
+                     "output": ["CONDITIONING"]},
+    "ConditioningZeroOut": {"input": {"required": {"conditioning": ["CONDITIONING"]}},
+                            "output": ["CONDITIONING"]},
+    "DifferentialDiffusion": {"input": {"required": {"model": ["MODEL"]}},
+                              "output": ["MODEL"]},
+    "InpaintModelConditioning": {"input": {"required": {
+        "positive": ["CONDITIONING"], "negative": ["CONDITIONING"], "vae": ["VAE"],
+        "pixels": ["IMAGE"], "mask": ["MASK"], "noise_mask": ["BOOLEAN", {"default": True}]}},
+        "output": ["CONDITIONING", "CONDITIONING", "LATENT"], "output_name": ["positive", "negative", "latent"]},
 }
-LINK_TYPES = {"MODEL", "CLIP", "VAE", "CLIP_VISION", "IMAGE", "MASK", "LATENT", "CONDITIONING"}
+LINK_TYPES = {"MODEL", "CLIP", "VAE", "CLIP_VISION", "IMAGE", "MASK", "LATENT", "CONDITIONING", "INPAINT_MODEL"}
 DEFAULT_CKPTS = ["sd-v1-5-inpainting.ckpt", "sv3d_u.safetensors", "v1-5-pruned-emaonly.safetensors"]
+DEFAULT_INPAINT_MODELS = ["big-lama.pt"]
+DEFAULT_UNETS = ["flux1-fill-dev.safetensors"]
+DEFAULT_CLIPS = ["clip_l.safetensors", "t5xxl_fp16.safetensors", "t5xxl_fp8_e4m3fn_scaled.safetensors"]
+DEFAULT_VAES = ["ae.safetensors"]
 
 
 def is_link(v) -> bool:
@@ -123,10 +155,14 @@ def validate_graph(prompt, specs, ckpts=None, uploads=None):
                              "details": "%s, %r" % (name, v)})
             elif want == "STRING" and not isinstance(v, str):
                 errs.append({"type": "invalid_input_type", "message": "Input must be a string", "details": name})
+            elif want == "BOOLEAN" and not isinstance(v, bool):
+                errs.append({"type": "invalid_input_type", "message": "Input must be a boolean", "details": name})
             elif isinstance(want, list):
                 options = want
                 if name == "ckpt_name":
                     options = ckpts
+                elif name in ("model_name", "unet_name", "clip_name1", "clip_name2", "vae_name"):
+                    options = want if want else None
                 elif name == "image":
                     if uploads is not None and v not in uploads:
                         errs.append({"type": "custom_validation_failed", "message": "Invalid image file",
@@ -151,8 +187,13 @@ def _png(size, color) -> bytes:
 
 class FakeComfy:
     def __init__(self, ckpts=None, missing_nodes=(), exec_error=False, polls_before_done=1,
-                 partial_node_errors=False, view_garbage=False):
+                 partial_node_errors=False, view_garbage=False, inpaint_models=None, unets=None,
+                 clips=None, vaes=None):
         self.ckpts = list(DEFAULT_CKPTS if ckpts is None else ckpts)
+        self.inpaint_models = list(DEFAULT_INPAINT_MODELS if inpaint_models is None else inpaint_models)
+        self.unets = list(DEFAULT_UNETS if unets is None else unets)
+        self.clips = list(DEFAULT_CLIPS if clips is None else clips)
+        self.vaes = list(DEFAULT_VAES if vaes is None else vaes)
         self.missing_nodes = set(missing_nodes)
         self.exec_error = exec_error
         self.polls_before_done = polls_before_done
@@ -199,6 +240,16 @@ class FakeComfy:
             req = s["input"]["required"]
             if "ckpt_name" in req:
                 req["ckpt_name"] = [list(self.ckpts)]
+            if "model_name" in req:
+                req["model_name"] = [list(self.inpaint_models)]
+            if "unet_name" in req:
+                req["unet_name"] = [list(self.unets)]
+            if "clip_name1" in req:
+                req["clip_name1"] = [list(self.clips)]
+            if "clip_name2" in req:
+                req["clip_name2"] = [list(self.clips)]
+            if "vae_name" in req:
+                req["vae_name"] = [list(self.vaes)]
             if name == "LoadImage":
                 req["image"] = [sorted(self.uploads), {"image_upload": True}]
             s.update({"name": name, "display_name": name, "category": "fake", "output_is_list": [False] * len(s["output"])})

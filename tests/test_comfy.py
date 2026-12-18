@@ -16,7 +16,8 @@ from fake_comfy_server import INPAINT_COLOR, LINK_TYPES, NODE_SPECS, FakeComfy, 
 
 from bt import comfy_stage  # noqa: E402
 from bt.comfy_client import ComfyClient, ComfyError, format_prompt_error  # noqa: E402
-from bt.comfy_workflows import dump_workflows, inpaint_workflow, sv3d_workflow  # noqa: E402
+from bt.comfy_workflows import (dump_workflows, flux_fill_workflow, inpaint_workflow,
+                                lama_inpaint_workflow, sv3d_workflow)  # noqa: E402
 from bt.matte import dilate, erode  # noqa: E402
 from bt.mock_capture import generate  # noqa: E402
 
@@ -107,11 +108,15 @@ def test_specific_wiring():
 
 def test_dump_workflows(tmp_path):
     paths = dump_workflows(tmp_path / "wf")
-    assert sorted(p.name for p in paths) == ["inpaint_api.json", "sv3d_api.json"]
+    assert sorted(p.name for p in paths) == [
+        "flux_fill_api.json", "inpaint_api.json", "lama_inpaint_api.json", "sv3d_api.json",
+    ]
     for p in paths:
         assert validate_graph(json.loads(p.read_text(encoding="utf-8")), NODE_SPECS)[0] is None
     assert run_cli(["comfy", "dump-workflows", "--out", str(tmp_path / "cli")]) == 0
     assert (tmp_path / "cli" / "sv3d_api.json").exists()
+    assert (tmp_path / "cli" / "lama_inpaint_api.json").exists()
+    assert (tmp_path / "cli" / "flux_fill_api.json").exists()
 
 
 # -------------------------------------------------------------------- client
@@ -482,3 +487,40 @@ def test_same_plan_args_as_exports_and_yaw0_render_is_cam0(tmp_path):
     # plain nearest-wins splatting gives ~5% here (1 px shift on slanted surfaces); what is left
     # are depth drop-outs (a neighbour's splat fills a pixel that had colour but no depth)
     assert same.size > 2000 and same.mean() > 0.98
+
+
+def test_inpaint_lama_and_flux_fill_backends(tmp_path):
+    """Both --backend lama and --backend flux-fill validate, run against FakeComfy, and record metadata."""
+    # Workflow graph validity (including grow_mask_by=0 direct-mask path for LaMa)
+    assert validate_graph(lama_inpaint_workflow("in.png", grow_mask_by=4), NODE_SPECS)[0] is None
+    wf0 = lama_inpaint_workflow("in.png", grow_mask_by=0)
+    assert validate_graph(wf0, NODE_SPECS)[0] is None and "3" not in wf0
+    assert validate_graph(flux_fill_workflow("in.png", weight_dtype="fp8_e4m3fn"), NODE_SPECS)[0] is None
+
+    take = generate(tmp_path / "t", frames=6, width=160, height=90)
+    with FakeComfy() as fake:
+        # LaMa backend live run against FakeComfy
+        rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "lama",
+                      "--yaws=-20,0,20", "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        idx = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
+        assert idx["backend"] == "lama" and idx["ckpt"] == "big-lama.pt"
+        assert any(v["ai"] for v in idx["views"])
+
+        # FLUX.1 Fill backend live run against FakeComfy
+        rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "flux-fill",
+                      "--yaws=-20", "--steps", "12", "--flux-guidance", "28.0",
+                      "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        idx_f = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
+        assert idx_f["backend"] == "flux-fill" and idx_f["ckpt"] == "flux1-fill-dev.safetensors"
+        assert idx_f["views"][0]["ai"] is True
+
+    # Dry-run writes exact backend workflow JSON
+    rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "flux-fill",
+                  "--yaws=15", "--dry-run"])
+    assert rc == 0
+    wf_saved = json.loads((take.root / "bullet" / "inpaint" / "workflow_000.json").read_text(encoding="utf-8"))
+    assert wf_saved["1"]["class_type"] == "UNETLoader"
+    assert wf_saved["6"]["class_type"] == "FluxGuidance" and wf_saved["6"]["inputs"]["guidance"] == 30.0
+    assert wf_saved["10"]["inputs"]["cfg"] == 1.0 and wf_saved["10"]["inputs"]["steps"] == 20
