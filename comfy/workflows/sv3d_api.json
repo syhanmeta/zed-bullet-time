@@ -1,0 +1,116 @@
+{
+  "1": {
+    "class_type": "ImageOnlyCheckpointLoader",
+    "inputs": {
+      "ckpt_name": "sv3d_u.safetensors"
+    },
+    "_meta": {
+      "title": "Load SV3D"
+    }
+  },
+  "2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "bt_input.png"
+    },
+    "_meta": {
+      "title": "Object on white"
+    }
+  },
+  "3": {
+    "class_type": "SV3D_Conditioning",
+    "inputs": {
+      "clip_vision": [
+        "1",
+        1
+      ],
+      "init_image": [
+        "2",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ],
+      "width": 576,
+      "height": 576,
+      "video_frames": 21,
+      "elevation": 0.0
+    },
+    "_meta": {
+      "title": "SV3D conditioning"
+    }
+  },
+  "4": {
+    "class_type": "VideoTriangleCFGGuidance",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "min_cfg": 1.0
+    },
+    "_meta": {
+      "title": "Triangle CFG over frames (min at the input view)"
+    }
+  },
+  "5": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "4",
+        0
+      ],
+      "seed": 1234,
+      "steps": 20,
+      "cfg": 2.5,
+      "sampler_name": "euler",
+      "scheduler": "karras",
+      "positive": [
+        "3",
+        0
+      ],
+      "negative": [
+        "3",
+        1
+      ],
+      "latent_image": [
+        "3",
+        2
+      ],
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "Sample"
+    }
+  },
+  "6": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "5",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "Decode"
+    }
+  },
+  "7": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "6",
+        0
+      ],
+      "filename_prefix": "bt_sv3d"
+    },
+    "_meta": {
+      "title": "Save orbit frames"
+    }
+  }
+}

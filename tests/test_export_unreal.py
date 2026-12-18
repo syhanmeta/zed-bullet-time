@@ -1,0 +1,658 @@
+"""Tests for the Unreal path: GLB writer, world->UE mapping, export, editor script (faked)."""
+import importlib.util
+import io
+import json
+import math
+import os
+import py_compile
+import runpy
+import struct
+import sys
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from bt import geometry as G
+from bt import gltf
+from bt.export_unreal import (UE_FROM_GLTF, camera_to_ue, export_unreal, select_frames, vertex_normals,
+                              world_to_ue)
+from bt.mock_capture import SKELETON_NAMES, generate
+from bt.timeline import bullet_time_plan
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "unreal", "import_bullet_time.py")
+
+
+# ------------------------------------------------------------ GLB checks
+COMPONENT_DTYPES = {5120: "<i1", 5121: "<u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
+MAG_FILTERS = {9728, 9729}
+MIN_FILTERS = {9728, 9729, 9984, 9985, 9986, 9987}
+WRAPS = {33071, 33648, 10497}
+ATTRIBUTE_SPEC = {"POSITION": ({5126}, "VEC3"), "NORMAL": ({5126}, "VEC3"), "TEXCOORD_0": ({5126, 5121, 5123}, "VEC2")}
+
+
+def _idx(doc, key, i):
+    assert isinstance(i, int) and 0 <= i < len(doc.get(key, [])), "%s[%r] out of range" % (key, i)
+    return doc[key][i]
+
+
+def validate_glb(path):
+    """Strict glTF 2.0 / GLB validation (spec 4.4 GLB, 3.6 buffers, 3.7 meshes, 3.9 materials).
+
+    Checks container framing and padding, every index reference, accessor alignment and
+    bounds, exact POSITION min/max, unit NORMALs, index range / restart values, sampler
+    enums, embedded PNG images, extension declarations, and that nothing is left unused.
+    Returns (doc, bin).
+    """
+    raw = open(path, "rb").read()
+    assert len(raw) >= 20 and len(raw) % 4 == 0
+    magic, version, length = struct.unpack_from("<III", raw, 0)
+    assert magic == 0x46546C67 and version == 2 and length == len(raw)
+    jlen, jtype = struct.unpack_from("<II", raw, 12)
+    assert jtype == 0x4E4F534A and jlen % 4 == 0 and 20 + jlen <= length
+    jbytes = raw[20:20 + jlen]
+    assert not jbytes.startswith(b"\xef\xbb\xbf")  # no BOM
+    stripped = jbytes.rstrip(b" ")
+    assert set(jbytes[len(stripped):]) <= {0x20} and len(jbytes) - len(stripped) < 4  # space padding
+    doc = json.loads(stripped.decode("utf-8"))
+    binary = b""
+    off = 20 + jlen
+    if off < length:
+        blen, btype = struct.unpack_from("<II", raw, off)
+        assert btype == 0x004E4942 and blen % 4 == 0 and off + 8 + blen == length  # exactly 2 chunks
+        binary = raw[off + 8:off + 8 + blen]
+    rdoc, rbin = gltf.read_glb(path)
+    assert rdoc == doc and rbin == binary
+
+    assert doc["asset"]["version"] == "2.0"
+    used = set(doc.get("extensionsUsed", []))
+    assert set(doc.get("extensionsRequired", [])) <= used
+    bufs = doc.get("buffers", [])
+    assert len(bufs) == (1 if binary else 0)
+    if bufs:
+        assert "uri" not in bufs[0] and 0 <= len(binary) - bufs[0]["byteLength"] < 4
+        assert set(binary[bufs[0]["byteLength"]:]) <= {0}  # zero padding
+    scene = _idx(doc, "scenes", doc.get("scene", 0))
+    for ni in scene.get("nodes", []):
+        node = _idx(doc, "nodes", ni)
+        assert not any(k in node for k in ("matrix", "translation", "rotation", "scale"))  # world-space data
+        if "mesh" in node:
+            _idx(doc, "meshes", node["mesh"])
+
+    seen = {k: set() for k in ("accessors", "bufferViews", "materials", "textures", "images", "samplers")}
+
+    def view_of(acc_or_img, purpose):
+        vi = acc_or_img["bufferView"]
+        view = _idx(doc, "bufferViews", vi)
+        seen["bufferViews"].add(vi)
+        assert view["buffer"] == 0 and view["byteLength"] >= 1 and "byteStride" not in view
+        vo = view.get("byteOffset", 0)
+        assert vo % 4 == 0 and vo + view["byteLength"] <= bufs[0]["byteLength"]
+        want_target = {"vertex": 34962, "index": 34963, "image": None}[purpose]
+        assert view.get("target") == want_target, (purpose, view)
+        return view
+
+    def accessor(ai, purpose, ctypes, atype):
+        acc = _idx(doc, "accessors", ai)
+        seen["accessors"].add(ai)
+        assert acc["componentType"] in ctypes and acc["type"] == atype and acc["count"] >= 1
+        view = view_of(acc, purpose)
+        csize = gltf.COMPONENT_SIZE[acc["componentType"]]
+        ncomp = gltf.TYPE_COUNT[atype]
+        start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        assert acc.get("byteOffset", 0) % csize == 0 and start % csize == 0
+        assert acc.get("byteOffset", 0) + acc["count"] * ncomp * csize <= view["byteLength"]
+        data = np.frombuffer(binary, COMPONENT_DTYPES[acc["componentType"]], acc["count"] * ncomp, start)
+        data = data.reshape(acc["count"], ncomp)
+        assert np.all(np.isfinite(data.astype(np.float64)))
+        for key in ("min", "max"):
+            if key in acc:
+                assert len(acc[key]) == ncomp
+        if "min" in acc or "max" in acc:  # must be exact (validator: ACCESSOR_MIN/MAX_MISMATCH)
+            assert acc["min"] == [float(v) for v in data.min(0)] and acc["max"] == [float(v) for v in data.max(0)]
+        return acc, data
+
+    for mesh in doc.get("meshes", []):
+        assert mesh["primitives"]
+        for prim in mesh["primitives"]:
+            assert prim.get("mode", 4) == 4
+            attrs = prim["attributes"]
+            assert set(attrs) <= set(ATTRIBUTE_SPEC) and "POSITION" in attrs
+            counts = set()
+            arrays = {}
+            for name, ai in attrs.items():
+                ctypes, atype = ATTRIBUTE_SPEC[name]
+                acc, data = accessor(ai, "vertex", ctypes, atype)
+                counts.add(acc["count"])
+                arrays[name] = data
+                if name == "POSITION":
+                    assert "min" in acc and "max" in acc  # mandatory for POSITION
+                if name == "NORMAL":
+                    assert np.allclose(np.linalg.norm(data.astype(np.float64), axis=1), 1.0, atol=1e-3)
+            assert len(counts) == 1
+            nverts = counts.pop()
+            acc, idx = accessor(prim["indices"], "index", {5121, 5123, 5125}, "SCALAR")
+            assert acc["count"] % 3 == 0
+            restart = {5121: 0xFF, 5123: 0xFFFF, 5125: 0xFFFFFFFF}[acc["componentType"]]
+            assert int(idx.max()) < nverts and not np.any(idx == restart)
+            mi = prim["material"]
+            mat = _idx(doc, "materials", mi)
+            seen["materials"].add(mi)
+            assert set(mat.get("extensions", {})) <= used
+            assert mat.get("doubleSided", False) is False and "KHR_materials_unlit" in mat["extensions"]
+            pbr = mat["pbrMetallicRoughness"]
+            assert 0 <= pbr.get("metallicFactor", 1) <= 1 and 0 <= pbr.get("roughnessFactor", 1) <= 1
+            assert pbr["metallicFactor"] == 0 and pbr["roughnessFactor"] == 1
+            if "baseColorTexture" in pbr:
+                info = pbr["baseColorTexture"]
+                assert "TEXCOORD_%d" % info.get("texCoord", 0) in attrs
+                uv = arrays["TEXCOORD_0"]
+                assert np.all((uv >= 0) & (uv <= 1))  # whole image, CLAMP_TO_EDGE
+                ti = info["index"]
+                tex = _idx(doc, "textures", ti)
+                seen["textures"].add(ti)
+                si = tex["sampler"]
+                smp = _idx(doc, "samplers", si)
+                seen["samplers"].add(si)
+                assert smp.get("magFilter", 9729) in MAG_FILTERS and smp.get("minFilter", 9729) in MIN_FILTERS
+                assert smp.get("wrapS", 10497) in WRAPS and smp.get("wrapT", 10497) in WRAPS
+                assert smp == {"magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071}
+                ii = tex["source"]
+                img = _idx(doc, "images", ii)
+                seen["images"].add(ii)
+                assert img["mimeType"] == "image/png" and "uri" not in img
+                iv = view_of(img, "image")
+                png = binary[iv.get("byteOffset", 0):iv.get("byteOffset", 0) + iv["byteLength"]]
+                assert png[:8] == b"\x89PNG\r\n\x1a\n"
+                with Image.open(io.BytesIO(png)) as im:
+                    im.load()
+                    assert im.mode == "RGB" and im.width > 0
+    for key, ids in seen.items():  # nothing dangling / unused
+        assert ids == set(range(len(doc.get(key, [])))), key
+    if "meshes" in doc:
+        assert "KHR_materials_unlit" in used and "KHR_materials_unlit" not in doc.get("extensionsRequired", [])
+        assert doc["scenes"][doc["scene"]]["nodes"] == [0] and doc["nodes"][0]["mesh"] == 0
+        for key in ("materials", "images"):  # UE creates one asset per name in the same folder
+            names = [x["name"] for x in doc.get(key, [])]
+            assert len(names) == len(set(names)), key
+    return doc, binary
+
+
+def _png(w=8, h=4):
+    buf = io.BytesIO()
+    Image.fromarray(np.random.default_rng(0).integers(0, 255, (h, w, 3), dtype=np.uint8)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _prims(rng):
+    pos = rng.normal(size=(7, 3)).astype(np.float32)
+    nrm = rng.normal(size=(7, 3))
+    nrm = (nrm / np.linalg.norm(nrm, axis=1, keepdims=True)).astype(np.float32)
+    return pos, nrm, [
+        {"name": "cam0", "positions": pos, "indices": np.array([[0, 1, 2], [2, 3, 4], [4, 5, 6]], np.uint32),
+         "uvs": rng.random((7, 2)).astype(np.float32), "texture_png": _png(), "normals": nrm},
+        {"name": "cam1", "positions": pos[:3] + 1, "indices": np.array([[0, 1, 2]], np.uint32),
+         "uvs": None, "texture_png": None},
+        {"name": "empty", "positions": np.zeros((0, 3), np.float32), "indices": np.zeros((0, 3), np.uint32),
+         "uvs": None, "texture_png": None},
+    ]
+
+
+def test_write_glb_structure(tmp_path):
+    pos, nrm, prims = _prims(np.random.default_rng(3))
+    size = gltf.write_glb(tmp_path / "a.glb", prims)
+    assert size == os.path.getsize(tmp_path / "a.glb")
+    doc, binary = validate_glb(tmp_path / "a.glb")
+    assert len(doc["meshes"][0]["primitives"]) == 2 and len(doc["materials"]) == 2
+    p0 = doc["meshes"][0]["primitives"][0]["attributes"]
+    assert np.array_equal(gltf.accessor_array(doc, binary, p0["POSITION"]), pos)
+    assert np.array_equal(gltf.accessor_array(doc, binary, p0["NORMAL"]), nrm)
+    assert "NORMAL" not in doc["meshes"][0]["primitives"][1]["attributes"]
+    with pytest.raises(ValueError):
+        gltf.write_glb(tmp_path / "b.glb", [{"positions": pos, "indices": np.array([[0, 1, 9]]), "uvs": None,
+                                             "texture_png": None}])
+    with pytest.raises(ValueError):  # normals must match the vertex count
+        gltf.write_glb(tmp_path / "c.glb", [{"positions": pos, "indices": np.array([[0, 1, 2]]), "uvs": None,
+                                             "texture_png": None, "normals": nrm[:3]}])
+
+
+def test_write_glb_empty(tmp_path):
+    gltf.write_glb(tmp_path / "e.glb", [])
+    doc, binary = validate_glb(tmp_path / "e.glb")
+    assert doc["scenes"] == [{}] and binary == b""
+
+
+def _glb(doc, binary):
+    """Correctly framed GLB bytes for a (possibly broken) doc + BIN payload."""
+    js = bytearray(json.dumps(doc).encode("utf-8"))
+    while len(js) % 4:
+        js += b" "
+    chunks = struct.pack("<II", len(js), gltf.CHUNK_JSON) + bytes(js)
+    if binary:
+        chunks += struct.pack("<II", len(binary), gltf.CHUNK_BIN) + bytes(binary)
+    return struct.pack("<III", gltf.GLB_MAGIC, 2, 12 + len(chunks)) + chunks
+
+
+def test_validator_is_strict(tmp_path):
+    """The validator must reject typical spec violations (so passing it means something)."""
+    _, _, prims = _prims(np.random.default_rng(4))
+    good = tmp_path / "good.glb"
+    gltf.write_glb(good, prims)
+    validate_glb(good)
+    reframed = tmp_path / "reframed.glb"
+    reframed.write_bytes(_glb(*gltf.read_glb(good)))
+    validate_glb(reframed)  # the re-framing helper itself produces valid files
+
+    def prim0(d):
+        return d["meshes"][0]["primitives"][0]
+
+    def bump_min(d, b):
+        d["accessors"][prim0(d)["attributes"]["POSITION"]]["min"][0] -= 0.5
+        return _glb(d, b)
+
+    def misalign(d, b):
+        d["bufferViews"][0]["byteOffset"] += 2
+        return _glb(d, b)
+
+    def drop_index_target(d, b):
+        d["bufferViews"][d["accessors"][prim0(d)["indices"]]["bufferView"]].pop("target")
+        return _glb(d, b)
+
+    def unlit_required(d, b):
+        d["extensionsRequired"] = ["KHR_materials_unlit"]
+        return _glb(d, b)
+
+    def non_unit_normal(d, b):
+        acc = d["accessors"][prim0(d)["attributes"]["NORMAL"]]
+        off = d["bufferViews"][acc["bufferView"]]["byteOffset"]
+        b[off:off + 4] = struct.pack("<f", 3.0)
+        return _glb(d, b)
+
+    def index_out_of_range(d, b):
+        acc = d["accessors"][prim0(d)["indices"]]
+        off = d["bufferViews"][acc["bufferView"]]["byteOffset"]
+        b[off:off + 4] = struct.pack("<I", 7)
+        return _glb(d, b)
+
+    def null_padded_json(d, b):
+        raw = bytearray(_glb(d, b))
+        jlen = struct.unpack_from("<I", raw, 12)[0]
+        raw[20 + jlen - 1] = 0  # JSON chunk must be padded with spaces
+        return raw
+
+    def bad_length(d, b):
+        return _glb(d, b) + b"\x00\x00\x00\x00"  # header length != file size
+
+    def unused_sampler(d, b):
+        d["samplers"].append({})
+        return _glb(d, b)
+
+    edits = (bump_min, misalign, drop_index_target, unlit_required, non_unit_normal, index_out_of_range,
+             null_padded_json, bad_length, unused_sampler)
+    for edit in edits:
+        doc, binary = gltf.read_glb(good)
+        bad = tmp_path / (edit.__name__ + ".glb")
+        bad.write_bytes(bytes(edit(doc, bytearray(binary))))
+        try:
+            validate_glb(bad)
+        except (AssertionError, ValueError):
+            continue
+        pytest.fail("validator accepted a GLB with %s" % edit.__name__)
+
+
+# ------------------------------------------------------------ UE mapping
+def frotation_axes(rot):
+    """UE FRotationMatrix rows (X forward, Y right, Z up) for an FRotator in degrees."""
+    p, y, r = (math.radians(rot[k]) for k in ("pitch", "yaw", "roll"))
+    SP, CP, SY, CY, SR, CR = math.sin(p), math.cos(p), math.sin(y), math.cos(y), math.sin(r), math.cos(r)
+    X = np.array([CP * CY, CP * SY, SP])
+    Y = np.array([SR * SP * CY - CR * SY, SR * SP * SY + CR * CY, -SR * CP])
+    Z = np.array([-(CR * SP * CY + SR * SY), CY * SR - CR * SP * SY, CR * CP])
+    return X, Y, Z
+
+
+def _unit(v):
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+def test_world_to_ue_handedness_and_scale():
+    assert np.linalg.det(UE_FROM_GLTF) < 0  # RH -> LH
+    assert np.allclose(UE_FROM_GLTF @ UE_FROM_GLTF.T, np.eye(3))
+    assert np.allclose(world_to_ue([1.0, 2.0, 3.0]), [100.0, 300.0, 200.0])
+    assert np.allclose(world_to_ue([0.0, 1.0, 0.0]), [0, 0, 100])  # world up -> UE +Z
+    assert world_to_ue(np.zeros((5, 3))).shape == (5, 3)
+
+
+def _test_poses():
+    pivot = np.array([0.3, 0.1, -3.0])
+    poses = []
+    for az in (0, 37, 90, 145, 180, 225, 300):
+        for el in (-40, 0, 25, 70):
+            poses.append(G.look_at(G.orbit_eye(pivot, 2.5, az, el), pivot))
+    for ang in (15, -60, 120, 179):  # rolled cameras (rotation about the optical axis)
+        c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        T = poses[5].copy()
+        T[:3, :3] = T[:3, :3] @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+        poses.append(T)
+    return poses
+
+
+def test_camera_to_ue_axes_match_rotator():
+    for T in _test_poses():
+        ue = camera_to_ue(T)
+        X, Y, Z = frotation_axes(ue["rotation"])
+        assert np.allclose(X, _unit(world_to_ue(T[:3, 2])), atol=1e-6)  # forward = optical axis
+        assert np.allclose(Z, _unit(world_to_ue(-T[:3, 1])), atol=1e-6)  # up = -image down
+        assert np.allclose(Y, _unit(world_to_ue(T[:3, 0])), atol=1e-6)  # right = image right
+        assert np.allclose(ue["location"], world_to_ue(T[:3, 3]), atol=1e-3)
+    # cam0 (world_from_cam = CV_TO_GL) looks down world -Z == UE -Y: yaw -90, level, no roll
+    r0 = camera_to_ue(G.CV_TO_GL)["rotation"]
+    assert (r0["yaw"], r0["pitch"], r0["roll"]) == (pytest.approx(-90.0), pytest.approx(0.0), pytest.approx(0.0))
+
+
+def _ue_project(p_ue, cam, fx, fy, cx, cy):
+    X, Y, Z = frotation_axes(cam["rotation"])
+    d = np.asarray(p_ue, float) - np.asarray(cam["location"], float)
+    xf, xr, xu = d @ X, d @ Y, d @ Z
+    return cx + fx * xr / xf, cy - fy * xu / xf
+
+
+def test_ue_camera_sees_unmirrored_image():
+    rng = np.random.default_rng(1)
+    for T in _test_poses():
+        pc = np.column_stack([rng.uniform(-1, 1, 20), rng.uniform(-1, 1, 20), rng.uniform(1, 5, 20)])
+        pw = G.transform_points(T, pc)
+        u, v, _ = G.project_points(pc, 300.0, 300.0, 160.0, 90.0)
+        u2, v2 = _ue_project(world_to_ue(pw), camera_to_ue(T), 300.0, 300.0, 160.0, 90.0)
+        assert np.allclose(u, u2, atol=1e-3) and np.allclose(v, v2, atol=1e-3)
+
+
+# ---------------------------------------------------------------- export
+@pytest.fixture(scope="module")
+def mock_export(tmp_path_factory):
+    root = tmp_path_factory.mktemp("ue") / "m"
+    take = generate(root, frames=4, width=96, height=54)
+    manifest = export_unreal(take, stride=2)
+    return take, manifest, root / "unreal"
+
+
+def test_export_manifest_and_glbs(mock_export):
+    take, m, out = mock_export
+    assert json.loads((out / "manifest.json").read_text(encoding="utf-8")) == m
+    assert m["format"] == "zed-bullet-time-unreal/1" and m["take"] == "m"
+    assert m["content_path"] == "/Game/BulletTime/m" and m["fps"] == 30.0
+    plan = bullet_time_plan(4, None, "sweep", 30.0, fps=30.0, orbit_seconds=3.0)
+    assert len(m["plan"]) == len(plan) and [p["t"] for p in m["plan"]] == list(range(len(plan)))
+    assert [f["capture_frame"] for f in m["frames"]] == [0, 1, 2, 3]
+    assert {p["capture_frame"] for p in m["plan"]} <= {f["capture_frame"] for f in m["frames"]}
+    assert len(list((out / "frames").glob("*.glb"))) == 4
+    for f in m["frames"]:
+        doc, _ = validate_glb(out / f["file"])
+        assert [p_["name"] for p_ in doc["materials"]] == ["M_cam0"]
+    # lens reproduces the capture FOV
+    cam0 = take.cameras[0]
+    c = m["camera"]
+    assert c["horizontal_fov_deg"] == pytest.approx(math.degrees(2 * math.atan(96 / (2 * cam0.fx))), abs=1e-4)
+    assert 2 * math.degrees(math.atan(c["sensor_width_mm"] / (2 * c["focal_length_mm"]))) == \
+        pytest.approx(c["horizontal_fov_deg"], abs=1e-4)
+    assert c["sensor_width_mm"] / c["sensor_height_mm"] == pytest.approx(96 / 54.0, rel=1e-5)
+    # cam0 sits at the world origin; pivot maps to UE
+    assert np.allclose(m["plan"][0]["camera"]["location"], [0, 0, 0], atol=1e-6)
+    assert np.allclose(m["pivot_ue"], world_to_ue(take.pivot))
+    assert m["coordinate_mapping"]["scale"] == 100 and m["coordinate_mapping"]["ue_from_gltf"] == UE_FROM_GLTF.tolist()
+    # sweep: yaw continuous, symmetric around the freeze
+    yaws = [p["camera"]["rotation"]["yaw"] for p in m["plan"]]
+    assert max(abs(a - b) for a, b in zip(yaws, yaws[1:])) < 5.0
+    assert m["bodies"]["format"] == "MOCK_16" and len(m["bodies"]["frames"]["2"]) == len(SKELETON_NAMES)
+    kp = take.read_bodies(2)[0]["keypoints"][0]
+    assert np.allclose(m["bodies"]["frames"]["2"][0], world_to_ue(kp), atol=0.01)
+
+
+def test_export_meshes_line_up_with_ue_camera(mock_export):
+    """GLB vertices (via world_to_ue) project through the manifest's UE camera onto their own UVs."""
+    take, m, out = mock_export
+    entry = m["plan"][0]
+    doc, binary = gltf.read_glb(out / ("frames/frame_%06d.glb" % entry["capture_frame"]))
+    prim = doc["meshes"][0]["primitives"][0]
+    pos = gltf.accessor_array(doc, binary, prim["attributes"]["POSITION"]).astype(np.float64)
+    uv = gltf.accessor_array(doc, binary, prim["attributes"]["TEXCOORD_0"]).astype(np.float64)
+    c = m["camera"]
+    W, H = c["resolution"]
+    fx = c["focal_length_mm"] / c["sensor_width_mm"] * W
+    fy = c["focal_length_mm"] / c["sensor_height_mm"] * H
+    u, v = _ue_project(world_to_ue(pos), entry["camera"], fx, fy, (W - 1) / 2.0, (H - 1) / 2.0)
+    assert np.allclose(u, uv[:, 0] * W - 0.5, atol=0.02)
+    assert np.allclose(v, uv[:, 1] * H - 0.5, atol=0.02)
+
+
+def test_export_normals_face_capture_camera_in_ue(mock_export):
+    """Exported NORMALs face the capturing camera and agree with the normals UE itself derives.
+
+    UE's GLTFMeshFactory::GenerateFlatNormals computes, after ConvertVec3, N = (C-A) x (B-A)
+    for each glTF triangle (A, B, C); our normals mapped by the same Y<->Z swap must agree.
+    """
+    take, m, out = mock_export
+    doc, binary = gltf.read_glb(out / "frames/frame_000002.glb")
+    prim = doc["meshes"][0]["primitives"][0]
+    pos = gltf.accessor_array(doc, binary, prim["attributes"]["POSITION"]).astype(np.float64)
+    nrm = gltf.accessor_array(doc, binary, prim["attributes"]["NORMAL"]).astype(np.float64)
+    tri = gltf.accessor_array(doc, binary, prim["indices"]).reshape(-1, 3)
+    cam = take.cameras[0].position
+    assert np.mean(np.sum(nrm * (cam - pos), axis=1) > 0) > 0.99
+    a, b, c = (world_to_ue(pos[tri[:, k]]) for k in range(3))
+    ue_flat = np.cross(c - a, b - a)
+    ue_ours = world_to_ue(nrm[tri].sum(axis=1))
+    assert np.mean(np.sum(ue_flat * ue_ours, axis=1) > 0) > 0.99
+    cam_ue = world_to_ue(cam)
+    assert np.mean(np.sum(ue_flat * (cam_ue - (a + b + c) / 3.0), axis=1) > 0) > 0.99  # front faces seen by camera
+
+
+def test_vertex_normals_plane_and_fallback():
+    # 2x2 grid on the plane z = -2 facing +Z (towards a camera at the origin), CCW from +Z
+    p = np.array([[0, 0, -2], [1, 0, -2], [0, 1, -2], [1, 1, -2], [5, 5, 5]], float)
+    f = np.array([[0, 1, 2], [1, 3, 2]])
+    n = vertex_normals(p, f, toward=[0, 0, 10])
+    assert np.allclose(n[:4], [0, 0, 1]) and n.dtype == np.float32
+    assert np.allclose(n[4], _unit(np.array([0, 0, 10]) - p[4]))  # unused vertex -> faces the camera
+    assert np.allclose(vertex_normals(p[:1], np.zeros((0, 3), int)), [[0, 1, 0]])  # no faces, no camera
+
+
+def test_bodies_without_names_or_bones(tmp_path):
+    take = generate(tmp_path / "b", frames=3, width=48, height=27)
+    take.extra["body"] = {"format": "X", "bones": [], "names": None}
+    take.save_meta()
+    for f in range(3):
+        if f != 1:
+            take.bodies_path(f).unlink()
+    m = export_unreal(take, stride=4)
+    assert m["bodies"]["frames"]["0"] == [] and len(m["bodies"]["frames"]["1"]) == len(SKELETON_NAMES)
+
+
+def test_select_frames_every_keeps_freeze():
+    plan = bullet_time_plan(10, 5, "sweep", orbit_frames=4)
+    exported, mapping = select_frames(plan, every=3)
+    assert exported == [2, 5, 8]
+    assert mapping[5] == 5 and mapping[3] == 2 and mapping[4] == 5 and mapping[0] == 2 and mapping[9] == 8
+    exported, mapping = select_frames(plan, every=2)
+    assert 5 in exported and mapping[4] == 3  # tie -> earlier frame
+
+
+def test_export_every_and_cli(tmp_path, capsys):
+    from bt.__main__ import main
+    take = generate(tmp_path / "t", frames=4, width=128, height=72, cameras=2, noise=False)
+    assert main(["export-unreal", "--take", str(take.root), "--stride", "2", "--every", "2",
+                 "--texture-width", "32", "--no-normals"]) == 0
+    assert "GLB frames" in capsys.readouterr().out
+    m = json.loads((take.root / "unreal" / "manifest.json").read_text(encoding="utf-8"))
+    assert [f["capture_frame"] for f in m["frames"]] == [0, 2]
+    assert m["plan_meta"]["mode"] == "orbit" and m["plan_meta"]["freeze_frame"] == 2
+    assert m["plan_meta"]["normals"] is False
+    doc, binary = validate_glb(take.root / "unreal" / "frames" / "frame_000002.glb")
+    assert [mt["name"] for mt in doc["materials"]] == ["M_cam0", "M_cam1"]
+    assert all("NORMAL" not in p_["attributes"] for p_ in doc["meshes"][0]["primitives"])
+    img = doc["images"][0]
+    iv = doc["bufferViews"][img["bufferView"]]
+    with Image.open(io.BytesIO(binary[iv["byteOffset"]:iv["byteOffset"] + iv["byteLength"]])) as im:
+        assert im.size == (32, 18)
+    # orbit: rotations unwrapped -> no 360 jumps between consecutive plan frames
+    yaws = [p["camera"]["rotation"]["yaw"] for p in m["plan"]]
+    assert max(abs(a - b) for a, b in zip(yaws, yaws[1:])) < 20.0
+    assert abs(yaws[-1] - yaws[0]) < 1e-6 or abs(abs(yaws[-1] - yaws[0]) - 360) < 1e-6
+    capsys.readouterr()
+    assert main(["export-unreal", "--take", str(tmp_path / "nope")]) == 2
+    err = capsys.readouterr().err
+    assert "cannot load take" in err and "take.json" in err and "Traceback" not in err
+
+
+# --------------------------------------------------------- editor script
+def test_unreal_script_compiles(tmp_path):
+    py_compile.compile(SCRIPT, cfile=str(tmp_path / "s.pyc"), doraise=True)
+    assert "import unreal" in open(SCRIPT, encoding="utf-8").read()
+
+
+def _load_fake():
+    spec = importlib.util.spec_from_file_location("unreal", os.path.join(ROOT, "tests", "fake_unreal.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _binding_of(seq, actor):
+    found = [b for b in seq.bindings if b.object is actor]
+    assert len(found) == 1
+    return found[0]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unreal_script_against_fake(mock_export, monkeypatch, legacy):
+    _, m, out = mock_export
+    fake = _load_fake()
+    if legacy:
+        fake.make_legacy(fake)
+    else:  # UE 5.5+ surface: the script must not touch removed names
+        assert not hasattr(fake, "SequenceTimeUnit") and not hasattr(fake.LevelSequence, "add_master_track")
+    monkeypatch.setitem(sys.modules, "unreal", fake)
+    monkeypatch.setattr(sys, "argv", [SCRIPT, str(out / "manifest.json")])
+    seqs = []
+    for _ in range(2):  # second run must replace, not duplicate
+        runpy.run_path(SCRIPT, run_name="__main__")
+        seqs.append(fake.STATE.opened)
+    S, n, plan = fake.STATE, len(m["plan"]), m["plan"]
+    warnings = [msg for kind, msg in S.logs if kind != "log"]
+    assert all("untitled" in w for w in warnings), warnings
+    seq = S.opened
+    assert isinstance(seq, fake.LevelSequence) and S.assets["/Game/BulletTime/m/LS_BulletTime_m"] is seq
+    assert seqs[0] is seqs[1]  # the asset is reused (and emptied), not deleted + recreated
+    assert len(seq.bindings) == len(m["frames"]) + 1 + len(SKELETON_NAMES) and len(seq.tracks) == 1
+    assert (seq.display_rate.numerator, seq.display_rate.denominator) == (30, 1) and seq.playback == [0, n]
+    assert seq in S.saved
+
+    frames = {int(a.label.rsplit("_", 1)[1]): a for a in S.actors if a.label.startswith("BT_m_Frame_")}
+    assert sorted(frames) == [f["capture_frame"] for f in m["frames"]]
+    assert len([a for a in S.actors if a.label.startswith("BT_m_")]) == len(frames) + 1 + len(SKELETON_NAMES)
+    freeze = m["plan_meta"]["freeze_frame"]
+    channels = {}
+    for cf, a in frames.items():
+        assert a.folder == "BulletTime/m" and isinstance(a.static_mesh, fake.StaticMesh)
+        assert a.static_mesh._props["_source"].replace("\\", "/").endswith("frame_%06d.glb" % cf)
+        assert a.hidden_in_game == a.hidden_in_editor == (cf != freeze)  # without Sequencer: freeze frame only
+        (track,) = _binding_of(seq, a).tracks
+        assert isinstance(track, fake.MovieSceneVisibilityTrack)
+        assert track.property == ("bHidden", "bHidden")  # AActor::bHidden drives the visibility track
+        (sec,) = track.sections
+        assert sec.range == (0, n)
+        channels[cf] = sec.channels[0]
+    for t in range(n):
+        visible = [cf for cf, ch in channels.items() if ch.evaluate(t)]
+        assert visible == [plan[t]["capture_frame"]], t
+
+    (cam,) = [a for a in S.actors if a.label == "BT_m_Camera"]
+    comp = cam.get_cine_camera_component()
+    assert comp.get_editor_property("filmback").sensor_width == m["camera"]["sensor_width_mm"]
+    assert comp.get_editor_property("filmback").sensor_height == m["camera"]["sensor_height_mm"]
+    assert comp.get_editor_property("current_focal_length") == m["camera"]["focal_length_mm"]
+    assert comp.get_editor_property("focus_settings").focus_method == fake.CameraFocusMethod.DISABLE
+    cam_b = _binding_of(seq, cam)
+    (tr,) = cam_b.tracks
+    ch = {c.channel_name: c for c in tr.sections[0].channels}
+    for name, getter in (("Location.X", lambda c: c["location"][0]), ("Location.Z", lambda c: c["location"][2]),
+                         ("Rotation.X", lambda c: c["rotation"]["roll"]),
+                         ("Rotation.Y", lambda c: c["rotation"]["pitch"]),
+                         ("Rotation.Z", lambda c: c["rotation"]["yaw"])):
+        assert [k[0] for k in ch[name].keys] == list(range(n))
+        assert [k[1] for k in ch[name].keys] == [getter(p["camera"]) for p in plan]
+    assert not ch["Scale.X"].keys
+    (cut_track,) = [t for t in seq.tracks if isinstance(t, fake.MovieSceneCameraCutTrack)]
+    (cut,) = cut_track.sections
+    assert cut.range == (0, n) and cut.get_editor_property("camera_binding_id").get_editor_property("guid") == cam_b.guid
+
+    joints = sorted((a for a in S.actors if a.label.startswith("BT_m_Joint_")), key=lambda a: a.label)
+    assert len(joints) == len(SKELETON_NAMES) and joints[3].label == "BT_m_Joint_03_head"
+    jb = _binding_of(seq, joints[3])
+    jch = {c.channel_name: c for c in jb.tracks[0].sections[0].channels}
+    for t in range(n):
+        want = m["bodies"]["frames"][str(plan[t]["capture_frame"])][3]
+        assert jch["Location.Z"].evaluate(t) == float(want[2])
+        assert jch["Scale.X"].evaluate(t) == pytest.approx(0.06)
+    assert joints[0].folder == "BulletTime/m/Skeleton"
+
+
+def _script_ns(monkeypatch, fake=None):
+    fake = fake or _load_fake()
+    monkeypatch.setitem(sys.modules, "unreal", fake)
+    return fake, runpy.run_path(SCRIPT, run_name="bt_unreal_script")  # not __main__: nothing runs
+
+
+def test_unreal_script_helpers(monkeypatch, tmp_path):
+    fake, ns = _script_ns(monkeypatch)
+    fr = ns["frame_rate_fraction"]
+    assert fr(30) == (30, 1) and fr(60.0) == (60, 1) and fr(29.97) == (30000, 1001)
+    assert fr(59.94) == (60000, 1001) and fr(23.976) == (24000, 1001) and fr(12.5) == (25, 2)
+    assert fr(29.98) == (1499, 50)
+    with pytest.raises(ValueError):
+        fr(0)
+    rate = ns["frame_rate"](29.97)
+    assert (rate.numerator, rate.denominator) == (30000, 1001)
+
+    def boom():
+        raise TypeError("real problem")
+
+    def legacy():
+        raise AttributeError("no legacy name")
+
+    with pytest.raises(RuntimeError) as err:  # the first (real) error is not hidden by the fallback's
+        ns["_first"](boom, legacy)
+    assert "real problem" in str(err.value) and "no legacy name" in str(err.value)
+    assert ns["_first"](legacy, lambda: 7) == 7
+
+    # transform channels by position when names are unavailable (bool channels listed first by UE)
+    class Nameless(fake.MovieSceneScriptingDoubleChannel):
+        def get_editor_property(self, name):
+            raise AttributeError(name)
+
+    class Section(object):
+        def get_all_channels(self):
+            return [fake.MovieSceneScriptingBoolChannel("x", "bool")] + [Nameless(str(i), "double") for i in range(9)]
+
+    chans = ns["transform_channels"](Section())
+    assert [chans[k].channel_name for k in ns["TRANSFORM_CHANNELS"]] == [str(i) for i in range(9)]
+
+    # user errors -> one clear log line, no traceback
+    monkeypatch.setattr(sys, "argv", [SCRIPT, str(tmp_path / "missing" / "manifest.json")])
+    assert ns["main"]() is None
+    (kind, msg), = [e for e in fake.STATE.logs if e[0] == "error"]
+    assert "manifest not found" in msg and "export-unreal" in msg
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"format": "something-else"}', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [SCRIPT, str(bad)])
+    assert ns["main"]() is None and "not a zed-bullet-time Unreal manifest" in fake.STATE.logs[-1][1]
+
+
+def test_unreal_script_refuses_foreign_asset(mock_export, monkeypatch):
+    _, m, out = mock_export
+    fake, ns = _script_ns(monkeypatch)
+    fake.STATE.assets["/Game/BulletTime/m/LS_BulletTime_m"] = fake.StaticMesh(_path="/Game/BulletTime/m/LS_BulletTime_m")
+    with pytest.raises(RuntimeError, match="not a LevelSequence"):
+        ns["build"](str(out / "manifest.json"))

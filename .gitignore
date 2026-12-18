@@ -1,0 +1,14 @@
+# local dependency folder (pip install --target .deps)
+.deps/
+# capture data: regenerate with `python -m bt mock` / record with `python -m bt capture`
+captures/
+*.svo
+*.svo2
+# generated handoff bundle for chat AIs
+handoff_bundle.md
+# python / tooling
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.claude/settings.local.json

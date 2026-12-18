@@ -1,0 +1,575 @@
+"""ComfyUI stage (approach 3: generative fill).
+
+    python -m bt comfy inpaint --take captures/demo [--views 9 | --yaws=-30,0,30] [--dry-run]
+    python -m bt comfy sv3d    --take captures/demo [--cam cam0] [--elevation 0] [--dry-run]
+    python -m bt comfy dump-workflows [--out comfy/workflows]
+
+inpaint: freeze a frame, render novel views of the fused RGB-D point cloud along the
+bullet-time plan, fill tiny speckle holes locally, and let an SD inpainting checkpoint
+paint the real disocclusions. Output: <take>/bullet/inpaint/ (render/mask/view_###.png).
+sv3d:    crop the subject onto white and let Stable Video 3D hallucinate a 21-view
+360 degree orbit. Output: <take>/bullet/sv3d/ (input.png, view_###.png).
+Both write index.json for the viewers. --dry-run needs no server.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from PIL import Image
+
+from .bundle import Take
+from .comfy_client import DEFAULT_URL, ComfyClient, ComfyError
+from .comfy_workflows import (DEFAULT_INPAINT_NEGATIVE, DEFAULT_INPAINT_PROMPT, dump_workflows,
+                              inpaint_workflow, sv3d_workflow)
+from .geometry import orbit_from_reference, render_points, take_point_cloud
+from .matte import bbox, depth_band_matte, dilate, erode
+from .timeline import MODES, bullet_time_plan, default_mode, default_orbit_deg, freeze_shots
+
+ROOT = Path(__file__).resolve().parents[1]
+LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
+SV3D_SIZE = 576
+SV3D_FRAMES = 21
+# render_points z-test tolerance: samples within 10% of the nearest depth on a pixel are one
+# surface and the point whose own pixel it is wins, so the capture pose reproduces the capture
+# image (stereo depth noise at 5-9 m is ~1-2%); a foreground splat still covers the background.
+RENDER_DEPTH_TOL = 0.1
+# Direction of SV3D's generated orbit in OUR yaw convention (+1 = camera moves from the +Z side
+# towards +X, i.e. to the input camera's right / the object appears to turn to its left).
+# UNVERIFIED: neither the SV3D paper (arXiv 2403.12008), the generative-models README/sampler nor
+# ComfyUI state whether SV3D's azimuth turns clockwise or counter-clockwise. +1 assumes the
+# usual right-handed spherical convention (azimuth CCW seen from above, as in Zero123/Objaverse
+# renders). If generated orbits play backwards against the depth sweep, flip this to -1.
+SV3D_YAW_SIGN = 1.0
+
+INPAINT_FILES = ("render_*.png", "mask_*.png", "view_*.png", "upload_*.png", "workflow_*.json", "index.json")
+SV3D_FILES = ("input.png", "view_*.png", "workflow.json", "index.json")
+
+
+class UsageError(Exception):
+    """Bad input the user can fix (missing take, empty mask, bad option)."""
+
+
+# ------------------------------------------------------------------ images
+def png_bytes(arr: np.ndarray) -> bytes:
+    a = np.asarray(arr, dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(a, "RGBA" if a.ndim == 3 and a.shape[2] == 4 else ("RGB" if a.ndim == 3 else "L")).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def decode_rgb(data: bytes) -> np.ndarray:
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            return np.asarray(im.convert("RGB"), dtype=np.uint8).copy()
+    except (OSError, ValueError) as e:  # PIL.UnidentifiedImageError is an OSError
+        raise ComfyError("ComfyUI returned something that is not an image (%d bytes): %s" % (len(data), e))
+
+
+def _save(path: Path, arr: np.ndarray) -> None:
+    path.write_bytes(png_bytes(arr))
+
+
+# ------------------------------------------------------------ hole filling
+def _neighbour_sums(img: np.ndarray, known: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    h, w = known.shape
+    kp = np.pad(known.astype(np.float32), 1)
+    ip = np.pad(img * known[..., None], ((1, 1), (1, 1), (0, 0)))
+    s = np.zeros_like(img)
+    c = np.zeros((h, w), np.float32)
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            if dy == 1 and dx == 1:
+                continue
+            s += ip[dy:dy + h, dx:dx + w]
+            c += kp[dy:dy + h, dx:dx + w]
+    return s, c
+
+
+def neighbour_fill(rgb: np.ndarray, known: np.ndarray, region: np.ndarray,
+                   max_iter: int = 6) -> Tuple[np.ndarray, np.ndarray]:
+    """Fill ``region`` pixels from the average of their known 8-neighbours, front by front.
+
+    Returns (rgb uint8, known-after-fill bool). Pixels not reached in ``max_iter`` stay unknown.
+    """
+    img = np.asarray(rgb, dtype=np.float32).copy()
+    known = np.asarray(known, bool).copy()
+    todo = np.asarray(region, bool) & ~known
+    for _ in range(int(max_iter)):
+        if not todo.any():
+            break
+        s, c = _neighbour_sums(img, known)
+        front = todo & (c > 0)
+        if not front.any():
+            break
+        img[front] = s[front] / c[front][:, None]
+        known |= front
+        todo &= ~front
+    return np.clip(np.round(img), 0, 255).astype(np.uint8), known
+
+
+def _box3(img: np.ndarray) -> np.ndarray:
+    h, w = img.shape[:2]
+    p = np.pad(img, ((1, 1), (1, 1), (0, 0)), mode="edge")
+    return sum(p[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3)) / 9.0
+
+
+def pushpull_fill(rgb: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """Cheap smooth fill of every unknown pixel (image pyramid push-pull). Known pixels unchanged."""
+    img = np.asarray(rgb, dtype=np.float32)
+    wgt = np.asarray(known, dtype=np.float32)
+    pyr = [(img, wgt)]
+    while not (wgt > 0).all() and max(wgt.shape) > 1:
+        ph, pw = wgt.shape[0] % 2, wgt.shape[1] % 2
+        ip = np.pad(img * wgt[..., None], ((0, ph), (0, pw), (0, 0)))
+        wp = np.pad(wgt, ((0, ph), (0, pw)))
+        s = ip[0::2, 0::2] + ip[1::2, 0::2] + ip[0::2, 1::2] + ip[1::2, 1::2]
+        c = wp[0::2, 0::2] + wp[1::2, 0::2] + wp[0::2, 1::2] + wp[1::2, 1::2]
+        img = np.where(c[..., None] > 0, s / np.maximum(c, 1e-6)[..., None], 0.0).astype(np.float32)
+        wgt = np.minimum(c, 1.0)
+        pyr.append((img, wgt))
+    img = pyr[-1][0]
+    for fine, fw in reversed(pyr[:-1]):
+        up = _box3(np.repeat(np.repeat(img, 2, 0), 2, 1)[:fine.shape[0], :fine.shape[1]])
+        img = fw[..., None] * fine + (1.0 - fw[..., None]) * up
+    out = np.clip(np.round(img), 0, 255).astype(np.uint8)
+    k = np.asarray(known, bool)
+    out[k] = np.asarray(rgb)[k]
+    return out
+
+
+def clean_holes(rgb: np.ndarray, holes: np.ndarray, small_erosions: int = 2,
+                mask_grow: int = 2) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Split render holes into point-sparsity speckles (filled locally) and real disocclusions.
+
+    A hole is "small" if it vanishes after ``small_erosions`` erosions of the hole mask.
+    Returns (rgb with speckles filled, remaining big holes, inpaint mask = dilate(remaining)).
+    """
+    holes = np.asarray(holes, bool)
+    big = holes & dilate(erode(holes, small_erosions), small_erosions + 1)
+    small = holes & ~big
+    filled, known = neighbour_fill(rgb, ~holes, small, max_iter=2 * small_erosions + 2)
+    remaining = holes & ~known
+    return filled, remaining, dilate(remaining, mask_grow)
+
+
+def feather_weights(mask: np.ndarray, feather: int = 2) -> np.ndarray:
+    """AI weight: 0 outside the mask, ramping to 1 over ``feather`` px inside it."""
+    m = np.asarray(mask, bool)
+    w = m.astype(np.float32)
+    for _ in range(int(feather)):
+        m = erode(m, 1)
+        w += m
+    return w / float(feather + 1)
+
+
+def composite(render: np.ndarray, ai: np.ndarray, mask: np.ndarray, feather: int = 2) -> np.ndarray:
+    w = feather_weights(mask, feather)[..., None]
+    blend = np.round(render.astype(np.float32) * (1.0 - w) + ai.astype(np.float32) * w)
+    out = np.clip(blend, 0, 255).astype(np.uint8)
+    keep = ~np.asarray(mask, bool)
+    out[keep] = render[keep]  # outside the mask the render is kept bit-exact
+    return out
+
+
+def pad_to_multiple(arr: np.ndarray, m: int = 8) -> np.ndarray:
+    """Edge-pad bottom/right so H and W are multiples of ``m`` (SD latents are /8)."""
+    h, w = arr.shape[:2]
+    ph, pw = (-h) % m, (-w) % m
+    pad = ((0, ph), (0, pw)) + ((0, 0),) * (arr.ndim - 2)
+    return np.pad(arr, pad, mode="edge") if (ph or pw) else arr
+
+
+def upload_rgba(base: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """RGBA for ComfyUI LoadImage: alpha 0 inside the mask (LoadImage MASK = 1 - alpha).
+
+    Padded to /8 because VAEEncodeForInpaint centre-crops pixels to multiples of the VAE
+    downscale ratio (8 for SD). verified: ComfyUI nodes.py LoadImage (``mask = 1. - alpha``) and
+    VAEEncodeForInpaint.encode (``x_offset = (pixels.shape[1] % downscale_ratio) // 2`` crop).
+    """
+    alpha = np.where(mask, 0, 255).astype(np.uint8)
+    return pad_to_multiple(np.dstack([base, alpha]))
+
+
+def fit_result(ai: np.ndarray, padded_hw: Tuple[int, int], hw: Tuple[int, int]) -> np.ndarray:
+    """Bring a ComfyUI result back to render size (resize to the uploaded size if needed, then crop)."""
+    ph, pw = padded_hw
+    if ai.shape[:2] != (ph, pw):
+        ai = np.asarray(Image.fromarray(ai).resize((pw, ph), LANCZOS), dtype=np.uint8)
+    return np.ascontiguousarray(ai[:hw[0], :hw[1]])
+
+
+# -------------------------------------------------------------- view plans
+def plan_yaws(mode: str, orbit_deg: float, n: int) -> List[float]:
+    """``n`` yaws evenly covering the plan's freeze range: orbit 0..D, sweep -D..+D.
+
+    A full-turn orbit ends where it starts, so its duplicate 360 deg view is dropped.
+    """
+    if n <= 1:
+        return [0.0]
+    d = float(orbit_deg)
+    if mode == "orbit":
+        if abs(d) >= 360.0 - 1e-6:
+            return [round(d * i / n, 4) for i in range(n)]
+        return [round(float(v), 4) for v in np.linspace(0.0, d, n)]
+    return [round(float(v), 4) for v in np.linspace(-abs(d), abs(d), n)]
+
+
+def parse_yaws(text: str) -> List[float]:
+    try:
+        vals = [float(t) for t in re.split(r"[,\s]+", text.strip()) if t]
+    except ValueError:
+        raise UsageError("--yaws must be a comma separated list of degrees, e.g. --yaws=-30,-15,0,15,30")
+    if not vals:
+        raise UsageError("--yaws is empty")
+    return vals
+
+
+def sv3d_variant(ckpt_name: str, override: str = "auto") -> str:
+    """"u" (sv3d_u: image only) or "p" (sv3d_p: camera-conditioned), from --variant or the file name."""
+    if override in ("u", "p"):
+        return override
+    base = str(ckpt_name).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return "p" if "sv3d_p" in base else "u"
+
+
+def sv3d_azimuths(n: int, variant: str = "u") -> List[float]:
+    """SV3D's own azimuth (deg, relative to the input view) of output frame i.
+
+    * sv3d_p in ComfyUI: SV3D_Conditioning sends azimuth ``i * 360 / (max(n, 2) - 1)`` per frame
+      (verified: comfy_extras/nodes_stable3d.py), and SV3D_p embeds it (comfy/model_base.py
+      SV3D_p.encode_adm). Azimuth 0 is the input view (Stability's sampler makes the azimuths
+      relative to the conditioning view), so frame 0 = input view and frame n-1 = 360 = input again.
+    * sv3d_u: ComfyUI's SV3D_u.encode_adm reads neither azimuth nor elevation, so the model follows
+      its trained orbit. Stability's reference sampler (generative-models
+      scripts/sampling/simple_video_sample.py) uses ``np.linspace(0, 360, n + 1)[1:] % 360`` and
+      overwrites the LAST frame with the conditioning image (``samples[-1:] = cond_frames_without_noise``):
+      frame i sits at 360*(i+1)/n and frame n-1 is the input view.
+    """
+    n = int(n)
+    if variant == "p":
+        step = 360.0 / (max(n, 2) - 1)
+        return [step * i for i in range(n)]
+    return [360.0 * (i + 1) / n for i in range(n)]
+
+
+def sv3d_input_view(n: int, variant: str = "u") -> int:
+    """Index of the output frame that shows the input camera's view (see sv3d_azimuths)."""
+    return 0 if variant == "p" else max(0, int(n) - 1)
+
+
+def sv3d_yaws(n: int, variant: str = "u") -> List[float]:
+    """Our orbit yaw (deg in [0, 360)) of SV3D output frame i; the input view maps to yaw 0."""
+    out = []
+    for a in sv3d_azimuths(n, variant):
+        y = round((SV3D_YAW_SIGN * a) % 360.0, 4)
+        out.append(0.0 if y >= 360.0 else y)
+    return out
+
+
+def sv3d_input(rgb: np.ndarray, mask: np.ndarray, size: int = SV3D_SIZE,
+               margin: float = 0.15) -> Tuple[np.ndarray, Dict[str, int]]:
+    """Subject on white, square crop around the mask bbox (+margin per side), resized to size^2."""
+    box = bbox(mask)
+    if box is None:
+        raise UsageError("the subject mask is empty - nothing to send to SV3D")
+    x0, y0, x1, y1 = box
+    side = max(2, int(round(max(x1 - x0, y1 - y0) * (1.0 + 2.0 * margin))))
+    sx0 = int(round((x0 + x1) / 2.0 - side / 2.0))
+    sy0 = int(round((y0 + y1) / 2.0 - side / 2.0))
+    h, w = mask.shape
+    white = np.where(np.asarray(mask, bool)[..., None], rgb, 255).astype(np.uint8)
+    canvas = np.full((side, side, 3), 255, np.uint8)
+    ix0, iy0, ix1, iy1 = max(sx0, 0), max(sy0, 0), min(sx0 + side, w), min(sy0 + side, h)
+    if ix1 > ix0 and iy1 > iy0:
+        canvas[iy0 - sy0:iy1 - sy0, ix0 - sx0:ix1 - sx0] = white[iy0:iy1, ix0:ix1]
+    out = np.asarray(Image.fromarray(canvas).resize((size, size), LANCZOS), dtype=np.uint8)
+    return out, {"x0": sx0, "y0": sy0, "side": side}
+
+
+# ----------------------------------------------------------------- helpers
+def _load_take(path) -> Take:
+    p = Path(path)
+    if not ((p / "take.json").is_file() or p.is_file()):
+        raise UsageError("no take at %s (expected %s) - capture one, or try: python -m bt mock --out %s"
+                         % (p, p / "take.json", p))
+    try:
+        take = Take.load(p)
+    except ValueError as e:  # includes json.JSONDecodeError
+        raise UsageError(str(e))
+    except (KeyError, TypeError) as e:
+        raise UsageError("take %s has an incomplete take.json (missing/invalid %s)" % (p, e))
+    if take.frame_count <= 0 or not take.cameras:
+        raise UsageError("take %s has no frames" % p)
+    return take
+
+
+def _tag(take: Take) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(take.root).resolve().name or take.name) or "take"
+
+
+def _prepare_out(out_dir: Path, patterns: Sequence[str]) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for pat in patterns:  # drop our own stale outputs from a previous run
+        for f in out_dir.glob(pat):
+            f.unlink()
+
+
+def _write_json(path: Path, data) -> None:
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _connect(args) -> ComfyClient:
+    client = ComfyClient(args.server, poll_s=args.poll)
+    client.system_stats()  # reachability probe -> clean "not reachable" message
+    return client
+
+
+# ----------------------------------------------------------------- inpaint
+def run_inpaint(args) -> int:
+    take = _load_take(args.take)
+    cam0 = take.cameras[0]
+    mode = args.mode or default_mode(len(take.cameras))
+    orbit_deg = args.orbit_deg if args.orbit_deg is not None else default_orbit_deg(mode)
+    plan = bullet_time_plan(take.frame_count, args.frame, mode=mode, orbit_deg=orbit_deg,
+                            fps=take.fps or 30.0, orbit_seconds=getattr(args, "orbit_seconds", 3.0),
+                            pitch_deg=args.pitch)
+    freeze = freeze_shots(plan)
+    frame = freeze[0].capture_frame
+    if args.yaws:
+        yaws = parse_yaws(args.yaws)
+    else:
+        if args.views < 1:
+            raise UsageError("--views must be >= 1")
+        yaws = plan_yaws(mode, orbit_deg, args.views)
+    # the plan's pitch rises and returns during playback; stills use it as a constant offset
+    views = [(float(y), float(args.pitch)) for y in yaws]
+
+    width = int(args.width or cam0.width)
+    if width < 8:
+        raise UsageError("--width must be >= 8")
+    height = max(8, int(round(width * cam0.height / float(cam0.width))))
+    cam = cam0 if (width, height) == (cam0.width, cam0.height) else cam0.scaled(width, height)
+
+    client: Optional[ComfyClient] = None
+    ckpt = args.ckpt
+    if not args.dry_run:
+        client = _connect(args)
+        client.check_nodes(inpaint_workflow("probe.png"))
+        ckpt = client.check_model("CheckpointLoaderSimple", "ckpt_name", args.ckpt)
+
+    out_dir = Path(take.root) / "bullet" / "inpaint"
+    _prepare_out(out_dir, INPAINT_FILES)
+    pts, cols, cam_idx = take_point_cloud(take, frame, stride=1)
+    cam_pos = np.array([c.position for c in take.cameras])
+    if len(pts) == 0:
+        raise UsageError("frame %d of %s has no valid depth" % (frame, take.root))
+    tag = _tag(take)
+    print("[comfy] inpaint %s frame %d: %d views (%s), %dx%d, %s"
+          % (tag, frame, len(views), mode, width, height, "dry run" if args.dry_run else client.base_url))
+
+    entries = []
+    for i, (yaw, pitch) in enumerate(views):
+        pose = orbit_from_reference(cam0.pose, take.pivot, yaw, pitch)
+        # multi-camera: on a shared surface the camera closest to this view supplies the colour
+        prio = np.linalg.norm(cam_pos - pose[:3, 3], axis=1)[cam_idx]
+        rgb, _, holes = render_points(pts, cols, pose, cam.fx, cam.fy, cam.cx, cam.cy, width, height, splat=1,
+                                      depth_tol=RENDER_DEPTH_TOL, priority=prio)
+        base, remaining, mask = clean_holes(rgb, holes)
+        rgba = upload_rgba(base, mask)
+        upload_name = "bt_%s_f%06d_v%03d.png" % (tag, frame, i)
+        wf_kw = dict(ckpt_name=ckpt, prompt=args.prompt, negative=args.negative, seed=args.seed,
+                     steps=args.steps, cfg=args.cfg, grow_mask_by=args.grow_mask)
+        used_ai = False
+        if args.dry_run:
+            _save(out_dir / ("upload_%03d.png" % i), rgba)
+            _write_json(out_dir / ("workflow_%03d.json" % i), inpaint_workflow(upload_name, **wf_kw))
+            final = np.where(remaining[..., None], pushpull_fill(base, ~remaining), base)
+        elif mask.any():
+            stored = client.upload_image(png_bytes(rgba), upload_name)
+            images = client.run(inpaint_workflow(stored, **wf_kw), timeout_s=args.timeout)
+            ai = fit_result(decode_rgb(images[0]), rgba.shape[:2], (height, width))
+            final = composite(base, ai, mask)
+            used_ai = True
+        else:
+            final = base  # nothing to paint
+        _save(out_dir / ("render_%03d.png" % i), base)
+        _save(out_dir / ("mask_%03d.png" % i), mask.astype(np.uint8) * 255)
+        _save(out_dir / ("view_%03d.png" % i), final)
+        frac = float(mask.mean())
+        print("  view %d/%d yaw %+7.2f pitch %+6.2f  mask %5.1f%%%s"
+              % (i + 1, len(views), yaw, pitch, 100 * frac, "  -> AI" if used_ai else ""))
+        entries.append({"file": "view_%03d.png" % i, "yaw_deg": round(yaw, 4), "pitch_deg": round(pitch, 4),
+                        "render": "render_%03d.png" % i, "mask": "mask_%03d.png" % i,
+                        "mask_fraction": round(frac, 5), "ai": used_ai})
+
+    index = {
+        "kind": "inpaint", "label": "ComfyUI inpaint", "frame": frame, "width": width, "height": height,
+        "views": entries, "source": take.name, "take_dir": tag,
+        "server": client.base_url if client else None, "dry_run": bool(args.dry_run),
+        "ckpt": ckpt, "seed": args.seed,
+        "plan_meta": {"mode": mode, "orbit_deg": orbit_deg, "freeze_frame": frame,
+                      "frame_count": take.frame_count, "fps": take.fps,
+                      "orbit_frames": len(freeze), "pitch_deg": args.pitch,
+                      "views_from": "yaws" if args.yaws else "plan", "reference_camera": cam0.id,
+                      "pivot": [float(v) for v in take.pivot]},
+    }
+    _write_json(out_dir / "index.json", index)
+    print("[comfy] wrote %d views to %s" % (len(entries), out_dir))
+    return 0
+
+
+# -------------------------------------------------------------------- sv3d
+def run_sv3d(args) -> int:
+    take = _load_take(args.take)
+    try:
+        cam = take.camera(args.cam)
+    except KeyError:
+        raise UsageError("take has no camera %r (cameras: %s)" % (args.cam, ", ".join(c.id for c in take.cameras)))
+    frame = freeze_shots(bullet_time_plan(take.frame_count, args.frame))[0].capture_frame
+    rgb = take.read_rgb(cam.id, frame)
+    mask = take.read_mask(cam.id, frame)
+    matte = "take"
+    if mask is None or not mask.any():
+        mask, matte = depth_band_matte(take.read_depth_m(cam.id, frame)), "depth_band"
+    image, crop = sv3d_input(rgb, mask, SV3D_SIZE, args.margin)
+
+    client: Optional[ComfyClient] = None
+    ckpt = args.ckpt
+    tag = _tag(take)
+    upload_name = "bt_%s_f%06d_%s_sv3d.png" % (tag, frame, cam.id)
+    wf_kw = dict(video_frames=SV3D_FRAMES, elevation=args.elevation, width=SV3D_SIZE, height=SV3D_SIZE,
+                 seed=args.seed, steps=args.steps, cfg=args.cfg, guidance=args.guidance)
+    if not args.dry_run:
+        client = _connect(args)
+        client.check_nodes(sv3d_workflow("probe.png", guidance=args.guidance))
+        ckpt = client.check_model("ImageOnlyCheckpointLoader", "ckpt_name", args.ckpt)
+    variant = sv3d_variant(ckpt, args.variant)
+
+    out_dir = Path(take.root) / "bullet" / "sv3d"
+    _prepare_out(out_dir, SV3D_FILES)
+    _save(out_dir / "input.png", image)
+    print("[comfy] sv3d %s frame %d %s (matte: %s, model: sv3d_%s), %s"
+          % (tag, frame, cam.id, matte, variant, "dry run" if args.dry_run else client.base_url))
+    if variant == "u" and args.elevation:
+        print("  note: sv3d_u is not camera-conditioned and ignores --elevation (only sv3d_p uses it)")
+    views = []
+    if args.dry_run:
+        _write_json(out_dir / "workflow.json", sv3d_workflow(upload_name, ckpt_name=ckpt, **wf_kw))
+    else:
+        stored = client.upload_image(png_bytes(image), upload_name)
+        images = client.run(sv3d_workflow(stored, ckpt_name=ckpt, **wf_kw), timeout_s=args.timeout)
+        n = len(images)
+        azimuths = sv3d_azimuths(n, variant)
+        for i, (data, yaw) in enumerate(zip(images, sv3d_yaws(n, variant))):
+            _save(out_dir / ("view_%03d.png" % i), decode_rgb(data))
+            # SV3D orbits stay at the input view's elevation (sv3d_u: paper, static orbits;
+            # sv3d_p: the same elevation is sent for every frame), so the offset from cam0 is 0.
+            views.append({"file": "view_%03d.png" % i, "yaw_deg": yaw, "pitch_deg": 0.0,
+                          "sv3d_azimuth_deg": round(azimuths[i], 4)})
+        if n != SV3D_FRAMES:
+            print("  warning: expected %d frames, got %d" % (SV3D_FRAMES, n))
+        print("  received %d views" % n)
+    n_views = len(views) or SV3D_FRAMES
+    _write_json(out_dir / "index.json", {
+        "kind": "sv3d", "label": "ComfyUI SV3D (generative 360)", "frame": frame,
+        "width": SV3D_SIZE, "height": SV3D_SIZE, "views": views, "source": take.name, "take_dir": tag,
+        "server": client.base_url if client else None, "dry_run": bool(args.dry_run),
+        "camera": cam.id, "matte": matte, "crop": crop, "input": "input.png", "ckpt": ckpt,
+        "seed": args.seed, "elevation_deg": float(args.elevation), "sv3d_variant": variant,
+        "guidance": args.guidance, "input_view_index": sv3d_input_view(n_views, variant),
+        "yaw_sign": SV3D_YAW_SIGN, "yaw_direction_verified": False,
+        "yaw_note": ("yaw_deg = SV3D frame azimuth relative to the input view (input view = yaw 0); "
+                     "sv3d_u: frame i at 360*(i+1)/N, last frame = input view; sv3d_p: frame i at "
+                     "360*i/(N-1), first frame = input view. Turning direction (yaw_sign) unverified."),
+    })
+    print("[comfy] wrote %s" % out_dir)
+    return 0
+
+
+# --------------------------------------------------------------------- CLI
+def _server_opts(q: argparse.ArgumentParser) -> None:
+    q.add_argument("--server", default=os.environ.get("COMFYUI_URL", DEFAULT_URL),
+                   help="ComfyUI URL (default %(default)s; env COMFYUI_URL)")
+    q.add_argument("--timeout", type=float, default=1200.0, help="max seconds per ComfyUI job")
+    q.add_argument("--poll", type=float, default=0.5, help=argparse.SUPPRESS)
+    q.add_argument("--seed", type=int, default=1234, help="sampler seed (same for every view)")
+    q.add_argument("--dry-run", action="store_true",
+                   help="no server: write inputs + exact workflow JSON (+ a cheap local fill)")
+
+
+def register(subparsers) -> None:
+    p = subparsers.add_parser("comfy", help="ComfyUI generative fill: novel-view inpaint / SV3D 360 orbit",
+                              description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="comfy_cmd", metavar="<action>")
+
+    q = sp.add_parser("inpaint", help="render bullet-time views, AI-fill disocclusion holes")
+    q.add_argument("--take", required=True)
+    q.add_argument("--frame", "--freeze", dest="frame", type=int, default=None,
+                   help="capture frame to freeze on (default: middle, as export-web/export-unreal --freeze)")
+    q.add_argument("--mode", choices=MODES, default=None, help="default: sweep (1 camera) / orbit (multi)")
+    q.add_argument("--orbit-deg", type=float, default=None, help="sweep amplitude / orbit angle")
+    q.add_argument("--views", type=int, default=9, help="views sampled evenly over the plan")
+    q.add_argument("--yaws", default=None, help="explicit yaws, e.g. --yaws=-30,-15,0,15,30 (note the '=')")
+    q.add_argument("--pitch", type=float, default=0.0, help="elevation offset (deg)")
+    q.add_argument("--orbit-seconds", type=float, default=3.0,
+                   help="plan orbit duration (only recorded in index.json plan_meta, as export-web)")
+    q.add_argument("--width", type=int, default=None, help="render width (default: cam0 width)")
+    q.add_argument("--ckpt", default="sd-v1-5-inpainting.ckpt", help="SD inpainting checkpoint")
+    q.add_argument("--prompt", default=DEFAULT_INPAINT_PROMPT)
+    q.add_argument("--negative", default=DEFAULT_INPAINT_NEGATIVE)
+    q.add_argument("--steps", type=int, default=25)
+    q.add_argument("--cfg", type=float, default=7.0)
+    q.add_argument("--grow-mask", type=int, default=8, help="VAEEncodeForInpaint grow_mask_by")
+    _server_opts(q)
+
+    q = sp.add_parser("sv3d", help="Stable Video 3D: hallucinated 21-view 360 orbit of the subject")
+    q.add_argument("--take", required=True)
+    q.add_argument("--frame", "--freeze", dest="frame", type=int, default=None,
+                   help="capture frame to freeze on (default: middle, as export-web/export-unreal --freeze)")
+    q.add_argument("--cam", default="cam0")
+    q.add_argument("--elevation", type=float, default=0.0,
+                   help="elevation (deg) of the input view above the subject's horizon; conditions "
+                        "sv3d_p only (sv3d_u ignores it)")
+    q.add_argument("--ckpt", default="sv3d_u.safetensors")
+    q.add_argument("--variant", choices=("auto", "u", "p"), default="auto",
+                   help="SV3D model variant (default: from the checkpoint name); sets the frame->yaw mapping")
+    q.add_argument("--margin", type=float, default=0.15, help="crop margin per side, fraction of subject size")
+    q.add_argument("--steps", type=int, default=20)
+    q.add_argument("--cfg", type=float, default=2.5, help="peak CFG (Stability reference: 2.5)")
+    q.add_argument("--guidance", choices=("triangle", "linear"), default="triangle",
+                   help="per-frame CFG shape: triangle (min at the input view, as Stability's sampler) "
+                        "or linear")
+    _server_opts(q)
+
+    q = sp.add_parser("dump-workflows", help="write the API-format workflow JSON files")
+    q.add_argument("--out", default=str(ROOT / "comfy" / "workflows"))
+
+    p.set_defaults(func=main, _comfy_parser=p)
+
+
+def main(args: argparse.Namespace) -> int:
+    cmd = getattr(args, "comfy_cmd", None)
+    try:
+        if cmd == "inpaint":
+            return run_inpaint(args)
+        if cmd == "sv3d":
+            return run_sv3d(args)
+        if cmd == "dump-workflows":
+            for path in dump_workflows(args.out):
+                print("wrote", path)
+            return 0
+    except (ComfyError, UsageError, FileNotFoundError, PermissionError) as e:
+        sys.stderr.write("[comfy] error: %s\n" % e)
+        return 2
+    parser = getattr(args, "_comfy_parser", None)
+    if parser is not None:
+        parser.print_help()
+    return 1

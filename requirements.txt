@@ -1,0 +1,7 @@
+# Runtime (every stage except live capture)
+numpy>=1.21
+pillow>=9.0
+# Tests
+pytest>=7.0
+# Live capture only: the ZED SDK Python API (pyzed) is NOT on PyPI.
+# Install the ZED SDK (+CUDA, NVIDIA GPU), then run get_python_api.py from the SDK folder.

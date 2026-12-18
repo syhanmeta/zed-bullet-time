@@ -1,0 +1,1102 @@
+"""ZED 2i capture -> take (live camera(s) or SVO/SVO2 playback).
+
+    python -m bt capture --out captures/take01                        # 3 s from the first ZED 2i
+    python -m bt capture --out captures/take01 --seconds 5 --body BODY_18
+    python -m bt capture --out captures/svo01 --svo rec.svo2 --start-frame 120 --frames 90
+    python -m bt capture --out captures/replays --replay-buffer 5     # Enter = save the last 5 s
+    python -m bt capture --out captures/ring --serials 111,222,333 --calib zed360.json
+
+Notes
+  * ``pyzed`` is imported lazily in ``main`` so the rest of ``bt`` works without the SDK.
+  * Frames stay in memory (RGB uint8 + depth uint16 mm) during capture and are written
+    to PNG afterwards, so PNG encoding never throttles the camera's 30/60 fps.
+  * Multi-camera: every unit is grabbed once per tick, sequentially. ZED 2i units are
+    NOT hardware-synchronised, so cameras line up only to within ~1 frame; the per-tick
+    timestamp skew is recorded in take.json ``extra.capture.sync_skew_ms``.
+  * Coordinates: the SDK runs in RIGHT_HANDED_Y_UP / metres and reports 3D data in the
+    CAMERA frame (x right, y up, z back = OpenGL). Body keypoints become world points via
+    ``world_from_cam_cv @ CV_TO_GL @ kp_gl``. ``MEASURE.DEPTH`` is a positive Z distance.
+    Single camera: world = cam0's OpenGL frame (world_from_cam0 = CV_TO_GL). Several
+    cameras: world = the ZED360 calibration world (``--calib``).
+  * Body tracking (``--body``) runs on cam0 only; its 3D skeleton is complete even for
+    joints cam0 cannot see (the SDK infers them), which is enough for the avatar replay.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import queue
+import re
+import signal
+import sys
+import threading
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from .bundle import META_NAME, CameraInfo, Take, decode_depth
+from .geometry import CV_TO_GL, subject_pivot, transform_points, unproject_depth
+from .matte import auto_band, depth_band_matte
+
+RESOLUTIONS = ("VGA", "HD720", "HD1080", "HD2K")
+BODY_FORMATS = ("none", "BODY_18", "BODY_34", "BODY_38")
+BODY_MODELS = ("FAST", "MEDIUM", "ACCURATE")
+DEFAULT_SECONDS = 3.0
+MAX_CONSECUTIVE_FAILS = 30
+SYNC_NOTE = "software: ZED 2i units are not hardware-synced; cameras align within ~1 frame"
+
+INSTALL_HELP = r"""[capture] the ZED SDK Python API (pyzed) is not available: %s
+
+  1. Install the ZED SDK 4.x/5.x: https://www.stereolabs.com/developers/release
+     (an NVIDIA GPU with a CUDA version/driver matching the SDK build is required).
+  2. Install pyzed into THIS interpreter (%s, 64-bit) by running the script from the SDK folder:
+       Windows: cd "C:\Program Files (x86)\ZED SDK" ; python get_python_api.py
+                (PowerShell as administrator if you get "Permission denied")
+       Linux  : cd /usr/local/zed ; python3 get_python_api.py   (no sudo)
+     "Numpy binary incompatibility": upgrade/reinstall numpy, then rerun get_python_api.py.
+  No camera at hand? `python -m bt mock --out captures/demo` writes a synthetic take.
+"""
+# verified: install folders and commands from docs.stereolabs.com/docs/app-development/python/install
+
+OPEN_HINTS = """Hints:
+  * plug the ZED 2i straight into a USB 3.x port (no unpowered hub); try another port / cable
+  * the NVIDIA driver and CUDA must match the ZED SDK build (run "ZED Diagnostic")
+  * close ZED Explorer / ZED Depth Viewer / any other program that is using the camera
+  * with --serials, check the serial numbers (shown by ZED Explorer, or use --serials all)"""
+
+SVO_HINTS = """Hints:
+  * check the path; .svo2 files need ZED SDK 4.1 or newer
+  * the file may be truncated if the recording was not stopped cleanly"""
+
+MULTI_NEEDS_CALIB = """several cameras need a common world frame: calibrate the rig with ZED360
+(ZED SDK tools -> ZED360 -> 'Auto Discover' -> 'Setup the room' -> one person walks slowly
+through the whole area -> 'Finish calibration' -> save the configuration JSON),
+then pass it with --calib zed360_config.json"""
+
+# grab() codes ordered below SUCCESS are warnings (SDK 5.x; samples test `grab() <= SUCCESS`),
+# but these two come without a usable image, so the tick is dropped.
+NO_FRAME_WARNINGS = ("CORRUPTED_FRAME", "CAMERA_REBOOTING")
+NO_DEPTH_MODES = ("NONE", "CUSTOM", "LAST")
+
+
+class CaptureError(Exception):
+    """A user-facing problem (bad option, camera not found, ...): printed without a traceback."""
+
+
+def _log(msg: str) -> None:
+    print("[capture] " + msg, flush=True)
+
+
+def _err(msg: str) -> None:
+    sys.stderr.write("[capture] error: %s\n" % msg)
+    sys.stderr.flush()
+
+
+# ------------------------------------------------------------- small helpers
+def depth_to_mm(depth_m) -> np.ndarray:
+    """float metres (NaN / +-inf / <= 0 invalid) -> uint16 millimetres (0 = invalid).
+
+    float32 fast path (bundle.encode_depth works in float64 and is too slow for 30 fps HD).
+    """
+    d = np.asarray(depth_m, dtype=np.float32)
+    if d.ndim == 3:
+        d = d[:, :, 0]
+    mm = d * np.float32(1000.0)  # always a fresh array: never aliases the SDK buffer
+    mm[~np.isfinite(mm)] = 0.0
+    np.clip(mm, 0.0, 65535.0, out=mm)
+    mm += np.float32(0.5)
+    return mm.astype(np.uint16)
+
+
+def bgra_to_rgb(bgra) -> np.ndarray:
+    """HxWx4 BGRA (sl.Mat U8_C4) -> contiguous HxWx3 RGB copy."""
+    a = np.asarray(bgra)
+    return np.ascontiguousarray(a[:, :, 2::-1])
+
+
+def keypoints_to_world(kp_gl, world_from_cam_cv) -> np.ndarray:
+    """(K,3) keypoints in the camera's RH-Y-up (OpenGL) frame -> (K,3) world (NaN kept)."""
+    kp = np.asarray(kp_gl, dtype=np.float64).reshape(-1, 3) * np.array([1.0, -1.0, -1.0])
+    return transform_points(world_from_cam_cv, kp)
+
+
+def sdk_ok(sl, err) -> bool:
+    """True for ERROR_CODE.SUCCESS and for SDK 5.x warnings (codes ordered below SUCCESS).
+
+    verified: pyzed's ERROR_CODE defines __lt__/__le__ on .value, its warning members
+    (SENSOR_CONFIGURATION_CHANGED .. CAMERA_REBOOTING) precede SUCCESS, and the official
+    samples test `open() > SUCCESS` for failure and `grab() <= SUCCESS` for a usable frame
+    (zed-python-api src/pyzed/sl.pyx; zed-sdk body tracking / recording / playback samples).
+    Older pyzed enums without ordering: only SUCCESS counts.
+    """
+    ok = sl.ERROR_CODE.SUCCESS
+    if err == ok:
+        return True
+    try:
+        return bool(err < ok)
+    except TypeError:
+        return False
+
+
+def _val(x) -> int:
+    return int(getattr(x, "value", x))
+
+
+def _name(x) -> str:
+    n = getattr(x, "name", None)
+    return str(n) if n is not None else str(x).split(".")[-1]
+
+
+def _enum_items(enum_cls) -> List[Tuple[str, Any]]:
+    try:
+        return [(m.name, m) for m in enum_cls]  # pyzed enums are enum.Enum subclasses
+    except TypeError:
+        return [(n, getattr(enum_cls, n)) for n in dir(enum_cls) if n.isupper() and not n.startswith("_")]
+
+
+def enum_member(enum_cls, name: str, what: str):
+    """``getattr(enum_cls, NAME)`` with an error that lists the valid names."""
+    m = getattr(enum_cls, str(name).upper(), None)
+    if m is None:
+        names = [n for n, _ in _enum_items(enum_cls) if n != "LAST"]
+        raise CaptureError("unknown %s %r; this ZED SDK offers: %s" % (what, name, ", ".join(names)))
+    return m
+
+
+def parse_matte(text: str) -> Tuple[str, Optional[float], Optional[float]]:
+    s = str(text).strip().lower()
+    if s in ("auto", "none"):
+        return s, None, None
+    try:
+        near, far = [float(v) for v in s.split(",")]
+    except ValueError:
+        raise CaptureError("--matte must be auto, none or near,far in metres (got %r)" % text)
+    if not 0.0 <= near < far:
+        raise CaptureError("--matte near,far needs 0 <= near < far (got %r)" % text)
+    return "band", near, far
+
+
+def parse_pivot(text: str) -> Optional[List[float]]:
+    s = str(text).strip().lower()
+    if s == "auto":
+        return None
+    try:
+        p = [float(v) for v in s.split(",")]
+    except ValueError:
+        p = []
+    if len(p) != 3:
+        raise CaptureError("--pivot must be auto or x,y,z in world metres (got %r)" % text)
+    return p
+
+
+def parse_serials(text: Optional[str]):
+    """None -> None (first camera); 'all' -> 'all'; '123,456' -> [123, 456]."""
+    if text is None or not str(text).strip():
+        return None
+    if str(text).strip().lower() == "all":
+        return "all"
+    try:
+        serials = [int(v) for v in str(text).replace(" ", "").split(",") if v]
+    except ValueError:
+        raise CaptureError("--serials must be comma-separated serial numbers or 'all' (got %r)" % text)
+    if len(set(serials)) != len(serials):
+        raise CaptureError("--serials lists a camera twice")
+    return serials
+
+
+def command_for_line(line: str) -> str:
+    """Replay-buffer console command: Enter -> save, q -> quit, anything else -> help."""
+    s = line.strip().lower()
+    if s in ("", "s", "save"):
+        return "save"
+    if s in ("q", "quit", "exit"):
+        return "quit"
+    return "help"
+
+
+# ----------------------------------------------------------------- buffers
+class Tick(object):
+    """One grab tick: per-camera RGB uint8 + depth uint16 mm + timestamps (+ world bodies)."""
+
+    __slots__ = ("rgb", "depth_mm", "ts_ms", "bodies")
+
+    def __init__(self, rgb: List[np.ndarray], depth_mm: List[np.ndarray], ts_ms: List[float],
+                 bodies: Optional[List[Dict[str, Any]]] = None):
+        self.rgb = rgb
+        self.depth_mm = depth_mm
+        self.ts_ms = ts_ms
+        self.bodies = bodies
+
+    @property
+    def nbytes(self) -> int:
+        return int(sum(a.nbytes for a in self.rgb) + sum(d.nbytes for d in self.depth_mm))
+
+
+class RingBuffer(object):
+    """Thread-safe fixed-capacity buffer keeping the newest items (instant replay)."""
+
+    def __init__(self, capacity: int):
+        if int(capacity) < 1:
+            raise ValueError("ring buffer capacity must be >= 1")
+        self.capacity = int(capacity)
+        self._items = deque(maxlen=self.capacity)
+        self._lock = threading.Lock()
+        self.pushed = 0
+
+    @classmethod
+    def for_seconds(cls, seconds: float, fps: float) -> "RingBuffer":
+        return cls(max(1, int(round(float(seconds) * float(fps)))))
+
+    def push(self, item) -> None:
+        with self._lock:
+            self._items.append(item)  # deque(maxlen) silently drops the oldest
+            self.pushed += 1
+
+    def snapshot(self, last: Optional[int] = None) -> list:
+        """Oldest-first copy of the newest ``last`` items (all if None); later pushes don't touch it."""
+        with self._lock:
+            items = list(self._items)
+        if last is not None:
+            items = items[-int(last):] if int(last) > 0 else []
+        return items
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
+class _SigintStop(object):
+    """First Ctrl+C sets ``event`` (loops finish cleanly); a second one raises KeyboardInterrupt."""
+
+    def __init__(self):
+        self.event = threading.Event()
+        self._old = None
+        self._installed = False
+
+    def _handler(self, signum, frame):
+        if self.event.is_set():
+            raise KeyboardInterrupt
+        self.event.set()
+        _log("Ctrl+C: stopping (press again to abort)")
+
+    def __enter__(self) -> threading.Event:
+        if threading.current_thread() is threading.main_thread():
+            self._old = signal.signal(signal.SIGINT, self._handler)
+            self._installed = True
+        return self.event
+
+    def __exit__(self, *exc) -> None:
+        if self._installed:  # the previous handler may be None (installed outside Python)
+            signal.signal(signal.SIGINT, self._old if self._old is not None else signal.SIG_DFL)
+            self._installed = False
+
+
+def stdin_poller(log: Callable[[str], None] = _log) -> Callable[[], Optional[str]]:
+    """Start a daemon thread reading console lines; returns ``poll() -> command | None``.
+
+    Uses ``os.read`` on the raw fd (not ``sys.stdin.readline``) so the blocked thread holds
+    no Python-level buffer lock: no shutdown hang/fatal error on Windows when we exit.
+    """
+    q: "queue.Queue[str]" = queue.Queue()
+    try:
+        fd = sys.stdin.fileno()
+    except Exception:
+        log("no console stdin: Ctrl+C stops the replay buffer")
+        return lambda: None
+
+    def reader() -> None:
+        buf = b""
+        while True:
+            try:
+                chunk = os.read(fd, 1024)
+            except (OSError, ValueError):
+                chunk = b""
+            if not chunk:
+                q.put("eof")
+                return
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                q.put(command_for_line(line.decode("utf-8", "replace")))
+
+    threading.Thread(target=reader, name="bt-stdin", daemon=True).start()
+    state = {"eof": False}
+
+    def poll() -> Optional[str]:
+        try:
+            cmd = q.get_nowait()
+        except queue.Empty:
+            return None
+        if cmd == "eof":
+            if not state["eof"]:
+                state["eof"] = True
+                log("stdin closed: Ctrl+C stops the replay buffer")
+            return None
+        return cmd
+
+    return poll
+
+
+class _TakeWriter(object):
+    """Background thread that writes replay snapshots so capture keeps running."""
+
+    def __init__(self, write_fn: Callable[[Path, list], Any]):
+        self._fn = write_fn
+        self._q: "queue.Queue" = queue.Queue()
+        self.written: List[Path] = []
+        self.failed: List[Path] = []
+        self._t = threading.Thread(target=self._run, name="bt-take-writer", daemon=True)
+        self._t.start()
+
+    def submit(self, root: Path, ticks: list) -> None:
+        self._q.put((root, ticks))
+
+    def _run(self) -> None:
+        while True:
+            job = self._q.get()
+            if job is None:
+                return
+            try:
+                self._fn(*job)
+                self.written.append(job[0])
+            except Exception as exc:  # keep capturing even if one save fails
+                self.failed.append(job[0])
+                _err("saving %s failed: %s" % (job[0], exc))
+
+    def close(self) -> None:
+        self._q.put(None)
+        self._t.join()
+
+
+def new_take_dir(parent: Path) -> Path:
+    """Reserve ``parent/take_YYYYmmdd_HHMMSS`` (suffix _2, _3... if taken)."""
+    parent = Path(parent)
+    parent.mkdir(parents=True, exist_ok=True)
+    base = time.strftime("take_%Y%m%d_%H%M%S")
+    for k in range(1, 1000):
+        p = parent / (base if k == 1 else "%s_%d" % (base, k))
+        try:
+            p.mkdir()
+            return p
+        except FileExistsError:
+            continue
+    raise CaptureError("could not create a new take folder in %s" % parent)
+
+
+# ------------------------------------------------------------ take writing
+_FRAME_FILE = re.compile(r"^\d{6}_(rgb|depth|mask)\.png$")
+_BODY_FILE = re.compile(r"^\d{6}\.json$")
+
+
+def clear_take_frames(root) -> int:
+    """Delete the frame files of an existing take (``--force``) so none of them is mistaken
+    for part of the new take: a shorter take, ``--matte none`` or no ``--body`` would
+    otherwise leave old masks / bodies that readers pick up. Returns the number removed."""
+    root = Path(root)
+    removed = 0
+    for sub in list(root.iterdir()) if root.is_dir() else []:
+        if not sub.is_dir():
+            continue
+        if re.match(r"^cam\d+$", sub.name):
+            pattern = _FRAME_FILE
+        elif sub.name == "bodies":
+            pattern = _BODY_FILE
+        else:
+            continue  # derived outputs (web/, unreal/, bullet/...) are left alone
+        for f in sub.iterdir():
+            if f.is_file() and pattern.match(f.name):
+                f.unlink()
+                removed += 1
+        try:
+            sub.rmdir()  # only succeeds if now empty
+        except OSError:
+            pass
+    return removed
+
+
+def _center_window(h: int, w: int, frac: float = 1.0 / 3.0) -> np.ndarray:
+    ch, cw = max(1, int(round(h * frac))), max(1, int(round(w * frac)))
+    win = np.zeros((h, w), dtype=bool)
+    y0, x0 = (h - ch) // 2, (w - cw) // 2
+    win[y0:y0 + ch, x0:x0 + cw] = True
+    return win
+
+
+def auto_subject_band(depth_m: np.ndarray, margin_m: float = 0.6, window_m: float = 0.5,
+                      min_frac: float = 0.08) -> Tuple[float, float]:
+    """Depth band of the nearest substantial surface in the central third of the image.
+
+    With the ZED 2i's wide FOV (~100 deg) a performer 3 m away covers only ~1/4 of the
+    central window, so a plain median lands on the background. ``matte.auto_band`` (shared
+    with the other stages) takes the first ``window_m`` slice of sorted centre depths that
+    holds >= ``min_frac`` of the pixels; band = its median +- margin.
+    """
+    return auto_band(depth_m, center_frac=1.0 / 3.0, margin_m=margin_m, window_m=window_m, min_frac=min_frac)
+
+
+def subject_matte(depth_m: np.ndarray, near: Optional[float] = None, far: Optional[float] = None) -> np.ndarray:
+    """matte.depth_band_matte with ``auto_subject_band`` when no band is given."""
+    if near is None or far is None:
+        near, far = auto_subject_band(depth_m)
+    return depth_band_matte(depth_m, near, far)
+
+
+def estimate_pivot(cameras: List[CameraInfo], depths_m: List[np.ndarray],
+                   masks: List[Optional[np.ndarray]], min_points: int = 20) -> np.ndarray:
+    """World-space orbit pivot from one tick.
+
+    Median of the masked points inside each camera's central third (a depth-band matte
+    also catches the floor around the performer's feet; the image centre keeps mostly the
+    subject). Fallback: the point at cam0's median centre depth on its optical axis.
+    """
+    pts = []
+    for cam, d, m in zip(cameras, depths_m, masks):
+        d = np.asarray(d, dtype=np.float32)
+        if m is None:
+            m = subject_matte(d)
+        sel = np.asarray(m, dtype=bool) & _center_window(*d.shape)
+        p, _ = unproject_depth(np.where(sel, d, 0.0), cam.fx, cam.fy, cam.cx, cam.cy)
+        if len(p):
+            pts.append(transform_points(cam.pose, p))
+    if pts and sum(len(p) for p in pts) >= min_points:
+        return subject_pivot(np.concatenate(pts))
+    d0 = np.asarray(depths_m[0], dtype=np.float32)
+    v = d0[_center_window(*d0.shape) & np.isfinite(d0) & (d0 > 0)]
+    z = float(np.median(v)) if v.size else 2.0
+    return transform_points(cameras[0].pose, np.array([[0.0, 0.0, z]]))[0]
+
+
+def write_take(root, ticks: List[Tick], cameras: List[CameraInfo], name: Optional[str] = None,
+               source: str = "zed2i", fps: float = 30.0,
+               matte: Tuple[str, Optional[float], Optional[float]] = ("auto", None, None),
+               pivot: Optional[List[float]] = None, body_info=None,
+               extra: Optional[Dict[str, Any]] = None, workers: Optional[int] = None) -> Take:
+    """Encode buffered ticks into a take folder (PNG encoding in a thread pool)."""
+    if not ticks:
+        raise CaptureError("no frames to write")
+    root = Path(root)
+    extra = dict(extra or {})
+    if len(cameras) > 1:
+        skew = [max(t.ts_ms) - min(t.ts_ms) for t in ticks]
+        cap = dict(extra.get("capture", {}))
+        cap["sync_skew_ms"] = {"mean": round(float(np.mean(skew)), 3), "max": round(float(np.max(skew)), 3)}
+        extra["capture"] = cap
+    take = Take.create(root, name or root.name, source, fps, cameras, extra=extra)
+    if body_info:
+        take.set_body_info(*body_info)
+    mode, near, far = matte
+
+    def depths_masks(tick: Tick):
+        depths = [decode_depth(d, take.depth_scale_mm) for d in tick.depth_mm]
+        if mode == "none":
+            return depths, [None] * len(depths)
+        return depths, [subject_matte(d, near, far) for d in depths]
+
+    def write_one(i: int) -> None:
+        tick = ticks[i]
+        depths, masks = depths_masks(tick)
+        for cam, rgb, d, m in zip(cameras, tick.rgb, depths, masks):
+            take.write_frame(cam.id, i, rgb, d, m)
+        if tick.bodies is not None:
+            take.write_bodies(i, tick.bodies)
+
+    t0 = time.time()
+    _log("writing %d frame(s) x %d camera(s) to %s ..." % (len(ticks), len(cameras), root))
+    with ThreadPoolExecutor(max_workers=workers or min(8, os.cpu_count() or 2)) as ex:
+        futures = [ex.submit(write_one, i) for i in range(len(ticks))]
+        try:
+            for f in futures:
+                f.result()  # re-raises worker exceptions
+        except BaseException:  # Ctrl+C / error: drop queued frames (no cancel_futures on 3.8)
+            for f in futures:
+                f.cancel()
+            raise
+    # set counters once (write_frame's own bookkeeping is not thread-safe)
+    take.frame_count = len(ticks)
+    ts = [float(t.ts_ms[0]) for t in ticks]
+    if any(not (v > 0) for v in ts):  # get_timestamp() is 0 for SVOs recorded without compression
+        _log("no image timestamps from the SDK; using frame index / %.0f fps" % fps)
+        ts = [i * 1000.0 / float(fps or 30.0) for i in range(len(ticks))]
+    take.timestamps_ms = ts
+    if pivot is None:
+        d, m = depths_masks(ticks[len(ticks) // 2])
+        pivot = estimate_pivot(cameras, d, m)
+    take.pivot = [float(v) for v in pivot]
+    take.save_meta()
+    _log("wrote %d frame(s) x %d camera(s) to %s in %.1f s (pivot %s)"
+         % (take.frame_count, len(cameras), root, time.time() - t0, ["%.2f" % v for v in take.pivot]))
+    return take
+
+
+# --------------------------------------------------------------- ZED access
+def import_pyzed():
+    try:
+        import pyzed.sl as sl  # ZED SDK Python API (installed by get_python_api.py)
+    except Exception as exc:  # ImportError, or OSError/DLL errors when CUDA is missing
+        sys.stderr.write(INSTALL_HELP % (exc, sys.executable))
+        return None
+    return sl
+
+
+def camera_params(info) -> Tuple[int, int, float, float, float, float, float]:
+    """(width, height, fx, fy, cx, cy, fps) of the rectified left image.
+
+    SDK 4.x/5.x: info.camera_configuration.{calibration_parameters,resolution,fps};
+    SDK 3.x fallback: info.{calibration_parameters,camera_resolution,camera_fps}.
+    verified (4.x/5.x path): CameraInformation.{camera_configuration,serial_number,camera_model},
+    CameraConfiguration.{calibration_parameters,resolution,fps}, CalibrationParameters.left_cam
+    (rectified fx, fy, cx, cy) (sl.pyx). The 3.x names are untested.
+    """
+    cfg = getattr(info, "camera_configuration", None)
+    calib = getattr(cfg, "calibration_parameters", None)
+    if calib is None:
+        calib = getattr(info, "calibration_parameters")
+    res = getattr(cfg, "resolution", None)
+    if res is None:
+        res = getattr(info, "camera_resolution")
+    fps = getattr(cfg, "fps", None)
+    if fps is None:
+        fps = getattr(info, "camera_fps", 0.0)
+    left = calib.left_cam
+    return (int(res.width), int(res.height), float(left.fx), float(left.fy),
+            float(left.cx), float(left.cy), float(fps or 0.0))
+
+
+def load_calibration(sl, path) -> Dict[int, np.ndarray]:
+    """ZED360 fusion configuration JSON -> {serial: world_from_cam (OpenCV camera frame)}."""
+    if not os.path.isfile(str(path)):
+        raise CaptureError("calibration file not found: %s" % path)
+    reader = getattr(sl, "read_fusion_configuration_file", None)
+    if reader is None:
+        raise CaptureError("this pyzed has no read_fusion_configuration_file (ZED SDK 4.0+ needed)")
+    # verified: read_fusion_configuration_file(json_config_filename, coord_system, unit) ->
+    # list[FusionConfiguration] with .serial_number (int) and .pose (Transform, the camera's
+    # WORLD pose in the requested unit / coordinate system) (sl.pyx; fused_cameras.py sample)
+    try:
+        confs = reader(str(path), sl.COORDINATE_SYSTEM.RIGHT_HANDED_Y_UP, sl.UNIT.METER)
+    except Exception as exc:  # malformed JSON etc.
+        raise CaptureError("could not read calibration file %s: %s" % (path, exc))
+    out: Dict[int, np.ndarray] = {}
+    for c in confs or []:
+        # verified: Transform(Matrix4f).m -> 4x4 numpy, row-major, translation in column 3 (sl.pyx)
+        pose_gl = np.asarray(c.pose.m, dtype=np.float64).reshape(4, 4)
+        out[int(c.serial_number)] = pose_gl @ CV_TO_GL  # camera pose in RH-Y-up -> OpenCV camera
+    if not out:
+        raise CaptureError("no cameras found in calibration file %s" % path)
+    return out
+
+
+def body_layout(sl, fmt: str) -> Tuple[List[Tuple[int, int]], Optional[List[str]]]:
+    """Bones (index pairs) and keypoint names of a ZED body format, e.g. 'BODY_18'."""
+    # verified: module-level sl.BODY_{18,34,38}_BONES = [(PARTS.A, PARTS.B), ...] and
+    # sl.BODY_{18,34,38}_PARTS enum.Enum classes ending with LAST (sl.pyx)
+    bones_src = getattr(sl, fmt + "_BONES", None)
+    if bones_src is None:
+        raise CaptureError("this pyzed has no %s_BONES (ZED SDK 4.0+ needed)" % fmt)
+    bones = [(_val(a), _val(b)) for a, b in bones_src]
+    parts = getattr(sl, fmt + "_PARTS", None)
+    names = None
+    if parts is not None:
+        items = sorted((_val(m), n) for n, m in _enum_items(parts) if n != "LAST")
+        names = [n.lower() for _, n in items]
+    return bones, names
+
+
+class _Unit(object):
+    """One opened ZED (live or SVO) plus its reusable sl.Mat buffers."""
+
+    def __init__(self, sl, zed, cam: CameraInfo, fps: float, recording: bool = False):
+        self.sl = sl
+        self.zed = zed
+        self.cam = cam
+        self.fps = fps
+        self.recording = recording
+        self.image = sl.Mat()
+        self.depth = sl.Mat()
+        self.body_rt = None
+        self.bodies = None
+        self.kp_count = None  # keypoints per body of the chosen format (None = keep all)
+        self.depth_sign = 1.0
+        self.svo_left: Optional[int] = None  # SVO frames from the start position to the end
+        self.warned = set()  # grab() warning names already reported
+        self._checked = False
+        self._closed = False
+
+    def warn_once(self, err) -> None:
+        name = _name(err)
+        if name not in self.warned:
+            self.warned.add(name)
+            _log("warning: %s (serial %s) reports %s; frames are kept" % (self.cam.id, self.cam.serial, name))
+
+    def retrieve(self) -> Optional[Tuple[np.ndarray, np.ndarray, float]]:
+        """Copy the grabbed image / depth out of the SDK; None if a retrieve call failed."""
+        sl = self.sl
+        err = self.zed.retrieve_image(self.image, sl.VIEW.LEFT)
+        if not sdk_ok(sl, err):
+            return None
+        rgb = bgra_to_rgb(self.image.get_data())  # copy: get_data() aliases the Mat buffer
+        err = self.zed.retrieve_measure(self.depth, sl.MEASURE.DEPTH)
+        if not sdk_ok(sl, err):
+            return None
+        raw = self.depth.get_data()
+        if not self._checked:
+            self._first_frame_checks(rgb, raw)
+        dmm = depth_to_mm(raw if self.depth_sign > 0 else -np.asarray(raw, dtype=np.float32))
+        ts = float(self.zed.get_timestamp(sl.TIME_REFERENCE.IMAGE).get_milliseconds())
+        if dmm.shape != rgb.shape[:2]:
+            raise CaptureError("%s: depth %r and image %r sizes differ" % (self.cam.id, dmm.shape, rgb.shape))
+        return rgb, dmm, ts
+
+    def _first_frame_checks(self, rgb: np.ndarray, raw) -> None:
+        self._checked = True
+        h, w = rgb.shape[:2]
+        if (w, h) != (self.cam.width, self.cam.height):
+            _log("%s: image is %dx%d but calibration says %dx%d; rescaling intrinsics"
+                 % (self.cam.id, w, h, self.cam.width, self.cam.height))
+            self.cam = self.cam.scaled(w, h)
+        d = np.asarray(raw, dtype=np.float32)
+        fin = d[np.isfinite(d)]
+        pos, neg = int(np.count_nonzero(fin > 0)), int(np.count_nonzero(fin < 0))
+        if neg > pos:  # MEASURE.DEPTH should be a positive distance; never lose a take over a sign
+            self.depth_sign = -1.0
+            _log("warning: %s depth values are negative in this SDK build; using |Z|" % self.cam.id)
+        elif pos == 0:
+            _log("warning: %s first frame has no valid depth (lens covered? subject outside "
+                 "--min-depth/--max-depth? depth module failed?)" % self.cam.id)
+
+    def retrieve_bodies(self) -> List[Dict[str, Any]]:
+        err = self.zed.retrieve_bodies(self.bodies, self.body_rt)
+        if err is not None and not sdk_ok(self.sl, err):
+            return []
+        out = []
+        k = self.kp_count
+        for b in self.bodies.body_list:
+            if _name(getattr(b, "tracking_state", "OK")) in ("SEARCHING", "TERMINATE"):
+                continue  # lost/occluded: positions are only extrapolated
+            kp = keypoints_to_world(b.keypoint, self.cam.pose)[:k]
+            conf = np.asarray(getattr(b, "keypoint_confidence", []), dtype=np.float64).ravel()[:k]
+            out.append({"id": int(b.id), "keypoints": kp.tolist(), "confidence": conf.tolist()})
+        return out
+
+    def dropped(self) -> int:
+        # verified: Camera.get_frame_dropped_count() -> int, frames dropped since the first grab (sl.pyx)
+        fn = getattr(self.zed, "get_frame_dropped_count", None)
+        try:
+            return int(fn()) if fn else 0
+        except Exception:
+            return 0
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self.recording:
+                self.zed.disable_recording()
+        finally:
+            self.zed.close()
+
+
+def grab_tick(sl, units: List[_Unit], runtime) -> Tuple[str, Any]:
+    """Grab every camera once -> ('ok', Tick) | ('eof', None) | ('fail', error_code)."""
+    eof = getattr(sl.ERROR_CODE, "END_OF_SVOFILE_REACHED", None)
+    rgbs, depths, tss, bodies = [], [], [], None
+    for u in units:
+        err = u.zed.grab(runtime)
+        if eof is not None and err == eof:
+            return "eof", None
+        if not sdk_ok(sl, err) or _name(err) in NO_FRAME_WARNINGS:
+            return "fail", err
+        if err != sl.ERROR_CODE.SUCCESS:
+            u.warn_once(err)  # SDK 5.x warning: the frame is valid
+        got = u.retrieve()
+        if got is None:
+            return "fail", "retrieve failed"
+        rgb, dmm, ts = got
+        rgbs.append(rgb)
+        depths.append(dmm)
+        tss.append(ts)
+        if u.body_rt is not None:
+            bodies = u.retrieve_bodies()
+    return "ok", Tick(rgbs, depths, tss, bodies)
+
+
+def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resolution,
+               calib: Optional[Dict[int, np.ndarray]], multi: bool) -> _Unit:
+    init = sl.InitParameters()
+    init.depth_mode = depth_mode
+    init.coordinate_units = sl.UNIT.METER
+    init.coordinate_system = sl.COORDINATE_SYSTEM.RIGHT_HANDED_Y_UP
+    init.depth_minimum_distance = float(args.min_depth)
+    init.depth_maximum_distance = float(args.max_depth)
+    if args.svo:
+        init.set_from_svo_file(str(args.svo))
+        init.svo_real_time_mode = False  # process every recorded frame
+        what = "SVO file %s" % args.svo
+    else:
+        init.camera_resolution = resolution
+        init.camera_fps = int(args.fps)
+        if serial is not None:
+            init.set_from_serial_number(int(serial))
+        what = "ZED serial %s" % serial if serial is not None else "the first ZED camera"
+    zed = sl.Camera()
+    _log("opening %s ..." % what)
+    err = zed.open(init)
+    if not sdk_ok(sl, err):
+        try:
+            zed.close()
+        except Exception:
+            pass
+        raise CaptureError("could not open %s: %s\n%s" % (what, _name(err), SVO_HINTS if args.svo else OPEN_HINTS))
+    if err != sl.ERROR_CODE.SUCCESS:  # e.g. CONFIGURATION_FALLBACK: opened, but not as requested
+        _log("warning: %s opened with %s" % (what, _name(err)))
+
+    try:
+        info = zed.get_camera_information()
+        w, h, fx, fy, cx, cy, fps = camera_params(info)
+        real_serial = int(getattr(info, "serial_number", serial or 0) or 0)
+        model = _name(getattr(info, "camera_model", "ZED2i"))
+        if calib is not None:
+            if real_serial not in calib:
+                raise CaptureError("camera %d is not in the calibration file (it has %s); re-run ZED360"
+                                   % (real_serial, ", ".join(str(s) for s in sorted(calib))))
+            pose = calib[real_serial]
+        else:
+            pose = CV_TO_GL  # single camera: world = cam0's OpenGL frame
+        cam = CameraInfo(id="cam%d" % index, width=w, height=h, fx=fx, fy=fy, cx=cx, cy=cy,
+                         world_from_cam=np.asarray(pose).tolist(), serial=real_serial or None, model=model)
+        fps = fps or float(args.fps)
+
+        svo_left = None
+        if args.svo:
+            # verified: get_svo_number_of_frames() -> int (-1 if not an SVO), set_svo_position(int)
+            # = frame read by the next grab(), grab() -> END_OF_SVOFILE_REACHED at the end (sl.pyx;
+            # svo_export.py / svo_playback.py samples)
+            total = int(zed.get_svo_number_of_frames())
+            if args.start_frame:
+                if total > 0 and args.start_frame >= total:
+                    raise CaptureError("--start-frame %d is past the end of the SVO (%d frames)" % (args.start_frame, total))
+                zed.set_svo_position(int(args.start_frame))
+            svo_left = total - int(args.start_frame) if total > 0 else None
+            _log("SVO: %d frames, %dx%d @ %.0f fps, starting at frame %d" % (total, w, h, fps, args.start_frame))
+        else:
+            _log("opened %s serial %s: %dx%d @ %.0f fps" % (model, real_serial, w, h, fps))
+
+        recording = False
+        if args.record_svo:
+            path = Path(args.record_svo)
+            if multi:  # one file per camera
+                path = path.with_name("%s_%d%s" % (path.stem, real_serial, path.suffix or ".svo2"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # verified: RecordingParameters(video_filename, compression_mode, ...) and
+            # SVO_COMPRESSION_MODE.{LOSSLESS,H264,H265,H264_LOSSLESS,H265_LOSSLESS} (sl.pyx)
+            rec = sl.RecordingParameters(str(path), sl.SVO_COMPRESSION_MODE.H264)
+            rerr = zed.enable_recording(rec)
+            if not sdk_ok(sl, rerr):
+                raise CaptureError("could not start SVO recording to %s: %s (H264 needs NVENC; "
+                                   "update the GPU driver or try another path)" % (path, _name(rerr)))
+            recording = True
+            _log("recording SVO to %s" % path)
+        unit = _Unit(sl, zed, cam, fps, recording)
+        unit.svo_left = svo_left
+        return unit
+    except BaseException:
+        zed.close()
+        raise
+
+
+def _enable_body(sl, unit: _Unit, args):
+    fmt = args.body
+    bones, names = body_layout(sl, fmt)
+    zed = unit.zed
+    ptp = sl.PositionalTrackingParameters()
+    # verified: PositionalTrackingParameters.set_as_static ("camera will not move"; tracking-
+    # dependent modules work without extra computation) (sl.pyx). Body tracking with
+    # enable_tracking needs positional tracking first (body tracking samples / tutorial 8).
+    ptp.set_as_static = True
+    err = zed.enable_positional_tracking(ptp)
+    if not sdk_ok(sl, err):
+        raise CaptureError("enable_positional_tracking failed: %s" % _name(err))
+    btp = sl.BodyTrackingParameters()
+    btp.enable_tracking = True
+    # verified: BODY_FORMAT.BODY_34 "Requires body fitting enabled"; optional for BODY_38,
+    # not used for BODY_18 (sl.pyx BODY_FORMAT docs)
+    btp.enable_body_fitting = fmt != "BODY_18"
+    btp.detection_model = getattr(sl.BODY_TRACKING_MODEL, "HUMAN_BODY_" + args.body_model)
+    btp.body_format = getattr(sl.BODY_FORMAT, fmt)
+    _log("enabling body tracking %s / HUMAN_BODY_%s (the first run optimises the AI model; "
+         "this can take several minutes)" % (fmt, args.body_model))
+    err = zed.enable_body_tracking(btp)
+    if not sdk_ok(sl, err):
+        raise CaptureError("enable_body_tracking failed: %s (needs internet once to download the model)" % _name(err))
+    unit.body_rt = sl.BodyTrackingRuntimeParameters()
+    unit.bodies = sl.Bodies()
+    unit.kp_count = len(names) if names else None
+    return fmt, bones, names
+
+
+def capture_ticks(sl, units: List[_Unit], runtime, n_frames: int, stop: threading.Event,
+                  fps: float = 30.0) -> List[Tick]:
+    """Grab ticks into memory until ``n_frames`` (0 = unlimited), end of SVO or ``stop``."""
+    ticks: List[Tick] = []
+    fails = 0
+    every = max(1, int(round(fps)))
+    while (n_frames <= 0 or len(ticks) < n_frames) and not stop.is_set():
+        try:
+            status, tick = grab_tick(sl, units, runtime)
+        except MemoryError:  # frames live in RAM until the end: keep what fits
+            _log("warning: out of memory after %d frame(s); stopping and writing those "
+                 "(use --frames/--seconds or a lower --resolution)" % len(ticks))
+            break
+        if status == "eof":
+            _log("end of SVO file reached")
+            break
+        if status == "fail":
+            fails += 1
+            if fails >= MAX_CONSECUTIVE_FAILS:
+                raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(tick), OPEN_HINTS))
+            continue
+        fails = 0
+        ticks.append(tick)
+        if len(ticks) % every == 0:
+            _log("  %d frame(s)" % len(ticks) + ("/%d" % n_frames if n_frames > 0 else ""))
+    return ticks
+
+
+# --------------------------------------------------------------------- runs
+def _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra) -> int:
+    fps = units[0].fps
+    if args.frames is not None:
+        n = int(args.frames)
+    else:  # at least one frame: 0 would mean "unlimited"
+        n = max(1, int(round((args.seconds if args.seconds is not None else DEFAULT_SECONDS) * fps)))
+    per_tick = sum(u.cam.width * u.cam.height * 5 for u in units)  # RGB 3 B + depth 2 B per pixel
+    planned = n if n > 0 else units[0].svo_left  # None: live until Ctrl+C
+    if planned is not None and units[0].svo_left is not None:
+        planned = min(planned, units[0].svo_left)
+    _log("capturing %s from %d camera(s) at %.0f fps (~%.0f MB RAM per second%s; Ctrl+C stops early)"
+         % ("%d frames" % n if n > 0 else "until Ctrl+C / end of file", len(units), fps, per_tick * fps / 1e6,
+            ", ~%.1f GB in total" % (per_tick * planned / 1e9) if planned else ""))
+    with _SigintStop() as stop:
+        ticks = capture_ticks(sl, units, runtime, n, stop, fps)
+        if stop.is_set():
+            _log("stopped after %d frame(s)" % len(ticks))
+    if not args.svo:
+        extra["dropped_frames"] = sum(u.dropped() for u in units)
+        if extra["dropped_frames"]:
+            _log("warning: the SDK dropped %d frame(s) (USB bandwidth / CPU / GPU load)" % extra["dropped_frames"])
+    cams = [u.cam for u in units]
+    for u in units:  # finish SVO recording and free the GPU before PNG encoding
+        u.close()
+    if not ticks:
+        raise CaptureError("no frames were captured")
+    if (Path(args.out) / META_NAME).exists():  # --force: old frame files must not leak into the new take
+        _log("--force: removed %d file(s) of the previous take" % clear_take_frames(args.out))
+    write_take(args.out, ticks, cams, source="svo" if args.svo else "zed2i", fps=fps, matte=matte,
+               pivot=pivot, body_info=body_info, extra={"capture": extra})
+    _log("inspect with: python -m bt info %s" % args.out)
+    return 0
+
+
+def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=None) -> int:
+    fps = units[0].fps
+    ring = RingBuffer.for_seconds(args.replay_buffer, fps)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    source = "svo" if args.svo else "zed2i"
+
+    def save(root: Path, ticks: list) -> None:
+        write_take(root, ticks, [u.cam for u in units], source=source, fps=fps, matte=matte,
+                   pivot=pivot, body_info=body_info, extra={"capture": dict(extra, replay_buffer_s=args.replay_buffer)})
+
+    writer = _TakeWriter(save)
+    if poll is None:
+        poll = stdin_poller()
+    per_tick = sum(u.cam.width * u.cam.height * 5 for u in units)
+    _log("replay buffer: last %.1f s (%d ticks, ~%.0f MB RAM). Enter = save a take into %s, "
+         "q + Enter = quit, Ctrl+C = quit" % (args.replay_buffer, ring.capacity, per_tick * ring.capacity / 1e6, out))
+    fails = 0
+    try:
+        with _SigintStop() as stop:
+            while not stop.is_set():
+                status, tick = grab_tick(sl, units, runtime)
+                if status == "eof":
+                    _log("end of SVO file reached")
+                    break
+                if status == "fail":
+                    fails += 1
+                    if fails >= MAX_CONSECUTIVE_FAILS:
+                        raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(tick), OPEN_HINTS))
+                    continue
+                fails = 0
+                ring.push(tick)
+                cmd = poll() if not stop.is_set() else None
+                if cmd == "save":
+                    snap = ring.snapshot()
+                    root = new_take_dir(out)
+                    _log("saving the last %.1f s (%d frames) -> %s" % (len(snap) / fps, len(snap), root))
+                    writer.submit(root, snap)
+                elif cmd == "quit":
+                    break
+                elif cmd == "help":
+                    _log("Enter = save the last %.1f s, q + Enter = quit" % args.replay_buffer)
+    finally:
+        for u in units:
+            u.close()
+        writer.close()  # wait for pending saves
+    _log("saved %d take(s)%s" % (len(writer.written), " (%d failed)" % len(writer.failed) if writer.failed else ""))
+    return 1 if writer.failed else 0
+
+
+def run(args, sl, poll: Optional[Callable[[], Optional[str]]] = None) -> int:
+    """Capture with an already imported ``pyzed.sl`` (tests pass a fake). Returns an exit code."""
+    try:
+        return _run(args, sl, poll)
+    except CaptureError as exc:
+        _err(str(exc))
+        return 2
+    except OSError as exc:  # disk full, no permission, --out is a file, ...
+        _err("file system error: %s (check --out / --record-svo paths and free disk space)" % exc)
+        return 2
+    except KeyboardInterrupt:  # second Ctrl+C (or Ctrl+C while writing PNGs)
+        _err("aborted by Ctrl+C; the take may be incomplete")
+        return 130
+
+
+def _check_args(args) -> None:
+    if args.start_frame and not args.svo:
+        raise CaptureError("--start-frame needs --svo")
+    if args.svo and args.serials:
+        raise CaptureError("--svo and --serials are exclusive (the SVO file defines the camera)")
+    if args.svo and args.record_svo:
+        raise CaptureError("--record-svo cannot be combined with --svo playback")
+    if args.svo and not os.path.isfile(args.svo):
+        raise CaptureError("SVO file not found: %s" % args.svo)
+    if os.path.exists(args.out) and not os.path.isdir(args.out):
+        raise CaptureError("--out %s is a file; give a folder" % args.out)
+    if args.frames is not None and args.frames < 0:
+        raise CaptureError("--frames must be >= 0 (0 = until Ctrl+C / end of SVO)")
+    if args.seconds is not None and args.seconds <= 0:
+        raise CaptureError("--seconds must be > 0")
+    if args.replay_buffer is not None and args.replay_buffer <= 0:
+        raise CaptureError("--replay-buffer must be > 0 seconds")
+    if not 0 < args.min_depth < args.max_depth:
+        raise CaptureError("need 0 < --min-depth < --max-depth")
+    if not 1 <= args.confidence <= 100:
+        raise CaptureError("--confidence must be 1..100 (100 keeps every depth pixel)")
+    if args.fps <= 0:
+        raise CaptureError("--fps must be > 0")
+    if args.start_frame < 0:
+        raise CaptureError("--start-frame must be >= 0")
+    parse_matte(args.matte)
+    parse_pivot(args.pivot)
+    parse_serials(args.serials)
+
+
+def _run(args, sl, poll) -> int:
+    _check_args(args)
+    matte = parse_matte(args.matte)
+    pivot = parse_pivot(args.pivot)
+    depth_mode = enum_member(sl.DEPTH_MODE, args.depth_mode, "depth mode")
+    if _name(depth_mode) in NO_DEPTH_MODES:
+        raise CaptureError("--depth-mode %s computes no depth; a take needs depth (try NEURAL, "
+                           "NEURAL_LIGHT for speed or NEURAL_PLUS for quality)" % _name(depth_mode))
+    resolution = enum_member(sl.RESOLUTION, args.resolution, "resolution")
+    serials = parse_serials(args.serials)
+    if serials == "all":
+        # verified: static Camera.get_device_list() -> list[DeviceProperties] with .serial_number (sl.pyx)
+        serials = [int(d.serial_number) for d in sl.Camera.get_device_list()]
+        if not serials:
+            raise CaptureError("no ZED camera detected\n" + OPEN_HINTS)
+        _log("cameras found: %s" % ", ".join(str(s) for s in serials))
+    serials = serials or [None]
+    multi = len(serials) > 1
+    if multi and not args.calib:
+        raise CaptureError(MULTI_NEEDS_CALIB)
+    calib = load_calibration(sl, args.calib) if args.calib else None
+    if not args.replay_buffer and (Path(args.out) / META_NAME).exists() and not args.force:
+        raise CaptureError("%s already holds a take; pass --force to overwrite or choose another --out" % args.out)
+
+    units: List[_Unit] = []
+    try:
+        for i, s in enumerate(serials):
+            units.append(_open_unit(sl, i, s, args, depth_mode, resolution, calib, multi))
+        runtime = sl.RuntimeParameters()
+        runtime.confidence_threshold = int(args.confidence)
+        # 3D outputs (incl. body keypoints) in each camera's own frame. verified: BodyData.keypoint
+        # is "defined in InitParameters.coordinate_units and expressed in
+        # RuntimeParameters.measure3D_reference_frame"; undetected keypoints are non-finite (sl.pyx)
+        runtime.measure3D_reference_frame = sl.REFERENCE_FRAME.CAMERA
+        body_info = _enable_body(sl, units[0], args) if args.body != "none" else None
+        sdk = getattr(sl.Camera, "get_sdk_version", None)  # verified: static, returns str (sl.pyx)
+        extra = {
+            "sdk": str(sdk()) if callable(sdk) else None,
+            "resolution": args.resolution if not args.svo else "svo",
+            "depth_mode": _name(depth_mode),
+            "depth_range_m": [float(args.min_depth), float(args.max_depth)],
+            "confidence_threshold": int(args.confidence),
+            "serials": [u.cam.serial for u in units],
+            "svo": str(args.svo) if args.svo else None,
+            "start_frame": int(args.start_frame),
+            "record_svo": str(args.record_svo) if args.record_svo else None,
+            "matte": args.matte,
+            "sync": SYNC_NOTE if multi else None,
+        }
+        if args.replay_buffer:
+            return _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll)
+        return _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra)
+    finally:
+        for u in units:
+            u.close()
+
+
+# ---------------------------------------------------------------------- CLI
+def register(subparsers) -> None:
+    p = subparsers.add_parser("capture", help="record a take from ZED 2i camera(s) or an SVO file",
+                              description=__doc__.split("\n\n")[0])
+    p.add_argument("--out", required=True, help="take folder (with --replay-buffer: parent folder of saved takes)")
+    src = p.add_argument_group("source")
+    src.add_argument("--serials", default=None, help="comma-separated camera serials, or 'all' (default: first camera)")
+    src.add_argument("--svo", default=None, help=".svo/.svo2 file to play back instead of a live camera")
+    src.add_argument("--start-frame", type=int, default=0, help="first SVO frame")
+    src.add_argument("--calib", default=None, help="ZED360 fusion configuration JSON (required for several cameras)")
+    cam = p.add_argument_group("camera")
+    cam.add_argument("--resolution", choices=RESOLUTIONS, default="HD720")
+    cam.add_argument("--fps", type=int, default=30)
+    cam.add_argument("--depth-mode", default="NEURAL",
+                     help="sl.DEPTH_MODE name: NEURAL_LIGHT, NEURAL (default), NEURAL_PLUS, ... (5.x)")
+    cam.add_argument("--min-depth", type=float, default=0.3, help="metres")
+    cam.add_argument("--max-depth", type=float, default=10.0, help="metres")
+    cam.add_argument("--confidence", type=int, default=95, help="RuntimeParameters.confidence_threshold (1-100)")
+    length = p.add_mutually_exclusive_group()
+    length.add_argument("--frames", type=int, default=None, help="frames to capture (0 = until Ctrl+C / end of SVO)")
+    length.add_argument("--seconds", type=float, default=None, help="seconds to capture (default %.0f)" % DEFAULT_SECONDS)
+    p.add_argument("--record-svo", default=None, metavar="PATH", help="also record an H264 SVO while capturing")
+    p.add_argument("--replay-buffer", type=float, default=None, metavar="SECONDS",
+                   help="instant replay: keep the last SECONDS in RAM, Enter saves them as a new take")
+    p.add_argument("--body", choices=BODY_FORMATS, default="none", help="ZED body tracking format (cam0)")
+    p.add_argument("--body-model", choices=BODY_MODELS, default="FAST", help="HUMAN_BODY_<model>")
+    p.add_argument("--matte", default="auto", help="auto | none | near,far (metres) depth-band subject matte")
+    p.add_argument("--pivot", default="auto", help="auto | x,y,z orbit pivot in world metres")
+    p.add_argument("--force", action="store_true", help="overwrite an existing take in --out")
+    p.set_defaults(func=main)
+
+
+def main(args: argparse.Namespace) -> int:
+    try:
+        _check_args(args)  # cheap checks before touching the SDK
+    except CaptureError as exc:
+        _err(str(exc))
+        return 2
+    sl = import_pyzed()
+    if sl is None:
+        return 3
+    return run(args, sl)

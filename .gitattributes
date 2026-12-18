@@ -1,0 +1,6 @@
+# Keep LF everywhere so diffs stay clean when Windows, macOS and Linux AIs/people hand off.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.glb binary
+*.depth binary

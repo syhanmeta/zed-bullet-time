@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>불릿타임 뷰어 · ZED bullet-time viewer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="gl" aria-label="3D point cloud view"></canvas>
+
+  <header id="topbar" class="glass">
+    <div class="brand">불릿타임 <span class="en">bullet-time</span></div>
+    <div id="takeName" class="take">…</div>
+    <div id="modeChip" class="chip" hidden></div>
+  </header>
+
+  <div id="hud" class="glass mono" aria-live="off">
+    <div><span class="k">프레임</span> <span id="hudFrame">–</span></div>
+    <div><span class="k">단계</span> <span id="hudPhase">–</span></div>
+    <div><span class="k">yaw</span> <span id="hudYaw">–</span></div>
+    <div><span class="k">fps</span> <span id="hudFps">–</span></div>
+    <div id="hudWarn" class="warn" hidden></div>
+  </div>
+
+  <div id="loader" class="glass" hidden>
+    <div class="bar"><div id="loadBar"></div></div>
+    <div id="loadText" class="mono">불러오는 중… loading</div>
+  </div>
+
+  <details id="panel" class="glass" open>
+    <summary>보기 설정 <span class="en">view</span></summary>
+    <label class="row"><input type="checkbox" id="tPoints" checked> 포인트 클라우드 <kbd>P</kbd></label>
+    <label class="row" id="rowSkeleton"><input type="checkbox" id="tSkeleton" checked> 스켈레톤 <kbd>K</kbd></label>
+    <label class="row"><input type="checkbox" id="tFrustums" checked> 카메라 프러스텀 <kbd>F</kbd></label>
+    <label class="row"><input type="checkbox" id="tTint"> 카메라별 색상 <kbd>C</kbd></label>
+    <label class="col">점 크기 <span class="en">point size</span>
+      <input type="range" id="pointSize" min="0.4" max="4" step="0.1" value="1.6">
+    </label>
+    <div class="hints">
+      <div>드래그 <span class="en">drag</span> → 회전 orbit</div>
+      <div>휠 <span class="en">wheel</span> → 줌 zoom</div>
+      <div>우클릭/Shift+드래그 → 이동 pan</div>
+      <div>더블클릭 <kbd>R</kbd> → 기준 카메라 reset</div>
+      <div><kbd>Space</kbd> 재생 · <kbd>←</kbd><kbd>→</kbd> 프레임 · <kbd>B</kbd> 불릿타임</div>
+    </div>
+  </details>
+
+  <aside id="aiPanel" class="glass" hidden>
+    <div class="aiHead">
+      <span>AI 뷰 <span class="en">generated views</span></span>
+      <select id="aiSelect" aria-label="AI view set"></select>
+    </div>
+    <div class="aiImgWrap"><img id="aiImg" alt="AI generated view"></div>
+    <input type="range" id="aiSlider" min="0" max="0" step="1" value="0" aria-label="AI view">
+    <div id="aiCaption" class="mono dim">–</div>
+  </aside>
+
+  <footer id="transport" class="glass">
+    <button id="bStepBack" title="이전 프레임 (←)" aria-label="previous frame">&#x23EE;</button>
+    <button id="bPlay" title="재생/정지 (Space)" aria-label="play/pause">&#x25B6;</button>
+    <button id="bStepFwd" title="다음 프레임 (→)" aria-label="next frame">&#x23ED;</button>
+    <input type="range" id="timeline" min="0" max="0" step="1" value="0" aria-label="timeline">
+    <span id="frameLabel" class="mono">–</span>
+    <select id="speed" title="재생 속도 playback speed" aria-label="playback speed">
+      <option value="0.25">0.25×</option>
+      <option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option>
+      <option value="2">2×</option>
+    </select>
+    <button id="bBullet" class="hot" title="불릿타임 재생 (B)">불릿타임 <kbd>B</kbd></button>
+  </footer>
+
+  <div id="message" class="glass" hidden role="alert">
+    <h2 id="msgTitle"></h2>
+    <pre id="msgBody"></pre>
+  </div>
+
+  <noscript><div class="glass noscript">JavaScript가 필요합니다 · this viewer needs JavaScript.</div></noscript>
+  <script>
+    // Classic script on purpose: browsers never load a type="module" script from file://
+    // (module requests use CORS and file:// is never same-origin - MDN "JavaScript modules"),
+    // so viewer.js cannot report this case itself.
+    (function () {
+      function show(title, body) {
+        document.getElementById("msgTitle").textContent = title;
+        document.getElementById("msgBody").textContent = body;
+        document.getElementById("message").hidden = false;
+        document.getElementById("takeName").textContent = "–";
+      }
+      var how = "1) 내보내기 export:   python -m bt export-web --take captures/demo\n" +
+        "2) 저장소 루트에서 서버 실행 serve the repo root:   python -m http.server 8000 --bind 127.0.0.1\n" +
+        "3) 열기 open:   http://127.0.0.1:8000/viewer/index.html?take=../captures/demo/web/manifest.json";
+      if (location.protocol === "file:") {
+        show("로컬 서버가 필요합니다 · needs an HTTP server",
+          "file:// 로 열면 브라우저가 뷰어 스크립트와 데이터를 읽지 못합니다\n" +
+          "(module scripts and fetch() are blocked for file:// pages).\n\n" + how);
+      } else if (!("noModule" in document.createElement("script"))) {
+        show("브라우저가 너무 오래되었습니다 · browser too old",
+          "ES modules + WebGL2 are required: use a current Chrome, Edge, Firefox or Safari.");
+      } else {
+        // Deferred module scripts run before "load"; if viewer.js (or btmath.js) failed to
+        // load or threw while loading, window.__btViewer was never set.
+        window.addEventListener("load", function () {
+          if (!window.__btViewer && document.getElementById("message").hidden) {
+            show("뷰어 스크립트를 불러오지 못했습니다 · viewer script did not load",
+              "viewer.js / btmath.js could not be loaded (see the browser console).\n\n" + how);
+          }
+        });
+      }
+    })();
+  </script>
+  <script type="module" src="viewer.js"></script>
+</body>
+</html>
