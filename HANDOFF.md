@@ -5,20 +5,28 @@
 
 ## 현재 상태
 
-- **기준 브랜치**: `main` · 마지막 갱신: 2026-12-18 · Claude (Opus 5.5, Claude Code)
+- **기준 브랜치**: `antigravity/p8-setup-and-features` (`main`은 `301c7e9` 유지, Claude 인페인트 WIP는 `wip/claude-inpaint` 브랜치에 보존) · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — GitHub Public 저장소(`syhanmeta/zed-bullet-time`) 및 ThinkStation P8 설치 키트(`setup/` + Release `p8-setup-v1`) 배포 완료
 - **실제 환경으로 검증 완료**
-  - **Unreal 5.8.4**(테스트 프로젝트 `D:\UnrealProjects58\ZedBulletTime`): `import_bullet_time.py`가 오류 없이 실행됨. GLB 60개 → StaticMesh 60개,
-    149프레임 시퀀스(카메라 컷, 바인딩 77개), 메시 경계 기준 축 매핑 오차 **0.0 cm**, 카메라 키와 매니페스트 오차 6e-6, 가시성 키 정상.
-    다시 실행해도 기존 에셋 위로 대화상자 없이 재임포트됨(2회 실행으로 확인). 재검증: `tools/ue_smoke.py`(파일 맨 위 주석)
-  - **ComfyUI 0.46 실제 서버**(`D:\ComfyUI`, RTX 3070): 두 워크플로의 노드, 입력, 링크 타입이 서버 정의와 일치. 업로드 → 실행 → `/view` 왕복이 픽셀 단위로 동일.
-    모델이 없을 때의 오류 메시지도 정상
-  - Khronos glTF Validator: 오류 0, 경고 0 · vermin: Python 3.8 호환 · 테스트: pytest 119, node 20
+  - **ZED 2i 실촬영 완료(2026-12-18)**:
+    - **CUDA 13.0.88** + **ZED SDK 5.6.1** + **TensorRT 10.13.3** + **`pyzed 5.6`** (`C:\Users\MFC\venvs\zed-bt`, Python 3.15.2) 설치 및 `ZED Diagnostic` GPU/CUDA 통과.
+    - **실물 ZED 2i(`S/N 37719865`, FW 1523)**: 팩토리 캘리브레이션 기준 **4mm 렌즈** 확인(`672×376`에서 `fx=fy=493.93`, `HFOV 68.5° × VFOV 41.7°`). `captures/zed_live_test`(VGA 15fps, `NEURAL` 깊이, `--matte auto-fixed`, 30프레임, 유효 깊이 70.3%) 실촬영 및 `export-web`(12.0 MB) · `export-gs`(36.0 MB) · `export-unreal`(16.1 MB) 연쇄 실행 통과.
+    - *(하드웨어 메모)*: 현재 연결된 케이블이 USB 2.0(`VID_0424&PID_2512`)으로 폴백되어 `HD720/HD1080`은 `CAMERA_FAILED_TO_SETUP`, `VGA 15fps`만 정상 동작. USB 3.0 지원 케이블 교체 필요.
+  - **Unreal 5.8.4**(테스트 프로젝트 `D:\UnrealProjects58\ZedBulletTime`):
+    - `import_bullet_time.py` 오류 0: GLB 60개 → StaticMesh 60개, 149프레임 시퀀스, 메시 축 매핑 오차 **0.0 cm**, 카메라 키 오차 6e-6, 가시성 키 정상.
+    - **플러그인 확장 완료**: `MovieRenderPipeline`, `LiveLink`, `LiveLinkCamera`, `LidarPointCloud` 활성화(`.uproject.bak` 백업). **`ZEDLiveLink`**(66개 에셋) 및 **`Stereolabs` (`zed-UE5` v5.6.0, 292개 에셋)** 모두 UE 5.8.4 Editor/Game/Shipping 전 타깃 빌드·설치 및 헤드리스 기동 로드 검증 통과(`SlCameraProxy`, `ZEDCamera`, `ZEDFunctionLibrary`, `SpatialMappingManager` 모두 `True`, 오류 0).
+    - **마네킹 리타게팅 실검증(신규)**: `bt/body_retarget.py`(순수 stdlib, UE 내장 Python 3.11 호환) + `export_unreal.py`(`bodies.retarget`) + `import_bullet_time.py`(`add_mannequin`). `BODY_38`/`34`/`18`/`MOCK_16` 지원. 실제 UE 5.8.4에서 `/Game/BulletTime/demo/AS_BulletTime_demo`(`SK_Mannequin`, 149프레임/18본 트랙, 점프 +45.0 cm 일치) 베이크 및 `BT_demo_Mannequin`(`SKM_Manny_Simple`) 시퀀스 바인딩 통과(오류 0).
+    - **Movie Render Queue 실GPU 렌더 검증(신규)**: `unreal/render_bullet_time.py` (`pie` / `save_queue` / `-game -MoviePipelineConfig=...`). 실제 UE 5.8.4에서 `0:5`(5장) 및 `50:53`(점프·회전 3장) 1280×720 PNG 출력 완료(`D:\UnrealProjects58\ZedBulletTime\Saved\MovieRenders\smoke*`), 마네킹과 깊이 메시 정합 육안 확인.
+  - **멀티 ZED 성능 개선(신규, `bt/capture_zed.py`)**: 카메라별 병렬 `grab` 스레드(`parallel_grab`), 유한 큐 백프레셔 스트리밍 저장(`--stream-save`), 고정 자동 매트(`--matte auto-fixed`), 멀티 SVO 타임스탬프 정렬 재생(`--svo a.svo2,b.svo2,...`) 구현 및 `test_capture_zed.py` **52/52 통과**.
+  - **4DGS / 3DGS 출력(신규, `bt/export_gs.py`, CLI `export-gs`)**: 깊이 법선 기반 이방성 3DGS 표준 바이너리 `.ply`(17×float32) 시퀀스 + `manifest.json` + Nerfstudio/4DGS OpenGL `transforms.json` + `--matte-only` 구현. `test_export_gs.py` **12/12 통과**, `demo`(18.4만 스플랫/프레임)·`ring4`(73.5만 스플랫/프레임) 실제 출력 검증 완료.
+  - **ComfyUI 0.46.0 실제 서버**(`D:\ComfyUI`, Python 3.11.8, `torch 2.14.1+cu130`, RTX 3070): 필수 노드 11종 + 향후 내장 노드 확인, `sd-v1-5-inpainting.ckpt` 실생성 확인(5시점 28초). `ComfyUI-Manager v4.2.2`, `ComfyUI-Inpaint-CropAndStitch`, `comfyui-inpaint-nodes`(+ `opencv-python-headless`), `big-lama.pt`(196 MB) 설치 및 실서버 기동·GPU 스모크 테스트 통과.
+  - **테스트 요약**: `pytest --ignore=tests/test_comfy.py` **136 passed**, `node --test` **20 passed**, Python 3.8 AST 전 파일 통과, Khronos glTF Validator 오류 0.
+- **미커밋 WIP 상태 (Claude 작업 중단분 — 사용자 요청으로 그대로 보존)**
+  - `main`에 Claude의 미커밋 수정 3건 보존: `bt/comfy_stage.py`, `bt/comfy_workflows.py`, `comfy/workflows/inpaint_api.json` (`far shell` + 화각 커버리지 `--outside` 마스크 정책 작업).
+  - 이로 인해 `tests/test_comfy.py::test_same_plan_args_as_exports_and_yaw0_render_is_cam0`만 1건 실패(`0.9699 <= 0.98`, 원인: `InpaintScene.render()` 1차 `splat=1`이 `d==0` 하늘 경계로 1px 번지는 230px halo).
 - **아직 실물 미검증**
-  - **ZED 2i 촬영**: 카메라는 이 PC에 USB로 인식됨(VID_2B03 PID_F880). **ZED SDK가 미설치**라 가짜 pyzed로만 테스트함
-  - **SV3D**: `sv3d_u/p` 모델 미설치(HF 라이선스 동의 필요). 회전 방향(`SV3D_YAW_SIGN`) 미확정
-- **ComfyUI 인페인트 실제 생성 확인**(`D:\ComfyUI\models\checkpoints\sd-v1-5-inpainting.ckpt`, 4.27GB 설치함): demo 5개 시점 28초(RTX 3070).
-  피사체 뒤 구멍은 양호. **원래 화각 밖의 넓은 영역(하늘, 좌우 끝)은 SD1.5가 엉뚱한 물체를 그림**. 결과는 `captures/demo/bullet/inpaint/`에 있고 뷰어 AI 패널에도 반영됨
-  - Firefox, Safari, 저사양 GPU. **시퀀스 렌더 결과 육안 확인**: UE 5.8은 `-ExecutePythonScript` 실행 직후 에디터를 닫아 스크린샷 tick이 돌지 않음. 에디터를 연 뒤 `py tools/ue_smoke.py`로 실행해야 함
+  - **ZED 2i USB 3.0 고해상도(HD720/HD1080) & `--body BODY_38` 실촬영**: 현재 케이블이 USB 2.0으로 폴백되어 `VGA 15fps`만 실검증 완료. USB 3.0 케이블 교체 후 `HD720 60fps --body BODY_38` 실촬영 검증 필요.
+  - **SV3D**: `sv3d_u/p` 모델 미설치(HF 라이선스 동의 필요). 회전 방향(`SV3D_YAW_SIGN`) 미확정.
+  - Firefox, Safari, 저사양 GPU.
 
 ## 다음 할 일 (우선순위)
 
@@ -26,21 +34,53 @@
 > 그 PC에서는 **더 좋은 모델로 테스트해도 됩니다**(사용자 허용). 후보는 인페인트에 FLUX.1 Fill [dev](새 워크플로 빌더 필요), 시점 생성에 sv3d_p나 카메라 제어 영상 모델이고,
 > 캡처는 HD1080/HD2K, `export-web --max-width`와 `export-unreal --stride 1`을 씁니다. 8GB 경로(SD1.5)는 대체 경로로 유지합니다.
 
-1. **ZED SDK 설치**(5.x + CUDA, 관리자 권한) → `get_python_api.py` → `python -m bt capture --out captures/take01 --seconds 3` → `export-web`과 뷰어로 확인
-2. **인페인트 품질 개선**: (a) 마스크를 화각 안의 가림 구멍으로 제한하고 화각 밖은 잘라내거나 배경 처리, (b) 프롬프트를 장면에 맞추기, (c) P8에서 FLUX.1 Fill [dev] 빌더 추가. 그리고 SV3D 모델을 받아 `SV3D_YAW_SIGN` 확정
-3. 실제 촬영 테이크로 언리얼 다시 검증(`export-unreal` → `tools/ue_smoke.py`, `BT_MANIFEST` 지정) → Movie Render Queue로 렌더
-4. 멀티 ZED 성능(카메라별 grab 스레드, 스트리밍 저장), BODY_38을 UE 마네킹에 리타게팅, 4DGS 출력
+1. **ZED 2i USB 3.0 케이블 교체 후 고해상도 + 바디트래킹 실촬영 검증**
+   - USB 3.0 데이터 케이블 연결 확인 후: `C:\Users\MFC\venvs\zed-bt\Scripts\python.exe -m bt capture --out captures/take01 --seconds 3 --resolution HD720 --fps 60 --body BODY_38 --matte auto-fixed` → `export-web` · `export-gs` · `export-unreal` → UE 5.8 마네킹 + MRQ 실촬영 렌더 확인.
+2. **인페인트 품질 개선 WIP 마무리 (Claude 중단분 이어받기)**:
+   - (a) `bt/comfy_stage.py`의 `InpaintScene.render()` 1px `splat=1` 하늘 경계 번짐 해결 + `test_same_plan_args_as_exports_and_yaw0_render_is_cam0` 복구 + 신규 `--outside`/`--shell-depth`/`--no-shell` 테스트 추가 후 커밋
+   - (b) 설치 완료된 `big-lama.pt` / `ComfyUI-Inpaint-CropAndStitch` 활용 또는 P8에서 FLUX.1 Fill [dev] 빌더 추가 검토
+   - (c) HF 라이선스 동의 후 SV3D 모델(`sv3d_u/p`)을 받아 `SV3D_YAW_SIGN` 확정
+3. **브랜치/커밋 정리**: Claude가 WIP 마무리 시 이번 세션의 신규 기능(멀티 ZED·4DGS·UE5 마네킹·MRQ)과 함께 리뷰 후 깔끔하게 커밋/머지.
 
 ## 열린 질문 / 결정 필요
 
-- 자동 매트가 프레임마다 깊이 범위를 다시 잡아서 깜빡일 수 있습니다. 카메라별로 가운데 프레임의 범위로 고정할까요?
-- 링 리그의 카메라별 SVO 여러 개를 타임스탬프로 맞춰 재생하는 기능이 필요할까요? 지금 `--svo`는 파일 하나만 받습니다.
+- ~~자동 매트 프레임 간 깜빡임~~ → `--matte auto-fixed` 옵션으로 해결됨(기본값 `--matte auto`는 하위 호환 유지; 실촬영 후 기본값 변경 여부만 결정).
+- ~~링 리그의 멀티 SVO 타임스탬프 재생~~ → `--svo cam0.svo2,cam1.svo2,... --calib zed360.json`으로 구현 완료(실물 멀티 SVO 파일로 실검증 예정).
 - 언리얼 CineCamera는 주점(cx, cy)을 반영하지 않습니다. 5.4 이상의 센서 오프셋으로 맞출지는 부호 규약 확인이 필요합니다.
 - `export-web --frames a:b`의 기본 정지 프레임은 구간의 가운데이고, 다른 단계는 테이크 전체의 가운데입니다. 구간만 내보낼 때는 모든 단계에 `--freeze`를 같이 주세요.
 
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `main` (Claude WIP 보존) · ZED SDK 5.6.1 + `pyzed` 실촬영 검증 및 `zed-UE5 v5.6.0` UE 5.8.4 빌드·탑재
+- **요약**: 사용자가 관리자 권한으로 CUDA 13.0.88과 ZED SDK 5.6.1 설치 및 재부팅을 마친 뒤, `pyzed 5.6` 설치·실물 ZED 2i 첫 라이브 촬영·UE 5.8.4 `zed-UE5` 플러그인 빌드를 모두 완료했습니다.
+  - **`pyzed 5.6` & ZED 2i 실촬영**: `C:\Users\MFC\venvs\zed-bt`(Python 3.15.2)에 `pyzed 5.6` 설치 성공. `ZED Diagnostic` 결과 GPU/CUDA 13.0.88/TensorRT 10.13.3 전부 OK, 단 연결 케이블이 USB 2.0(`VID_0424&PID_2512`)으로 폴백되어 `HD720`은 `CAMERA_FAILED_TO_SETUP`. `VGA 15fps` + `NEURAL` 깊이(최초 TensorRT 최적화 완료) + `--matte auto-fixed`로 `captures/zed_live_test` 30프레임 실촬영 성공(유효 깊이 70.3%, 팩토리 캘리브레이션 실측 **4mm 렌즈** `HFOV 68.5°`), `export-web`(12.0 MB) · `export-gs`(36.0 MB) · `export-unreal`(16.1 MB) 전 파이프라인 연쇄 통과.
+  - **UE 5.8.4 `Stereolabs` (`zed-UE5` v5.6.0) 빌드·탑재**: `RunUAT.bat BuildPlugin`으로 Editor/Game/Shipping 전 타깃 빌드 성공(ExitCode=0, 9m10s) → `D:\UnrealProjects58\ZedBulletTime\Plugins\Stereolabs` 설치 및 `.uproject` 활성화 → 헤드리스 기동 검증 통과(`Stereolabs` 292개 에셋 + `SlCameraProxy`/`ZEDCamera`/`ZEDFunctionLibrary`/`SpatialMappingManager` 클래스 모두 `True`, `ZEDLiveLink`와 공존 정상).
+- **변경 파일**: `setup/`(신규 P8 설치 키트 5종), `README.md`, `HANDOFF.md` *(외부: `D:\UnrealProjects58\ZedBulletTime\Plugins\Stereolabs`, `ZedBulletTime.uproject`, `C:\Users\MFC\venvs\zed-bt`; GitHub Release `p8-setup-v1`에 CUDA/ZED SDK/`pyzed` 설치 파일 백업)*
+- **검증 안 됨 / 주의**: USB 3.0 케이블 교체 후 `HD720/HD1080` 및 `--body BODY_38` 실촬영 재검증 필요. `captures/zed_live_test`는 gitignore 대상.
+- **다음 작업자에게**: USB 3.0 케이블 연결 시 바로 `HD720 60fps --body BODY_38` 실촬영 가능. Claude 미커밋 인페인트 WIP 3개 파일은 그대로 보존되어 있음.
+
+### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `main` (Claude WIP 보존) · 계획 기능 3대 축 구현(멀티 ZED·4DGS·UE5 마네킹/MRQ) 및 실UE 5.8.4 검증
+- **요약**: Claude의 미커밋 인페인트 WIP 3개 파일은 전혀 건드리지 않고, `HANDOFF.md`의 나머지 계획 항목들을 병렬 하위 에이전트 3개로 구현·통합했습니다.
+  1. **멀티 ZED 성능 개선** (`bt/capture_zed.py`, `tests/test_capture_zed.py`, `tests/fake_pyzed/pyzed/sl.py`): 카메라별 병렬 `grab` 스레드(`ThreadPoolExecutor`, `parallel_grab`), 유한 큐 백프레셔 기반 스트리밍 디스크 저장(`--stream-save`), 고정 자동 매트(`--matte auto-fixed`), 쉼표 구분 멀티 SVO 타임스탬프 정렬 재생(`--svo a.svo2,b.svo2 --calib ...`) 구현. 52/52 통과.
+  2. **4DGS / 3DGS 출력 단계** (`bt/export_gs.py`, `bt/__main__.py`, `tests/test_export_gs.py`): `python -m bt export-gs` 신규 등록. 깊이 법선 기반 이방성 3DGS 바이너리 PLY(17×float32) 시퀀스, 불릿타임 `manifest.json`, Nerfstudio/4DGS OpenGL `transforms.json`, `--matte-only` 구현. 12/12 통과 + `demo`(18.4만 스플랫)·`ring4`(73.5만 스플랫) 실제 출력 검증.
+  3. **UE5 마네킹 리타게팅 & Movie Render Queue 자동 렌더** (`bt/body_retarget.py`, `bt/export_unreal.py`, `unreal/import_bullet_time.py`, `unreal/render_bullet_time.py`, `tests/fake_unreal.py`, `tests/test_export_unreal.py`, `tests/test_body_retarget.py`): `BODY_38`/`34`/`18`/`MOCK_16` → UE5 마네킹(`SKM_Manny_Simple` / `SKM_ZED_Manny`) `AS_BulletTime_<take>` `AnimSequence` 베이크 및 MRQ 자동 렌더(`pie` + `save_queue` / `-game -MoviePipelineConfig=...`) 구현. 36/36 통과 + **실제 UE 5.8.4(`D:\UnrealProjects58\ZedBulletTime`)**에서 마네킹 베이크(149프레임/18본, 점프 +45.0 cm) 및 1280×720 실GPU PNG 렌더(`0:5` 5장, `50:53` 3장) 육안 검증 완료.
+- **변경 파일**: `bt/__main__.py`, `bt/capture_zed.py`, `bt/export_gs.py`(신규), `bt/body_retarget.py`(신규), `bt/export_unreal.py`, `unreal/import_bullet_time.py`, `unreal/render_bullet_time.py`(신규), `tests/fake_pyzed/pyzed/sl.py`, `tests/fake_unreal.py`, `tests/test_capture_zed.py`, `tests/test_export_gs.py`(신규), `tests/test_export_unreal.py`, `tests/test_body_retarget.py`(신규), `README.md`, `HANDOFF.md` *(Claude WIP 3개 파일 미수정)*
+- **테스트**: `pytest --ignore=tests/test_comfy.py` **136 passed**, `node --test` **20 passed**, Python 3.8 AST 13/13 통과, 실 UE 5.8.4 마네킹 임포트·MRQ PNG 렌더 통과.
+- **규약 변경**: 없음(기존 `DESIGN.md` 좌표·단위·데이터 규약 100% 유지; `bodies.retarget`와 `export-gs`는 추가 확장).
+- **검증 안 됨 / 주의**: 실제 ZED 2i 멀티캠/SVO 촬영(SDK UAC 설치 대기), 외부 4DGS 학습기(gsplat/4DGaussians) 실학습 실행. `main`에 Claude 미커밋 WIP가 있어 커밋/브랜치 전환은 보류함.
+- **다음 작업자에게**: Claude가 미커밋 `bt/comfy_stage.py` WIP를 마무리하고 전체 `pytest`(136 + comfy)를 통과시킨 뒤 리뷰·커밋하시면 됩니다.
+
+### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `main` (미커밋 문서 갱신) · 3개 파트(UE·ZED·ComfyUI) SDK/플러그인 점검·설치 및 코드 감사
+- **요약**: 병렬 하위 에이전트 3개로 언리얼·ZED·ComfyUI 파트의 SDK/플러그인을 점검·설치하고, 기존 코드베이스를 감사했습니다.
+  - **언리얼(`D:\UnrealProjects58\ZedBulletTime`, UE 5.8.4)**: `MovieRenderPipeline`, `LiveLink`, `LiveLinkCamera`, `LidarPointCloud` 활성화(백업 `.uproject.bak`). `ZEDLiveLink`를 UE 5.8.4용으로 빌드(Game 타깃 누락 IWYU 헤더 4건 보완)해 `Plugins/ZEDLiveLink` 설치 및 헤드리스 기동 검증(오류 0). `stereolabs/zed-UE5`(v5.6.0)는 `D:\UnrealProjects58\ZedPluginsStaging\zed-UE5`에 스테이징.
+  - **ZED(`ZED 2i` 시리얼 `37719865`)**: ZED SDK `5.6.1`(CUDA 13.0, Python 3.15 공식 지원) 확인. 전용 venv `C:\Users\MFC\venvs\zed-bt` 구축(`pytest -k "capture or zed"` 37 passed), `ZED_SDK_Windows_cuda13.0_tensorrt10.13_v5.6.1.exe`·`cuda_13.0.2_windows_network.exe`·`pyzed-5.6-cp315-cp315-win_amd64.whl`을 `C:\Users\MFC\Downloads\zed-setup\`에 다운로드·서명 검증 및 `post_install_pyzed.ps1` 작성(UAC 설치·재부팅만 사용자 대기).
+  - **ComfyUI(`D:\ComfyUI` 0.46.0, `torch 2.14.1+cu130`)**: 필수 노드 11종 + 향후 내장 노드 확인. `ComfyUI-Manager v4.2.2`, `ComfyUI-Inpaint-CropAndStitch`, `comfyui-inpaint-nodes`(+ `opencv-python-headless 5.1.0.95`), `big-lama.pt`(196 MB) 설치 후 실서버 기동(`IMPORT FAILED` 0, 1,108 노드) 및 GPU 스모크 테스트 통과.
+  - **코드 감사**: AST 오류 0, node 20/20 통과. Claude의 미커밋 WIP 3개 파일(`bt/comfy_stage.py`, `bt/comfy_workflows.py`, `comfy/workflows/inpaint_api.json`)은 사용자 요청으로 건드리지 않고 그대로 두었으며, `test_same_plan_args_as_exports_and_yaw0_render_is_cam0` 실패 원인(`InpaintScene.render()` 1차 `splat=1`이 `d==0` 하늘 경계로 1px 번지는 230px halo)을 기록했습니다.
+- **변경 파일**: `README.md`, `HANDOFF.md` (코드 파일 변경 없음; `main`의 Claude 미커밋 WIP와 섞이지 않도록 커밋/브랜치 전환 보류)
+- **검증 안 됨 / 주의**: ZED SDK 5.6.1 및 CUDA 13.0 실설치(비관리자 셸 제한으로 UAC 설치 대기), SV3D/FLUX Fill(HF 라이선스 게이트 미인증), `zed-UE5` 빌드(ZED SDK 선행 필요).
+- **다음 작업자에게**: Claude가 이어서 작업할 때 (1) 미커밋 WIP(`bt/comfy_stage.py`의 `splat=1` 1px halo) 마무리 및 커밋, (2) 사용자가 ZED SDK UAC 설치·재부팅·`post_install_pyzed.ps1` 완료 후 실촬영 검증을 진행하면 됩니다.
 
 ### 2026-12-18 · Claude (Opus 5.5, Claude Code) · branch `main` · ComfyUI 실제 생성
 - **요약**: 사용자 동의를 받고 `sd-v1-5-inpainting.ckpt`(HF stable-diffusion-v1-5/stable-diffusion-inpainting, 4.27GB)를 `D:\ComfyUI\models\checkpoints`에 설치했습니다. `comfy inpaint --views 5`를 실제로 실행해 성공했습니다(28초). 화각 밖 영역의 환각 문제를 발견해 다음 할 일에 기록했습니다. 운용 PC(ThinkStation P8) 정보도 추가했습니다.
