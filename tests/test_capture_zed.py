@@ -1112,3 +1112,30 @@ def test_multi_svo_stream_save_auto_fixed_and_body_combined(sl, tmp_path):
     assert rt.extra["capture"]["sync_skew_ms"]["max"] <= 0.5 * (1000.0 / 30.0)
     # 4 ticks pushed (rec frames 2,3,4,5) into capacity-3 ring -> saved rec frames 3,4,5
     assert np.array_equal(rt.read_rgb("cam0", 0), render(sl, 3, cam_index=0, count=3)[0])
+
+
+def test_usb2_fallback_hint_and_retry(sl, tmp_path, monkeypatch, capsys):
+    orig_open = sl.Camera.open
+    opened = []
+
+    def fail_hd720(self, init):
+        opened.append((init.camera_resolution, init.camera_fps))
+        if init.camera_resolution != sl.RESOLUTION.VGA:
+            return sl.ERROR_CODE.CAMERA_FAILED_TO_SETUP
+        return orig_open(self, init)
+
+    monkeypatch.setattr(sl.Camera, "open", fail_hd720)
+    # Without --usb2-fallback: fails with explicit USB 2.0 hint
+    assert cz.main(parse("--out", tmp_path / "fail", "--resolution", "HD720", "--fps", 30, "--frames", 3)) == 2
+    err = capsys.readouterr().err
+    assert "USB 2.0" in err and "--usb2-fallback" in err
+
+    # With --usb2-fallback: retries VGA @ 15fps and succeeds
+    opened.clear()
+    out = tmp_path / "fb"
+    assert cz.main(parse("--out", out, "--resolution", "HD720", "--fps", 30, "--frames", 3, "--usb2-fallback")) == 0
+    assert opened == [(sl.RESOLUTION.HD720, 30), (sl.RESOLUTION.VGA, 15)]
+    take = Take.load(out)
+    assert take.frame_count == 3
+    assert take.extra["capture"]["resolution"] == "VGA"
+    assert take.extra["capture"]["usb2_fallback"] is True

@@ -12,10 +12,13 @@ import importlib
 import sys
 
 STAGES = [
+    "doctor",         # doctor    : check Python, GPU, ZED USB link, ComfyUI, UE5, FFmpeg
     "mock_capture",   # mock      : synthetic take, no hardware
     "capture_zed",    # capture   : ZED 2i live / SVO -> take
     "comfy_stage",    # comfy     : ComfyUI novel-view inpaint / SV3D orbit
     "export_web",     # export-web: take -> browser bullet-time viewer data
+    "preview",        # view      : local HTTP preview server for viewer/index.html
+    "export_video",   # export-video: take / AI views / MRQ PNGs -> MP4 or GIF
     "export_unreal",  # export-unreal: take -> glTF frames + sequence manifest
     "export_gs",      # export-gs : take -> 3DGS/4DGS PLY frames + transforms.json
 ]

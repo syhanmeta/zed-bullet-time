@@ -86,6 +86,11 @@ then pass it with --calib zed360_config.json"""
 # but these two come without a usable image, so the tick is dropped.
 NO_FRAME_WARNINGS = ("CORRUPTED_FRAME", "CAMERA_REBOOTING")
 NO_DEPTH_MODES = ("NONE", "CUSTOM", "LAST")
+USB2_FALLBACK_ERRORS = ("CAMERA_FAILED_TO_SETUP", "CAMERA_STREAM_FAILED_TO_START")
+USB2_FALLBACK_HINT = (
+    "  * USB 2.0 cable/port fallback causes HD720+ to fail: retry with --resolution VGA --fps 15 "
+    "(or pass --usb2-fallback), or swap to a USB 3.0 data cable"
+)
 
 
 class CaptureError(Exception):
@@ -920,6 +925,7 @@ class _Unit(object):
         self.depth_sign = 1.0
         self.svo_left: Optional[int] = None  # SVO frames from the start position to the end
         self.warned = set()  # grab() warning names already reported
+        self.usb2_fallback = False
         self._checked = False
         self._closed = False
 
@@ -1201,12 +1207,39 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
     zed = sl.Camera()
     _log("opening %s ..." % what)
     err = zed.open(init)
+    used_usb2_fallback = False
     if not sdk_ok(sl, err):
-        try:
-            zed.close()
-        except Exception:
-            pass
-        raise CaptureError("could not open %s: %s\n%s" % (what, _name(err), SVO_HINTS if svo else OPEN_HINTS))
+        err_name = _name(err)
+        vga_res = getattr(sl.RESOLUTION, "VGA", None)
+        can_fallback = (
+            not svo
+            and bool(getattr(args, "usb2_fallback", False))
+            and err_name in USB2_FALLBACK_ERRORS
+            and vga_res is not None
+            and resolution != vga_res
+        )
+        if can_fallback:
+            try:
+                zed.close()
+            except Exception:
+                pass
+            fb_fps = min(int(args.fps), 15)
+            _log("warning: %s failed with %s at %s @ %d fps; retrying VGA @ %d fps (--usb2-fallback)"
+                 % (what, err_name, _name(resolution), int(args.fps), fb_fps))
+            init.camera_resolution = vga_res
+            init.camera_fps = fb_fps
+            zed = sl.Camera()
+            err = zed.open(init)
+            used_usb2_fallback = sdk_ok(sl, err)
+        if not sdk_ok(sl, err):
+            try:
+                zed.close()
+            except Exception:
+                pass
+            hints = SVO_HINTS if svo else OPEN_HINTS
+            if not svo and _name(err) in USB2_FALLBACK_ERRORS and _name(resolution) != "VGA":
+                hints = hints + "\n" + USB2_FALLBACK_HINT
+            raise CaptureError("could not open %s: %s\n%s" % (what, _name(err), hints))
     if err != sl.ERROR_CODE.SUCCESS:  # e.g. CONFIGURATION_FALLBACK: opened, but not as requested
         _log("warning: %s opened with %s" % (what, _name(err)))
 
@@ -1262,6 +1295,7 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
             _log("recording SVO to %s" % path)
         unit = _Unit(sl, zed, cam, fps, recording)
         unit.svo_left = svo_left
+        unit.usb2_fallback = used_usb2_fallback
         return unit
     except BaseException:
         zed.close()
@@ -1639,9 +1673,10 @@ def _run(args, sl, poll) -> int:
         if multi:
             grab_executor = ThreadPoolExecutor(max_workers=len(units), thread_name_prefix="bt-grab")
         sdk = getattr(sl.Camera, "get_sdk_version", None)  # verified: static, returns str (sl.pyx)
+        used_fb = any(u.usb2_fallback for u in units)
         extra = {
             "sdk": str(sdk()) if callable(sdk) else None,
-            "resolution": args.resolution if not svos else "svo",
+            "resolution": "svo" if svos else ("VGA" if used_fb else args.resolution),
             "depth_mode": _name(depth_mode),
             "depth_range_m": [float(args.min_depth), float(args.max_depth)],
             "confidence_threshold": int(args.confidence),
@@ -1652,6 +1687,8 @@ def _run(args, sl, poll) -> int:
             "matte": args.matte,
             "sync": SYNC_NOTE if multi else None,
         }
+        if used_fb:
+            extra["usb2_fallback"] = True
         if multi:
             extra["parallel_grab"] = True
         if stream_save:
@@ -1690,6 +1727,8 @@ def register(subparsers) -> None:
     cam.add_argument("--min-depth", type=float, default=0.3, help="metres")
     cam.add_argument("--max-depth", type=float, default=10.0, help="metres")
     cam.add_argument("--confidence", type=int, default=95, help="RuntimeParameters.confidence_threshold (1-100)")
+    cam.add_argument("--usb2-fallback", action="store_true",
+                     help="if live HD720+ fails with CAMERA_FAILED_TO_SETUP (USB 2.0 cable/port), retry VGA @ 15fps")
     length = p.add_mutually_exclusive_group()
     length.add_argument("--frames", type=int, default=None, help="frames to capture (0 = until Ctrl+C / end of SVO)")
     length.add_argument("--seconds", type=float, default=None, help="seconds to capture (default %.0f)" % DEFAULT_SECONDS)
