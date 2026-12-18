@@ -28,6 +28,7 @@ import numpy as np
 from PIL import Image
 
 from . import geometry as G
+from .body_retarget import retarget_frames
 from .bundle import Take
 from .gltf import write_glb
 from .timeline import MODES, bullet_time_plan, default_mode, default_orbit_deg, freeze_shots
@@ -206,8 +207,11 @@ def _bodies(take: Take, frames: List[int]) -> Optional[Dict[str, Any]]:
             out[str(f)] = [None] * n
     if not any_body:
         return None
-    return {"format": info.get("format"), "bones": info.get("bones"), "names": info.get("names"),
-            "frames": out}
+    fmt = info.get("format")
+    names = info.get("names")
+    retarget = retarget_frames(out, fmt, names=names, in_ue_cm=True)
+    return {"format": fmt, "bones": info.get("bones"), "names": names,
+            "frames": out, "retarget": retarget}
 
 
 def export_unreal(take, out=None, stride: int = 2, max_rel_jump: float = 0.05, every: int = 1,
