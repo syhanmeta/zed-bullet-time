@@ -845,3 +845,82 @@ def test_cine_camera_principal_point_offset_and_import(tmp_path, monkeypatch):
     fb = cam_actors[0].get_cine_camera_component().get_editor_property("filmback")
     assert abs(fb.sensor_horizontal_offset - manifest["camera"]["sensor_horizontal_offset_mm"]) < 1e-6
     assert abs(fb.sensor_vertical_offset - manifest["camera"]["sensor_vertical_offset_mm"]) < 1e-6
+
+
+def test_4cam_overlap_dedup_and_multiperson_mannequins(tmp_path, monkeypatch):
+    t4 = generate(tmp_path / "r4_ue", frames=4, cameras=4, width=96, height=54)
+    # Inject a second performer (id=1 shifted +1.5 m in X) on every frame
+    for f in range(4):
+        b = t4.read_bodies(f)
+        p1 = {
+            "id": 1,
+            "keypoints": [[kp[0] + 1.5, kp[1], kp[2]] for kp in b[0]["keypoints"]],
+            "confidence": list(b[0]["confidence"]),
+        }
+        t4.write_bodies(f, [b[0], p1])
+
+    from bt.export_unreal import frame_primitives
+    pr_raw = frame_primitives(t4, 2, stride=2, texture_width=64, dedup_overlap=False)
+    pr_ded = frame_primitives(t4, 2, stride=2, texture_width=64, dedup_overlap=True)
+    tris_raw = sum(len(p["indices"]) for p in pr_raw)
+    tris_ded = sum(len(p["indices"]) for p in pr_ded)
+    assert 0.30 * tris_raw < tris_ded < 0.92 * tris_raw
+
+    out_raw = tmp_path / "ue_raw"
+    out_dedup = tmp_path / "ue_dedup"
+    m_raw = export_unreal(t4, out=out_raw, stride=2, every=2, texture_width=64, dedup_overlap=False)
+    m_dedup = export_unreal(t4, out=out_dedup, stride=2, every=2, texture_width=64, dedup_overlap=True)
+    # Dedup cuts overlapping multi-cam GLB geometry & byte size while keeping valid glTF
+    assert m_dedup["plan_meta"]["dedup_overlap"] is True
+    assert m_dedup["total_glb_bytes"] < m_raw["total_glb_bytes"]
+    # Multi-person retarget preserves backward-compatible top-level person 0 + adds people=[p0, p1]
+    assert len(m_dedup["bodies"]["people"]) == 2
+    assert [p["id"] for p in m_dedup["bodies"]["people"]] == [0, 1]
+
+    # Unreal import script bakes BOTH mannequins and binds both to the Level Sequence
+    fake, ns = _script_ns(monkeypatch)
+    fake.register_mannequin("/ZEDLiveLink/Assets/Mannequin/Mesh/Manny/SKM_Manny_Simple")
+    summary = ns["build"](str(out_dedup / "manifest.json"))
+    assert len(summary["mannequins"]) == 2
+    assert summary["mannequin"] == "BT_r4_ue_Mannequin"
+    labels = [m_info["actor"] for m_info in summary["mannequins"]]
+    anims = [m_info["anim_sequence"] for m_info in summary["mannequins"]]
+    assert labels == ["BT_r4_ue_Mannequin", "BT_r4_ue_Mannequin_P1"]
+    assert anims == ["/Game/BulletTime/r4_ue/AS_BulletTime_r4_ue", "/Game/BulletTime/r4_ue/AS_BulletTime_r4_ue_P1"]
+    skel_actors = [a for a in fake.STATE.actors if isinstance(a, fake.SkeletalMeshActor)]
+    assert len(skel_actors) == 2
+    # Multi-person skeleton spheres are ALSO spawned for BOTH people (2x joints vs 1 person!)
+    assert summary["joints"] == 2 * len(SKELETON_NAMES)
+    # Re-running build() must cleanly replace ALL old actors (including Person 1+ joints & mannequins)
+    n_actors_first = len(fake.STATE.actors)
+    summary2 = ns["build"](str(out_dedup / "manifest.json"))
+    assert summary2["removed_actors"] == n_actors_first
+    assert len(fake.STATE.actors) == n_actors_first
+
+
+def test_unreal_overlap_tol_validation_and_negative_or_null_body_ids(tmp_path, monkeypatch):
+    t = generate(tmp_path / "neg_id", frames=3, cameras=2, width=48, height=27)
+    for bad in (-0.05, float("nan")):
+        with pytest.raises(ValueError):
+            export_unreal(t, out=tmp_path / "bad_ue", stride=4, overlap_tol=bad)
+
+    # Write bodies with id=None and id=-1 (untracked ZED body) -> must export cleanly & produce valid UE asset names
+    for f in range(3):
+        b = t.read_bodies(f)
+        p_null = {"id": None, "keypoints": b[0]["keypoints"], "confidence": b[0]["confidence"]}
+        p_neg = {
+            "id": -1,
+            "keypoints": [[kp[0] + 1.2, kp[1], kp[2]] for kp in b[0]["keypoints"]],
+            "confidence": b[0]["confidence"],
+        }
+        t.bodies_path(f).write_text(json.dumps([p_null, p_neg]), encoding="utf-8")
+
+    out_dir = tmp_path / "ue_neg"
+    m = export_unreal(t, out=out_dir, stride=4, every=2, texture_width=64)
+    assert [p["id"] for p in m["bodies"]["people"]] == [0, -1]
+    fake, ns = _script_ns(monkeypatch)
+    fake.register_mannequin("/ZEDLiveLink/Assets/Mannequin/Mesh/Manny/SKM_Manny_Simple")
+    summary = ns["build"](str(out_dir / "manifest.json"))
+    assert len(summary["mannequins"]) == 2
+    anim1 = summary["mannequins"][1]["anim_sequence"]
+    assert "-" not in anim1 and anim1.endswith("_Pneg1")

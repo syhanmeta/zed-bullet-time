@@ -23,12 +23,13 @@ Notes
     ``world_from_cam_cv @ CV_TO_GL @ kp_gl``. ``MEASURE.DEPTH`` is a positive Z distance.
     Single camera: world = cam0's OpenGL frame (world_from_cam0 = CV_TO_GL). Several
     cameras: world = the ZED360 calibration world (``--calib``).
-  * Body tracking (``--body``) runs on cam0 only; its 3D skeleton is complete even for
-    joints cam0 cannot see (the SDK infers them), which is enough for the avatar replay.
+  * Body tracking (``--body``) runs on cam0 by default (or all cameras with ``--body-cameras all``,
+    fusing 3D world skeletons with confidence weighting and persistent ID tracking).
 """
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import queue
 import re
@@ -39,7 +40,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -177,14 +178,40 @@ def enum_member(enum_cls, name: str, what: str):
     return m
 
 
-def parse_matte(text: str) -> Tuple[str, Optional[float], Optional[float]]:
+def _default_workers(workers: Optional[int] = None) -> int:
+    if workers is not None:
+        w = int(workers)
+        if w < 1:
+            raise CaptureError("--workers must be >= 1")
+        return w
+    return min(16, max(4, (os.cpu_count() or 4) // 2))
+
+
+def parse_matte(text: str) -> Tuple[str, Any, Any]:
     s = str(text).strip().lower()
     if s in ("auto", "auto-fixed", "none"):
         return s, None, None
+    if s.startswith("world:"):
+        rest = s[6:].strip()
+        raw_parts = rest.split(",")
+        if any(not p.strip() for p in raw_parts):
+            vals: List[float] = []
+        else:
+            try:
+                vals = [float(v.strip()) for v in raw_parts]
+            except ValueError:
+                vals = []
+        if len(vals) == 1 and math.isfinite(vals[0]) and vals[0] > 0:
+            return "world", vals[0], None
+        if len(vals) == 3 and all(math.isfinite(v) for v in vals) and vals[0] > 0 and vals[1] < vals[2]:
+            return "world", vals[0], (vals[1], vals[2])
+        raise CaptureError(
+            "--matte world: needs world:radius or world:radius,ymin,ymax in metres (got %r)" % text
+        )
     try:
         near, far = [float(v) for v in s.split(",")]
     except ValueError:
-        raise CaptureError("--matte must be auto, auto-fixed, none or near,far in metres (got %r)" % text)
+        raise CaptureError("--matte must be auto, auto-fixed, none, near,far, or world:r[,ymin,ymax] (got %r)" % text)
     if not 0.0 <= near < far:
         raise CaptureError("--matte near,far needs 0 <= near < far (got %r)" % text)
     return "band", near, far
@@ -469,6 +496,152 @@ def subject_matte(depth_m: np.ndarray, near: Optional[float] = None, far: Option
     return depth_band_matte(depth_m, near, far)
 
 
+def world_cylinder_matte(cam: CameraInfo, depth_m: np.ndarray, pivot, radius: float,
+                         y_bounds: Optional[Tuple[float, float]] = None) -> np.ndarray:
+    """3D world-space cylinder subject matte around ``pivot`` (consistent across all cameras).
+
+    Keeps valid depth pixels whose world position satisfies ``(x-px)^2 + (z-pz)^2 <= radius^2``
+    and, when ``y_bounds = (ymin, ymax)`` is given, ``ymin <= y <= ymax``.
+    """
+    d = np.asarray(depth_m, dtype=np.float32)
+    mask = np.zeros(d.shape, dtype=bool)
+    pts_cam, valid = unproject_depth(d, cam.fx, cam.fy, cam.cx, cam.cy, stride=1)
+    if len(pts_cam) == 0:
+        return mask
+    w = transform_points(cam.pose, pts_cam)
+    p = np.asarray(pivot, dtype=np.float64)
+    dx = w[:, 0] - p[0]
+    dz = w[:, 2] - p[2]
+    inside = (dx * dx + dz * dz) <= float(radius) * float(radius)
+    if y_bounds is not None:
+        inside &= (w[:, 1] >= float(y_bounds[0])) & (w[:, 1] <= float(y_bounds[1]))
+    mask[valid] = inside
+    return mask
+
+
+def fuse_bodies(per_cam_bodies: Sequence[List[Dict[str, Any]]],
+                match_radius_m: float = 0.6,
+                outlier_m: float = 0.35,
+                prev_tracks: Optional[Dict[int, np.ndarray]] = None) -> List[Dict[str, Any]]:
+    """Fuse 3D world-space skeleton detections from multiple cameras into one body list.
+
+    Clusters detections of the same performer across cameras by median 3D torso/keypoint
+    centroid (within ``match_radius_m``), rejects per-joint outliers (> ``outlier_m`` from
+    median when >= 3 cameras observe the joint), and blends finite joints by confidence.
+    Occluded joints (``NaN`` or ``None`` in one camera) are seamlessly filled by other cameras.
+    When ``prev_tracks`` (a mutable ``{id: centroid}`` dict) is provided across frames,
+    fused performers retain stable IDs even if one camera loses sight of a person.
+    """
+    non_empty = [(ci, bl) for ci, bl in enumerate(per_cam_bodies) if bl]
+    if not non_empty:
+        return []
+    if len(per_cam_bodies) <= 1:
+        return list(per_cam_bodies[0])
+
+    # Each cluster: {"cams": set, "centroid": (3,), "items": [(kp_arr, conf_arr), ...]}
+    clusters: List[Dict[str, Any]] = []
+    for ci, blist in non_empty:
+        for b in blist:
+            raw_kps = b.get("keypoints") or []
+            norm_kps = [([np.nan, np.nan, np.nan] if p is None else p) for p in raw_kps]
+            kp = np.asarray(norm_kps, dtype=np.float64).reshape(-1, 3)
+            if len(kp) == 0:
+                continue
+            fin = np.all(np.isfinite(kp), axis=1)
+            if not fin.any():
+                continue
+            centroid = np.median(kp[fin], axis=0)
+            raw_conf = b.get("confidence") or []
+            norm_conf = [(np.nan if c is None else c) for c in raw_conf]
+            conf = np.asarray(norm_conf, dtype=np.float64).ravel()
+            if len(conf) < len(kp):
+                pad = np.full(len(kp), 50.0, dtype=np.float64)
+                pad[:len(conf)] = conf
+                conf = pad
+            else:
+                conf = conf[:len(kp)]
+
+            best_cl = None
+            best_dist = float(match_radius_m)
+            for cl in clusters:
+                if ci in cl["cams"]:
+                    continue
+                dist = float(np.linalg.norm(centroid - cl["centroid"]))
+                if dist <= best_dist:
+                    best_dist = dist
+                    best_cl = cl
+            if best_cl is None:
+                clusters.append({"cams": {ci}, "centroid": centroid, "items": [(kp, conf)]})
+            else:
+                best_cl["cams"].add(ci)
+                best_cl["items"].append((kp, conf))
+                all_c = [np.median(it[0][np.all(np.isfinite(it[0]), axis=1)], axis=0) for it in best_cl["items"]]
+                best_cl["centroid"] = np.mean(all_c, axis=0)
+
+    # Assign stable performer IDs across frames when prev_tracks is supplied (H5).
+    assigned_ids: List[int] = [-1] * len(clusters)
+    if prev_tracks is not None:
+        track_radius = max(float(match_radius_m), 1.0)
+        pairs: List[Tuple[float, int, int]] = []
+        for idx, cl in enumerate(clusters):
+            for tid, prev_c in prev_tracks.items():
+                d = float(np.linalg.norm(cl["centroid"] - prev_c))
+                if d <= track_radius:
+                    pairs.append((d, idx, int(tid)))
+        pairs.sort(key=lambda item: (item[0], item[2], item[1]))
+        used_cl = set()
+        used_tid = set()
+        for _d, idx, tid in pairs:
+            if idx in used_cl or tid in used_tid:
+                continue
+            assigned_ids[idx] = tid
+            used_cl.add(idx)
+            used_tid.add(tid)
+        next_id = (max(prev_tracks.keys()) + 1) if prev_tracks else 0
+        for idx, cl in enumerate(clusters):
+            if assigned_ids[idx] < 0:
+                while next_id in used_tid or next_id in prev_tracks:
+                    next_id += 1
+                assigned_ids[idx] = next_id
+                used_tid.add(next_id)
+                next_id += 1
+            prev_tracks[assigned_ids[idx]] = cl["centroid"].copy()
+    else:
+        assigned_ids = list(range(len(clusters)))
+
+    fused: List[Dict[str, Any]] = []
+    for cid, cl in zip(assigned_ids, clusters):
+        k_max = max(len(it[0]) for it in cl["items"])
+        out_kp = np.full((k_max, 3), np.nan, dtype=np.float64)
+        out_conf = np.full((k_max,), np.nan, dtype=np.float64)
+        for j in range(k_max):
+            pts_j, w_j = [], []
+            for kp, conf in cl["items"]:
+                if j < len(kp) and np.all(np.isfinite(kp[j])):
+                    pts_j.append(kp[j])
+                    cval = float(conf[j]) if (j < len(conf) and np.isfinite(conf[j]) and conf[j] > 0) else 50.0
+                    w_j.append(cval)
+            if not pts_j:
+                continue
+            arr = np.asarray(pts_j, dtype=np.float64)
+            wts = np.asarray(w_j, dtype=np.float64)
+            if len(arr) >= 3:
+                med = np.median(arr, axis=0)
+                inlier = np.linalg.norm(arr - med, axis=1) <= float(outlier_m)
+                if inlier.any():
+                    arr, wts = arr[inlier], wts[inlier]
+            out_kp[j] = np.average(arr, axis=0, weights=wts)
+            out_conf[j] = float(np.max(wts))
+        fused.append({
+            "id": int(cid),
+            "keypoints": out_kp.tolist(),
+            "confidence": out_conf.tolist(),
+            "cameras": len(cl["cams"]),
+        })
+    fused.sort(key=lambda b: b["id"])
+    return fused
+
+
 def estimate_pivot(cameras: List[CameraInfo], depths_m: List[np.ndarray],
                    masks: List[Optional[np.ndarray]], min_points: int = 20) -> np.ndarray:
     """World-space orbit pivot from one tick.
@@ -496,7 +669,7 @@ def estimate_pivot(cameras: List[CameraInfo], depths_m: List[np.ndarray],
 
 def write_take(root, ticks: List[Tick], cameras: List[CameraInfo], name: Optional[str] = None,
                source: str = "zed2i", fps: float = 30.0,
-               matte: Tuple[str, Optional[float], Optional[float]] = ("auto", None, None),
+               matte: Tuple[str, Any, Any] = ("auto", None, None),
                pivot: Optional[List[float]] = None, body_info=None,
                extra: Optional[Dict[str, Any]] = None, workers: Optional[int] = None) -> Take:
     """Encode buffered ticks into a take folder (PNG encoding in a thread pool)."""
@@ -514,14 +687,24 @@ def write_take(root, ticks: List[Tick], cameras: List[CameraInfo], name: Optiona
         take.set_body_info(*body_info)
     mode, near, far = matte
     fixed_bands: Optional[List[Tuple[float, float]]] = None
+    world_pivot: Optional[np.ndarray] = None
     if mode == "auto-fixed":
         mid_tick = ticks[len(ticks) // 2]
         fixed_bands = [auto_subject_band(decode_depth(d, take.depth_scale_mm)) for d in mid_tick.depth_mm]
+    elif mode == "world":
+        if pivot is not None:
+            world_pivot = np.asarray(pivot, dtype=np.float64)
+        else:
+            mid_depths = [decode_depth(d, take.depth_scale_mm) for d in ticks[len(ticks) // 2].depth_mm]
+            world_pivot = estimate_pivot(cameras, mid_depths, [None] * len(cameras))
 
     def depths_masks(tick: Tick):
         depths = [decode_depth(d, take.depth_scale_mm) for d in tick.depth_mm]
         if mode == "none":
             return depths, [None] * len(depths)
+        if mode == "world":
+            return depths, [world_cylinder_matte(c, d, world_pivot, float(near), far)
+                            for c, d in zip(cameras, depths)]
         if fixed_bands is not None:
             return depths, [subject_matte(d, b[0], b[1]) for d, b in zip(depths, fixed_bands)]
         return depths, [subject_matte(d, near, far) for d in depths]
@@ -535,8 +718,9 @@ def write_take(root, ticks: List[Tick], cameras: List[CameraInfo], name: Optiona
             take.write_bodies(i, tick.bodies)
 
     t0 = time.time()
-    _log("writing %d frame(s) x %d camera(s) to %s ..." % (len(ticks), len(cameras), root))
-    with ThreadPoolExecutor(max_workers=workers or min(8, os.cpu_count() or 2)) as ex:
+    n_workers = _default_workers(workers)
+    _log("writing %d frame(s) x %d camera(s) to %s (%d workers) ..." % (len(ticks), len(cameras), root, n_workers))
+    with ThreadPoolExecutor(max_workers=n_workers) as ex:
         futures = [ex.submit(write_one, i) for i in range(len(ticks))]
         try:
             for f in futures:
@@ -578,7 +762,7 @@ class _StreamTakeWriter(object):
         name: Optional[str] = None,
         source: str = "zed2i",
         fps: float = 30.0,
-        matte: Tuple[str, Optional[float], Optional[float]] = ("auto", None, None),
+        matte: Tuple[str, Any, Any] = ("auto", None, None),
         pivot: Optional[List[float]] = None,
         body_info=None,
         extra: Optional[Dict[str, Any]] = None,
@@ -592,9 +776,12 @@ class _StreamTakeWriter(object):
         self.fps = float(fps)
         self._matte_mode, self._matte_near, self._matte_far = matte
         self._pivot = [float(v) for v in pivot] if pivot is not None else None
-        self._n_workers = int(workers) if workers is not None else min(8, os.cpu_count() or 2)
-        if self._n_workers < 1:
+        self._world_pivot: Optional[np.ndarray] = (
+            np.asarray(self._pivot, dtype=np.float64) if (self._matte_mode == "world" and self._pivot is not None) else None
+        )
+        if workers is not None and int(workers) < 1:
             raise ValueError("workers must be >= 1")
+        self._n_workers = _default_workers(workers)
         qsize = int(queue_size) if queue_size is not None else max(4, self._n_workers * 2)
         if qsize < 1:
             raise ValueError("queue_size must be >= 1")
@@ -668,10 +855,17 @@ class _StreamTakeWriter(object):
                 break
 
     def _write_tick(self, index: int, tick: Tick,
-                    bands: Optional[Tuple[Optional[Tuple[float, float]], ...]]) -> None:
+                    bands: Optional[Tuple[Optional[Tuple[float, float]], ...]],
+                    world_pivot: Optional[np.ndarray] = None) -> None:
         depths = [decode_depth(d, self.take.depth_scale_mm) for d in tick.depth_mm]
         if self._matte_mode == "none":
             masks: List[Optional[np.ndarray]] = [None] * len(depths)
+        elif self._matte_mode == "world":
+            if world_pivot is not None:
+                masks = [world_cylinder_matte(c, d, world_pivot, float(self._matte_near), self._matte_far)
+                         for c, d in zip(self.cameras, depths)]
+            else:
+                masks = [np.zeros(d.shape, dtype=bool) for d in depths]
         elif bands is not None:
             masks = [
                 subject_matte(d, b[0], b[1]) if b is not None else np.zeros(d.shape, dtype=bool)
@@ -719,9 +913,9 @@ class _StreamTakeWriter(object):
                     continue
             if item is None:
                 return
-            index, tick, bands = item
+            index, tick, bands, wp = item
             try:
-                self._write_tick(index, tick, bands)
+                self._write_tick(index, tick, bands, wp)
             except BaseException as exc:
                 with self._err_lock:
                     if self._error is None:
@@ -742,8 +936,13 @@ class _StreamTakeWriter(object):
                     self._fixed_bands[ci] = auto_subject_band(d_m)
             bands = tuple(self._fixed_bands)
 
+        if self._matte_mode == "world" and self._world_pivot is None:
+            if any(bool(np.any(d_u16 > 0)) for d_u16 in tick.depth_mm):
+                ds = [decode_depth(d_u16, self.take.depth_scale_mm) for d_u16 in tick.depth_mm]
+                self._world_pivot = estimate_pivot(self.cameras, ds, [None] * len(self.cameras))
+
         index = self._count
-        item = (index, tick, bands)
+        item = (index, tick, bands, self._world_pivot)
         while True:
             self._raise_if_error()
             try:
@@ -926,6 +1125,7 @@ class _Unit(object):
         self.svo_left: Optional[int] = None  # SVO frames from the start position to the end
         self.warned = set()  # grab() warning names already reported
         self.usb2_fallback = False
+        self.applied_settings: Dict[str, int] = {}
         self._checked = False
         self._closed = False
 
@@ -1043,7 +1243,8 @@ def _grab_units_parallel(sl, units: List[_Unit], runtime, eof,
 
 
 def grab_tick(sl, units: List[_Unit], runtime,
-              executor: Optional[ThreadPoolExecutor] = None) -> Tuple[str, Any]:
+              executor: Optional[ThreadPoolExecutor] = None,
+              body_tracks: Optional[Dict[int, np.ndarray]] = None) -> Tuple[str, Any]:
     """Grab every camera once -> ('ok', Tick) | ('eof', None) | ('fail', error_code).
 
     Single camera uses a direct zero-overhead path. Multi-camera grabs and retrieves
@@ -1071,23 +1272,29 @@ def grab_tick(sl, units: List[_Unit], runtime,
     for status, payload in results:
         if status == "fail":
             return "fail", payload
-    rgbs, depths, tss, bodies = [], [], [], None
+    rgbs, depths, tss = [], [], []
+    body_lists: List[List[Dict[str, Any]]] = []
+    has_body = False
     for _, (rgb, dmm, ts, u_bodies) in results:
         rgbs.append(rgb)
         depths.append(dmm)
         tss.append(ts)
         if u_bodies is not None:
-            bodies = u_bodies
+            has_body = True
+            body_lists.append(u_bodies)
+    bodies = fuse_bodies(body_lists, prev_tracks=body_tracks) if has_body else None
     return "ok", Tick(rgbs, depths, tss, bodies)
 
 
 def align_svo_units(sl, units: List[_Unit], runtime, fps: float,
                     executor: Optional[ThreadPoolExecutor] = None,
-                    stop: Optional[threading.Event] = None) -> Tuple[str, Any]:
+                    stop: Optional[threading.Event] = None,
+                    body_tracks: Optional[Dict[int, np.ndarray]] = None) -> Tuple[str, Any]:
     """Grab initial frames across multi-SVO units and advance lagging ones until aligned.
 
     Any SVO unit lagging the newest timestamp by more than ``0.5 * (1000.0 / fps)`` ms
     (when all timestamps are > 0) is advanced alone until aligned or EOF is reached.
+    Retains per-camera body detections across catch-up grabs and fuses them once aligned.
     Returns ``('ok', aligned_first_tick) | ('eof', None) | ('stop', None)``.
     """
     eof = getattr(sl.ERROR_CODE, "END_OF_SVOFILE_REACHED", None)
@@ -1095,22 +1302,43 @@ def align_svo_units(sl, units: List[_Unit], runtime, fps: float,
     while True:
         if stop is not None and stop.is_set():
             return "stop", None
-        status, tick = grab_tick(sl, units, runtime, executor=executor)
-        if status == "eof":
+        if len(units) == 1:
+            init_results = [_grab_unit(sl, units[0], runtime, eof)]
+        elif executor is not None:
+            init_results = _grab_units_parallel(sl, units, runtime, eof, executor)
+        else:
+            with ThreadPoolExecutor(max_workers=len(units), thread_name_prefix="bt-grab") as local_ex:
+                init_results = _grab_units_parallel(sl, units, runtime, eof, local_ex)
+        any_eof = False
+        fail_err = None
+        for status, payload in init_results:
+            if status == "eof":
+                any_eof = True
+                break
+            if status == "fail" and fail_err is None:
+                fail_err = payload
+        if any_eof:
             return "eof", None
-        if status == "fail":
+        if fail_err is not None:
             fails += 1
             if fails >= MAX_CONSECUTIVE_FAILS:
-                raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(tick), SVO_HINTS))
+                raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(fail_err), SVO_HINTS))
             continue
         break
 
-    rgbs = list(tick.rgb)
-    depths = list(tick.depth_mm)
-    tss = list(tick.ts_ms)
-    bodies = tick.bodies
+    rgbs = [payload[0] for _, payload in init_results]
+    depths = [payload[1] for _, payload in init_results]
+    tss = [payload[2] for _, payload in init_results]
+    per_cam_bodies: List[Optional[List[Dict[str, Any]]]] = [payload[3] for _, payload in init_results]
+
+    def _fused_bodies() -> Optional[List[Dict[str, Any]]]:
+        active = [b for b in per_cam_bodies if b is not None]
+        if not active:
+            return None
+        return fuse_bodies(active, prev_tracks=body_tracks)
+
     if len(units) <= 1 or any(not (t > 0) for t in tss):
-        return "ok", tick
+        return "ok", Tick(rgbs, depths, tss, _fused_bodies())
 
     threshold_ms = 0.5 * (1000.0 / float(fps or 30.0))
     skipped = [0] * len(units)
@@ -1158,8 +1386,7 @@ def align_svo_units(sl, units: List[_Unit], runtime, fps: float,
             rgbs[idx] = rgb
             depths[idx] = dmm
             tss[idx] = ts
-            if u_bodies is not None:
-                bodies = u_bodies
+            per_cam_bodies[idx] = u_bodies
             skipped[idx] += 1
             if not (ts > 0):
                 zero_ts = True
@@ -1181,7 +1408,55 @@ def align_svo_units(sl, units: List[_Unit], runtime, fps: float,
                 u.svo_left = max(0, u.svo_left - sk)
         _log("aligned %d SVO streams (skipped %s frames; skew %.1f ms)"
              % (len(units), skipped, max(tss) - min(tss)))
-    return "ok", Tick(rgbs, depths, tss, bodies)
+    return "ok", Tick(rgbs, depths, tss, _fused_bodies())
+
+
+def _apply_camera_settings(sl, zed, args, what: str) -> Dict[str, int]:
+    """Lock exposure / gain / white balance uniformly across live cameras (prevents 4-cam color seams).
+
+    verified (pyzed 5.6): sl.VIDEO_SETTINGS.{EXPOSURE, GAIN, AEC_AGC, WHITEBALANCE_TEMPERATURE,
+    WHITEBALANCE_AUTO} and Camera.set_camera_settings(setting, int value=-1) -> ERROR_CODE.
+    """
+    applied: Dict[str, int] = {}
+    vs = getattr(sl, "VIDEO_SETTINGS", None)
+    setter = getattr(zed, "set_camera_settings", None)
+    exp = getattr(args, "exposure", None)
+    gain = getattr(args, "gain", None)
+    wb = getattr(args, "whitebalance", None)
+    if exp is None and gain is None and wb is None:
+        return applied
+    if vs is None or setter is None:
+        _log("warning: %s does not expose VIDEO_SETTINGS/set_camera_settings; ignoring manual exposure/WB" % what)
+        return applied
+
+    def _set(attr: str, val: int) -> bool:
+        member = getattr(vs, attr, None)
+        if member is None:
+            return False
+        err = setter(member, int(val))
+        if not sdk_ok(sl, err):
+            _log("warning: %s set_camera_settings(%s=%d) returned %s" % (what, attr, int(val), _name(err)))
+            return False
+        return True
+
+    if exp is not None or gain is not None:
+        if (exp is not None and exp >= 0) or (gain is not None and gain >= 0):
+            if _set("AEC_AGC", 0):
+                if exp is not None and exp >= 0 and _set("EXPOSURE", exp):
+                    applied["exposure"] = int(exp)
+                if gain is not None and gain >= 0 and _set("GAIN", gain):
+                    applied["gain"] = int(gain)
+        else:
+            if _set("AEC_AGC", 1):
+                applied["aec_agc"] = 1
+    if wb is not None:
+        if wb >= 0:
+            if _set("WHITEBALANCE_AUTO", 0) and _set("WHITEBALANCE_TEMPERATURE", wb):
+                applied["whitebalance"] = int(wb)
+        else:
+            if _set("WHITEBALANCE_AUTO", 1):
+                applied["whitebalance_auto"] = 1
+    return applied
 
 
 def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resolution,
@@ -1260,6 +1535,7 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
         fps = fps or float(args.fps)
 
         svo_left = None
+        applied_cfg: Dict[str, int] = {}
         if svo:
             # verified: get_svo_number_of_frames() -> int (-1 if not an SVO), set_svo_position(int)
             # = frame read by the next grab(), grab() -> END_OF_SVOFILE_REACHED at the end (sl.pyx;
@@ -1277,6 +1553,9 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
                 _log("SVO: %d frames, %dx%d @ %.0f fps, starting at frame %d" % (total, w, h, fps, args.start_frame))
         else:
             _log("opened %s serial %s: %dx%d @ %.0f fps" % (model, real_serial, w, h, fps))
+            applied_cfg = _apply_camera_settings(sl, zed, args, "cam%d (serial %s)" % (index, real_serial))
+            if applied_cfg:
+                _log("  cam%d settings locked: %s" % (index, ", ".join("%s=%s" % kv for kv in applied_cfg.items())))
 
         recording = False
         if args.record_svo:
@@ -1296,6 +1575,7 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
         unit = _Unit(sl, zed, cam, fps, recording)
         unit.svo_left = svo_left
         unit.usb2_fallback = used_usb2_fallback
+        unit.applied_settings = applied_cfg
         return unit
     except BaseException:
         zed.close()
@@ -1332,20 +1612,83 @@ def _enable_body(sl, unit: _Unit, args):
     return fmt, bones, names
 
 
+class _SkewGuard(object):
+    """Unified multi-camera timestamp skew monitor / optional drop guard (M2).
+
+    Prevents a 30:1 drop stall loop on persistent skew: if ``drop_skewed`` drops
+    ``MAX_CONSECUTIVE_FAILS`` consecutive ticks, further dropping is automatically
+    disabled with a single warning while skew exceedance counts continue accurately.
+    """
+
+    def __init__(self, max_skew_ms: Optional[float], drop_skewed: bool, n_units: int):
+        self.enabled = max_skew_ms is not None and int(n_units) > 1
+        self.max_skew_ms = float(max_skew_ms) if self.enabled else 0.0
+        self.drop_skewed = bool(drop_skewed) and self.enabled
+        self.exceeded = 0
+        self.dropped = 0
+        self._warned = 0
+        self._consecutive_drops = 0
+        self._drop_disabled = False
+
+    def should_drop(self, tick: Tick) -> bool:
+        if not self.enabled:
+            return False
+        skew = float(max(tick.ts_ms) - min(tick.ts_ms))
+        if skew <= self.max_skew_ms:
+            self._consecutive_drops = 0
+            return False
+        self.exceeded += 1
+        if self.drop_skewed and not self._drop_disabled:
+            if self._consecutive_drops < MAX_CONSECUTIVE_FAILS:
+                if self._warned < 3:
+                    _log("warning: multi-cam sync skew %.1f ms > --max-skew-ms %.1f ms (dropping tick)"
+                         % (skew, self.max_skew_ms))
+                    self._warned += 1
+                self._consecutive_drops += 1
+                self.dropped += 1
+                return True
+            self._drop_disabled = True
+            _log("warning: persistent multi-cam sync skew %.1f ms > %.1f ms for %d ticks in a row; "
+                 "disabling --drop-skewed to avoid stalling capture"
+                 % (skew, self.max_skew_ms, MAX_CONSECUTIVE_FAILS))
+            return False
+        if self._warned < 3:
+            _log("warning: multi-cam sync skew %.1f ms > --max-skew-ms %.1f ms"
+                 % (skew, self.max_skew_ms))
+            self._warned += 1
+        return False
+
+    def extra_fields(self) -> Dict[str, Any]:
+        if not self.enabled:
+            return {}
+        return {
+            "max_skew_ms": float(self.max_skew_ms),
+            "skew_exceeded": int(self.exceeded),
+            "skew_dropped": int(self.dropped),
+        }
+
+
 def capture_ticks(sl, units: List[_Unit], runtime, n_frames: int, stop: threading.Event,
                   fps: float = 30.0, executor: Optional[ThreadPoolExecutor] = None,
-                  initial_tick: Optional[Tick] = None) -> List[Tick]:
+                  initial_tick: Optional[Tick] = None,
+                  max_skew_ms: Optional[float] = None,
+                  drop_skewed: bool = False,
+                  skew_stats: Optional[Dict[str, int]] = None,
+                  body_tracks: Optional[Dict[int, np.ndarray]] = None) -> List[Tick]:
     """Grab ticks into memory until ``n_frames`` (0 = unlimited), end of SVO or ``stop``."""
     ticks: List[Tick] = []
     fails = 0
+    guard = _SkewGuard(max_skew_ms, drop_skewed, len(units))
+    if body_tracks is None:
+        body_tracks = {}
     every = max(1, int(round(fps)))
-    if initial_tick is not None:
+    if initial_tick is not None and not guard.should_drop(initial_tick):
         ticks.append(initial_tick)
         if len(ticks) % every == 0:
             _log("  %d frame(s)" % len(ticks) + ("/%d" % n_frames if n_frames > 0 else ""))
     while (n_frames <= 0 or len(ticks) < n_frames) and not stop.is_set():
         try:
-            status, tick = grab_tick(sl, units, runtime, executor=executor)
+            status, tick = grab_tick(sl, units, runtime, executor=executor, body_tracks=body_tracks)
         except MemoryError:  # frames live in RAM until the end: keep what fits
             _log("warning: out of memory after %d frame(s); stopping and writing those "
                  "(use --frames/--seconds or a lower --resolution)" % len(ticks))
@@ -1359,9 +1702,14 @@ def capture_ticks(sl, units: List[_Unit], runtime, n_frames: int, stop: threadin
                 raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(tick), OPEN_HINTS))
             continue
         fails = 0
+        if guard.should_drop(tick):
+            continue
         ticks.append(tick)
         if len(ticks) % every == 0:
             _log("  %d frame(s)" % len(ticks) + ("/%d" % n_frames if n_frames > 0 else ""))
+    if skew_stats is not None:
+        skew_stats["exceeded"] = guard.exceeded
+        skew_stats["dropped"] = guard.dropped
     return ticks
 
 
@@ -1378,7 +1726,7 @@ def _planned_frames(units: List[_Unit], n: int) -> Optional[int]:
 def _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
                  executor: Optional[ThreadPoolExecutor] = None,
                  multi_svo: bool = False) -> int:
-    fps = units[0].fps
+    fps = min(u.fps for u in units)
     if args.frames is not None:
         n = int(args.frames)
     else:  # at least one frame: 0 would mean "unlimited"
@@ -1388,18 +1736,32 @@ def _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
     _log("capturing %s from %d camera(s) at %.0f fps (~%.0f MB RAM per second%s; Ctrl+C stops early)"
          % ("%d frames" % n if n > 0 else "until Ctrl+C / end of file", len(units), fps, per_tick * fps / 1e6,
             ", ~%.1f GB in total" % (per_tick * planned / 1e9) if planned else ""))
+    max_skew_ms = getattr(args, "max_skew_ms", None)
+    drop_skewed = bool(getattr(args, "drop_skewed", False))
+    skew_stats: Dict[str, int] = {}
+    body_tracks: Dict[int, np.ndarray] = {}
     with _SigintStop() as stop:
         initial_tick = None
         if multi_svo:
-            status, initial_tick = align_svo_units(sl, units, runtime, fps, executor=executor, stop=stop)
+            status, initial_tick = align_svo_units(
+                sl, units, runtime, fps, executor=executor, stop=stop, body_tracks=body_tracks
+            )
             if status != "ok":
                 initial_tick = None
         if not multi_svo or initial_tick is not None:
-            ticks = capture_ticks(sl, units, runtime, n, stop, fps, executor=executor, initial_tick=initial_tick)
+            ticks = capture_ticks(
+                sl, units, runtime, n, stop, fps, executor=executor, initial_tick=initial_tick,
+                max_skew_ms=max_skew_ms, drop_skewed=drop_skewed, skew_stats=skew_stats,
+                body_tracks=body_tracks,
+            )
         else:
             ticks = []
         if stop.is_set():
             _log("stopped after %d frame(s)" % len(ticks))
+    if max_skew_ms is not None and len(units) > 1:
+        extra["max_skew_ms"] = float(max_skew_ms)
+        extra["skew_exceeded"] = int(skew_stats.get("exceeded", 0))
+        extra["skew_dropped"] = int(skew_stats.get("dropped", 0))
     is_svo = bool(parse_svos(args.svo))
     if not is_svo:
         extra["dropped_frames"] = sum(u.dropped() for u in units)
@@ -1413,7 +1775,8 @@ def _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
     if (Path(args.out) / META_NAME).exists():  # --force: old frame files must not leak into the new take
         _log("--force: removed %d file(s) of the previous take" % clear_take_frames(args.out))
     write_take(args.out, ticks, cams, source="svo" if is_svo else "zed2i", fps=fps, matte=matte,
-               pivot=pivot, body_info=body_info, extra={"capture": extra})
+               pivot=pivot, body_info=body_info, extra={"capture": extra},
+               workers=getattr(args, "workers", None))
     _log("inspect with: python -m bt info %s" % args.out)
     return 0
 
@@ -1421,7 +1784,7 @@ def _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
 def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
                         executor: Optional[ThreadPoolExecutor] = None,
                         multi_svo: bool = False) -> int:
-    fps = units[0].fps
+    fps = min(u.fps for u in units)
     if args.frames is not None:
         n = int(args.frames)
     else:  # at least one frame: 0 would mean "unlimited"
@@ -1431,6 +1794,8 @@ def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra
     writer: Optional[_StreamTakeWriter] = None
     captured = 0
     fails = 0
+    guard = _SkewGuard(getattr(args, "max_skew_ms", None), bool(getattr(args, "drop_skewed", False)), len(units))
+    body_tracks: Dict[int, np.ndarray] = {}
     every = max(1, int(round(fps)))
 
     def _start_writer() -> _StreamTakeWriter:
@@ -1443,6 +1808,7 @@ def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra
             pivot=pivot,
             body_info=body_info,
             extra={"capture": dict(extra)},
+            workers=getattr(args, "workers", None),
             force=bool(args.force),
             planned_frames=_planned_frames(units, n),
         )
@@ -1453,10 +1819,12 @@ def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra
         with _SigintStop() as stop:
             initial_tick = None
             if multi_svo:
-                status, initial_tick = align_svo_units(sl, units, runtime, fps, executor=executor, stop=stop)
+                status, initial_tick = align_svo_units(
+                    sl, units, runtime, fps, executor=executor, stop=stop, body_tracks=body_tracks
+                )
                 if status != "ok":
                     initial_tick = None
-            if initial_tick is not None:
+            if initial_tick is not None and not guard.should_drop(initial_tick):
                 writer = _start_writer()
                 writer.submit(initial_tick)
                 captured += 1
@@ -1466,7 +1834,7 @@ def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra
             if not multi_svo or initial_tick is not None:
                 while (n <= 0 or captured < n) and not stop.is_set():
                     try:
-                        status, tick = grab_tick(sl, units, runtime, executor=executor)
+                        status, tick = grab_tick(sl, units, runtime, executor=executor, body_tracks=body_tracks)
                     except MemoryError:
                         _log("warning: out of memory after %d frame(s); stopping and flushing those" % captured)
                         break
@@ -1480,6 +1848,8 @@ def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra
                                                % (fails, _name(tick), OPEN_HINTS))
                         continue
                     fails = 0
+                    if guard.should_drop(tick):
+                        continue
                     if writer is None:
                         writer = _start_writer()
                     writer.submit(tick)
@@ -1499,6 +1869,8 @@ def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra
             raise CaptureError("no frames were captured")
         if not is_svo:
             writer.update_capture_extra(dropped_frames=extra["dropped_frames"])
+        if guard.enabled:
+            writer.update_capture_extra(**guard.extra_fields())
         writer.close()
     except BaseException:
         if writer is not None:
@@ -1511,16 +1883,22 @@ def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra
 def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=None,
                 executor: Optional[ThreadPoolExecutor] = None,
                 multi_svo: bool = False) -> int:
-    fps = units[0].fps
+    fps = min(u.fps for u in units)
     ring = RingBuffer.for_seconds(args.replay_buffer, fps)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     is_svo = bool(parse_svos(args.svo))
     source = "svo" if is_svo else "zed2i"
+    guard = _SkewGuard(getattr(args, "max_skew_ms", None), bool(getattr(args, "drop_skewed", False)), len(units))
+    body_tracks: Dict[int, np.ndarray] = {}
 
     def save(root: Path, ticks: list) -> None:
+        cap_meta = dict(extra, replay_buffer_s=args.replay_buffer)
+        cap_meta.update(guard.extra_fields())
         write_take(root, ticks, [u.cam for u in units], source=source, fps=fps, matte=matte,
-                   pivot=pivot, body_info=body_info, extra={"capture": dict(extra, replay_buffer_s=args.replay_buffer)})
+                   pivot=pivot, body_info=body_info,
+                   extra={"capture": cap_meta},
+                   workers=getattr(args, "workers", None))
 
     writer = _TakeWriter(save)
     if poll is None:
@@ -1532,17 +1910,22 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     try:
         with _SigintStop() as stop:
             pending_tick: Optional[Tick] = None
+            svo_aligned_ok = not multi_svo
             if multi_svo:
-                status, pending_tick = align_svo_units(sl, units, runtime, fps, executor=executor, stop=stop)
-                if status != "ok":
+                status, pending_tick = align_svo_units(
+                    sl, units, runtime, fps, executor=executor, stop=stop, body_tracks=body_tracks
+                )
+                if status == "ok" and pending_tick is not None:
+                    svo_aligned_ok = True
+                else:
                     pending_tick = None
             while not stop.is_set():
                 if pending_tick is not None:
                     tick, pending_tick = pending_tick, None
                 else:
-                    if multi_svo and len(ring) == 0:
+                    if multi_svo and not svo_aligned_ok:
                         break
-                    status, tick = grab_tick(sl, units, runtime, executor=executor)
+                    status, tick = grab_tick(sl, units, runtime, executor=executor, body_tracks=body_tracks)
                     if status == "eof":
                         _log("end of SVO file reached")
                         break
@@ -1552,13 +1935,17 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                             raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(tick), OPEN_HINTS))
                         continue
                     fails = 0
-                ring.push(tick)
+                if not guard.should_drop(tick):
+                    ring.push(tick)
                 cmd = poll() if not stop.is_set() else None
                 if cmd == "save":
                     snap = ring.snapshot()
-                    root = new_take_dir(out)
-                    _log("saving the last %.1f s (%d frames) -> %s" % (len(snap) / fps, len(snap), root))
-                    writer.submit(root, snap)
+                    if not snap:
+                        _log("replay buffer is empty; wait for frames before saving")
+                    else:
+                        root = new_take_dir(out)
+                        _log("saving the last %.1f s (%d frames) -> %s" % (len(snap) / fps, len(snap), root))
+                        writer.submit(root, snap)
                 elif cmd == "quit":
                     break
                 elif cmd == "help":
@@ -1618,6 +2005,26 @@ def _check_args(args) -> None:
         raise CaptureError("--fps must be > 0")
     if args.start_frame < 0:
         raise CaptureError("--start-frame must be >= 0")
+    if getattr(args, "workers", None) is not None and int(args.workers) < 1:
+        raise CaptureError("--workers must be >= 1")
+    max_skew = getattr(args, "max_skew_ms", None)
+    if max_skew is not None:
+        ms = float(max_skew)
+        if not (math.isfinite(ms) and ms > 0.0):
+            raise CaptureError("--max-skew-ms must be a finite number > 0")
+    if getattr(args, "drop_skewed", False) and max_skew is None:
+        raise CaptureError("--drop-skewed requires --max-skew-ms")
+    exp = getattr(args, "exposure", None)
+    if exp is not None and not (exp == -1 or 0 <= exp <= 100):
+        raise CaptureError("--exposure must be -1 (auto) or 0..100 (got %r)" % exp)
+    gain = getattr(args, "gain", None)
+    if gain is not None and not (gain == -1 or 0 <= gain <= 100):
+        raise CaptureError("--gain must be -1 (auto) or 0..100 (got %r)" % gain)
+    if (exp == -1 and gain is not None and gain >= 0) or (gain == -1 and exp is not None and exp >= 0):
+        raise CaptureError("--exposure and --gain cannot mix auto (-1) with a manual value (ZED shares AEC/AGC)")
+    wb = getattr(args, "whitebalance", None)
+    if wb is not None and not (wb == -1 or 2800 <= wb <= 6500):
+        raise CaptureError("--whitebalance must be -1 (auto) or 2800..6500 K (got %r)" % wb)
     parse_matte(args.matte)
     parse_pivot(args.pivot)
     parse_serials(args.serials)
@@ -1669,14 +2076,43 @@ def _run(args, sl, poll) -> int:
         # is "defined in InitParameters.coordinate_units and expressed in
         # RuntimeParameters.measure3D_reference_frame"; undetected keypoints are non-finite (sl.pyx)
         runtime.measure3D_reference_frame = sl.REFERENCE_FRAME.CAMERA
-        body_info = _enable_body(sl, units[0], args) if args.body != "none" else None
+        body_info = None
+        body_cams_mode = getattr(args, "body_cameras", "cam0")
+        if args.body != "none":
+            target_units = units if (multi and body_cams_mode == "all") else units[:1]
+            for u in target_units:
+                body_info = _enable_body(sl, u, args)
         if multi:
             grab_executor = ThreadPoolExecutor(max_workers=len(units), thread_name_prefix="bt-grab")
+            # Multi-cam stream consistency guard (mixed USB 2.0 fallback / mismatched FPS or resolution)
+            fps_set = {round(float(u.fps), 2) for u in units}
+            res_set = {(u.cam.width, u.cam.height) for u in units}
+            mixed_stream = len(fps_set) > 1 or len(res_set) > 1
+            if mixed_stream:
+                summary = ", ".join(
+                    "%s(%s): %dx%d@%.0ffps" % (u.cam.id, u.cam.serial, u.cam.width, u.cam.height, u.fps)
+                    for u in units
+                )
+                _log("warning: multi-cam resolution/FPS mismatch (%s); capping take fps to %.0f"
+                     % (summary, min(u.fps for u in units)))
+                if any(u.usb2_fallback for u in units) and not all(u.usb2_fallback for u in units):
+                    _log("warning: only some cameras fell back to USB 2.0 VGA@15 - check USB 3.0 cables/controllers")
+        else:
+            mixed_stream = False
         sdk = getattr(sl.Camera, "get_sdk_version", None)  # verified: static, returns str (sl.pyx)
         used_fb = any(u.usb2_fallback for u in units)
+        all_fb = all(u.usb2_fallback for u in units)
+        if svos:
+            res_label = "svo"
+        elif mixed_stream:
+            res_label = "MIXED"
+        elif all_fb:
+            res_label = "VGA"
+        else:
+            res_label = args.resolution
         extra = {
             "sdk": str(sdk()) if callable(sdk) else None,
-            "resolution": "svo" if svos else ("VGA" if used_fb else args.resolution),
+            "resolution": res_label,
             "depth_mode": _name(depth_mode),
             "depth_range_m": [float(args.min_depth), float(args.max_depth)],
             "confidence_threshold": int(args.confidence),
@@ -1691,6 +2127,23 @@ def _run(args, sl, poll) -> int:
             extra["usb2_fallback"] = True
         if multi:
             extra["parallel_grab"] = True
+            extra["camera_fps"] = [round(float(u.fps), 2) for u in units]
+            if mixed_stream:
+                extra["mixed_stream_config"] = True
+                extra["camera_resolutions"] = ["%dx%d" % (u.cam.width, u.cam.height) for u in units]
+            if args.body != "none" and body_cams_mode == "all":
+                extra["body_fusion"] = True
+        requested_settings = any(
+            getattr(args, k, None) is not None for k in ("exposure", "gain", "whitebalance")
+        )
+        if svos and requested_settings:
+            _log("warning: --exposure/--gain/--whitebalance only apply to live cameras and are ignored for --svo")
+        elif not svos:
+            applied_merged: Dict[str, int] = {}
+            for u in units:
+                applied_merged.update(u.applied_settings)
+            if applied_merged:
+                extra["camera_settings"] = applied_merged
         if stream_save:
             extra["stream_save"] = True
         if args.replay_buffer:
@@ -1729,6 +2182,12 @@ def register(subparsers) -> None:
     cam.add_argument("--confidence", type=int, default=95, help="RuntimeParameters.confidence_threshold (1-100)")
     cam.add_argument("--usb2-fallback", action="store_true",
                      help="if live HD720+ fails with CAMERA_FAILED_TO_SETUP (USB 2.0 cable/port), retry VGA @ 15fps")
+    cam.add_argument("--exposure", type=int, default=None,
+                     help="lock camera exposure 0..100 (-1 = auto) across all cameras to prevent color seams")
+    cam.add_argument("--gain", type=int, default=None,
+                     help="lock camera gain 0..100 (-1 = auto) across all cameras")
+    cam.add_argument("--whitebalance", type=int, default=None,
+                     help="lock white balance 2800..6500 K (-1 = auto) across all cameras")
     length = p.add_mutually_exclusive_group()
     length.add_argument("--frames", type=int, default=None, help="frames to capture (0 = until Ctrl+C / end of SVO)")
     length.add_argument("--seconds", type=float, default=None, help="seconds to capture (default %.0f)" % DEFAULT_SECONDS)
@@ -1737,10 +2196,18 @@ def register(subparsers) -> None:
                    help="instant replay: keep the last SECONDS in RAM, Enter saves them as a new take")
     p.add_argument("--stream-save", action="store_true",
                    help="encode and write frames to disk while capturing (bounded RAM for long captures)")
-    p.add_argument("--body", choices=BODY_FORMATS, default="none", help="ZED body tracking format (cam0)")
+    p.add_argument("--workers", type=int, default=None,
+                   help="PNG encoder worker threads (default: scales with CPU cores up to 16)")
+    p.add_argument("--max-skew-ms", type=float, default=None,
+                   help="multi-cam sync skew warning threshold in ms (e.g. 20)")
+    p.add_argument("--drop-skewed", action="store_true",
+                   help="with --max-skew-ms: drop ticks exceeding the threshold and re-grab")
+    p.add_argument("--body", choices=BODY_FORMATS, default="none", help="ZED body tracking format")
+    p.add_argument("--body-cameras", choices=("cam0", "all"), default="cam0",
+                   help="multi-cam body tracking: cam0 (default) or all (3D confidence-weighted fusion)")
     p.add_argument("--body-model", choices=BODY_MODELS, default="FAST", help="HUMAN_BODY_<model>")
     p.add_argument("--matte", default="auto",
-                   help="auto | auto-fixed | none | near,far (metres) depth-band subject matte")
+                   help="auto | auto-fixed | none | near,far | world:r[,ymin,ymax] (3D cylinder around pivot)")
     p.add_argument("--pivot", default="auto", help="auto | x,y,z orbit pivot in world metres")
     p.add_argument("--force", action="store_true", help="overwrite an existing take in --out")
     p.set_defaults(func=main)

@@ -96,3 +96,37 @@ def test_mp4_encoding_with_real_ffmpeg(sample_take, tmp_path):
     assert res["format"] == "mp4" and res["width"] == 96 and res["height"] % 2 == 0
     assert res["bytes"] > 1000
     assert out.read_bytes()[4:8] == b"ftyp"
+
+
+def test_blend_ai_view_360_wrap_around_and_4cam_far_shell(tmp_path):
+    from bt.export_video import _blend_ai_view
+    # 4 views at 0, 90, 180, 270 deg with constant brightness 0, 80, 160, 240
+    samples = [(float(i * 90), np.full((8, 8, 3), i * 80, np.uint8)) for i in range(4)]
+    # Without wrap_360, 315 deg clamps to 270 deg (240)
+    assert int(_blend_ai_view(315.0, samples, wrap_360=False)[0, 0, 0]) == 240
+    # With wrap_360, 315 deg is halfway from 270 (240) -> 360=0 (0) => 120
+    assert int(_blend_ai_view(315.0, samples, wrap_360=True)[0, 0, 0]) == 120
+    # 360 deg wraps cleanly back to 0 deg (0)
+    assert int(_blend_ai_view(360.0, samples, wrap_360=True)[0, 0, 0]) == 0
+    # Negative angle (-45 -> 315) wraps identically
+    assert int(_blend_ai_view(-45.0, samples, wrap_360=True)[0, 0, 0]) == 120
+
+    # 4-camera take pointcloud video uses far shell (distinct blue sky band preserved at top row)
+    t4 = generate(tmp_path / "ring4", frames=4, cameras=4, width=96, height=54)
+    # Paint top 10 rows as deep blue sky with depth=0 (far-shell sky) on freeze frame
+    freeze_idx = 2
+    for c in t4.cameras:
+        rgb = t4.read_rgb(c.id, freeze_idx).copy()
+        d = t4.read_depth_m(c.id, freeze_idx).copy()
+        rgb[:10, :] = [10, 40, 200]
+        d[:10, :] = 0.0
+        t4.write_frame(c.id, freeze_idx, rgb, d, t4.read_mask(c.id, freeze_idx))
+    out_gif = tmp_path / "ring4.gif"
+    res = export_take_video(t4, out_gif, source="pointcloud", width=96, orbit_seconds=0.3, fps=10)
+    assert res["frame_count"] >= 4 and out_gif.is_file()
+    with Image.open(out_gif) as im:
+        im.seek(min(3, res["frame_count"] - 1))
+        arr = np.asarray(im.convert("RGB"))
+    # Top sky strip retains dominant blue channel from far-shell sky instead of grey/black
+    top = arr[:4, :, :]
+    assert float(top[:, :, 2].mean()) > float(top[:, :, 0].mean()) + 40.0

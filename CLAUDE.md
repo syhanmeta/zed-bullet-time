@@ -14,7 +14,13 @@
 3. **4DGS / 3DGS 출력 (`bt export-gs`)** 및 **직접 영상/GIF 내보내기 (`bt export-video`)**.
 4. **UE 5.8.4 전 파이프라인 실검증**: `ZEDLiveLink` + `Stereolabs(zed-UE5 v5.6.0)` 빌드·탑재, CineCamera 주점(`cx, cy`) 센서 오프셋, `BODY_38`→마네킹 리타게팅(`bt/body_retarget.py`), MRQ 자동 렌더(`unreal/render_bullet_time.py`).
 5. **ComfyUI 멀티 백엔드 (`--backend auto|sd15|lama|flux-fill`) & 네이티브 3D 재구성 (`bt comfy 3d`: MoGe-2·TripoSplat·Hunyuan3D MV)** + ThinkStation P8 48 GB 원클릭 설치 키트(`setup/`).
-6. **환경 진단 (`bt doctor`) & WebGL2 뷰어 업그레이드 + 로컬 서버 (`bt view`)**.
+6. **환경 진단 (`bt doctor` + USB 토폴로지/ZED360 `--calib` 사전 점검) & WebGL2 뷰어 업그레이드 + 로컬 서버 (`bt view`)**.
+7. **4× ZED 2i 360° 리그 5대 업그레이드 + 2차 독립 QA 검증 완료**:
+   - `export-video` 360° AI 순환 보간(`wrap_360=True`) + 원거리 쉘 `InpaintScene` 통합.
+   - `comfy 3d --model hunyuan3d-mv` 월드 방위각 기반 `front/left/back/right` 자동 슬롯 매핑(`assign_multiview_slots`).
+   - `capture` 4캠 색감/노출 잠금(`--exposure`/`--gain`/`--whitebalance`), 3D 월드 원통 매트(`--matte world:r[,ymin,ymax]`), 혼합 FPS/해상도 가드, `--workers` 스케일링, `_SkewGuard`(`--max-skew-ms`/`--drop-skewed`), 다중 카메라 3D 바디 융합 + 지속 ID 추적(`--body-cameras all`).
+   - `export-gs` & `export-unreal` 엄격 전순서 중복 제거(`--dedup-overlap`, `--overlap-tol`) + 다중 인물 `people` 마네킹/스켈레톤 자동 베이크(`unreal/import_bullet_time.py`).
+   - `doctor` UVC 비디오 루트(`PID_F880`) 기준 USB 2.0/3.x 및 xHCI 컨트롤러 과부하 진단 + `--calib` 광축 교차점 기반 360° 커버리지 검증.
 
 ### 남아 있는 실제 할 일 (하드웨어·외부 토큰 필요 항목만)
 - **ZED 2i USB 3.0 케이블 교체 후** 고해상도(`HD720`/`HD1080`) + 실인물 `BODY_38` 촬영 검증.

@@ -523,6 +523,7 @@ REAL_ENUM_MEMBERS = {
     "BODY_FORMAT": ["BODY_18", "BODY_34", "BODY_38"],
     "BODY_TRACKING_MODEL": ["HUMAN_BODY_FAST", "HUMAN_BODY_MEDIUM", "HUMAN_BODY_ACCURATE"],
     "OBJECT_TRACKING_STATE": ["OFF", "OK", "SEARCHING", "TERMINATE"],
+    "VIDEO_SETTINGS": ["EXPOSURE", "GAIN", "AEC_AGC", "WHITEBALANCE_TEMPERATURE", "WHITEBALANCE_AUTO"],
 }
 REAL_ATTRS = {
     "InitParameters": ["depth_mode", "coordinate_units", "coordinate_system", "depth_minimum_distance",
@@ -534,7 +535,8 @@ REAL_ATTRS = {
     "Camera": ["open", "close", "grab", "retrieve_image", "retrieve_measure", "get_timestamp",
                "get_camera_information", "get_frame_dropped_count", "get_svo_number_of_frames",
                "set_svo_position", "enable_recording", "disable_recording", "enable_positional_tracking",
-               "enable_body_tracking", "retrieve_bodies", "get_device_list", "get_sdk_version"],
+               "enable_body_tracking", "retrieve_bodies", "get_device_list", "get_sdk_version",
+               "set_camera_settings"],
 }
 
 
@@ -1139,3 +1141,205 @@ def test_usb2_fallback_hint_and_retry(sl, tmp_path, monkeypatch, capsys):
     assert take.frame_count == 3
     assert take.extra["capture"]["resolution"] == "VGA"
     assert take.extra["capture"]["usb2_fallback"] is True
+
+
+def test_4cam_exposure_lock_world_matte_skew_and_body_fusion(sl, tmp_path, monkeypatch, capsys):
+    sl.DEVICES = [401, 402, 403, 404]
+    calib = write_calib(tmp_path / "ring4.json", sl.DEVICES)
+
+    # 1) parse_matte world cylinder syntax & validation
+    assert cz.parse_matte("world:1.5") == ("world", 1.5, None)
+    assert cz.parse_matte("world:1.8,0.0,2.2") == ("world", 1.8, (0.0, 2.2))
+    with pytest.raises(cz.CaptureError):
+        cz.parse_matte("world:0")
+    with pytest.raises(cz.CaptureError):
+        cz.parse_matte("world:1.5,2.0,1.0")
+
+    # 2) Track set_camera_settings calls across all 4 cameras
+    settings_log = []
+    orig_set = sl.Camera.set_camera_settings
+
+    def spy_set(self, setting, value=-1):
+        settings_log.append((self._serial, setting.name, value))
+        return orig_set(self, setting, value)
+
+    monkeypatch.setattr(sl.Camera, "set_camera_settings", spy_set)
+
+    # 3) Full 4-cam capture with exposure/gain/WB lock + world cylinder matte + body fusion + max-skew-ms + workers
+    out = tmp_path / "ring4_hardened"
+    rc = cz.main(parse(
+        "--out", out, "--serials", "all", "--calib", calib, "--frames", 3,
+        "--exposure", 45, "--gain", 20, "--whitebalance", 5200,
+        "--matte", "world:1.5,-0.9,1.5",
+        "--body", "BODY_18", "--body-cameras", "all",
+        "--workers", 4, "--max-skew-ms", 5.0,
+    ))
+    assert rc == 0
+    take = Take.load(out)
+    assert take.frame_count == 3 and len(take.cameras) == 4
+    cap = take.extra["capture"]
+    assert cap["camera_settings"] == {"exposure": 45, "gain": 20, "whitebalance": 5200}
+    assert cap["body_fusion"] is True
+    # SKEW_MS=3.0 across 4 cameras -> 9.0 ms > max_skew_ms=5.0 -> recorded on every frame
+    assert cap["skew_exceeded"] == 3 and cap["skew_dropped"] == 0
+    # Every camera got AEC_AGC=0, EXPOSURE=45, GAIN=20, WHITEBALANCE_AUTO=0, WHITEBALANCE_TEMPERATURE=5200
+    for s in sl.DEVICES:
+        got = {(k, v) for ser, k, v in settings_log if ser == s}
+        assert ("AEC_AGC", 0) in got and ("EXPOSURE", 45) in got and ("GAIN", 20) in got
+        assert ("WHITEBALANCE_AUTO", 0) in got and ("WHITEBALANCE_TEMPERATURE", 5200) in got
+    # World cylinder matte isolates performer cleanly in every camera (excludes distant room walls & floor!)
+    for ci in range(4):
+        m = take.read_mask("cam%d" % ci, 0)
+        assert m is not None and 0.02 < m.mean() < 0.65
+    # Fused bodies produce accurate 3D world skeleton across all 4 cameras
+    b0 = take.read_bodies(0)
+    assert len(b0) == 1
+    gt0 = mc.skeleton(0.0, sl.DURATION)
+    assert np.allclose(b0[0]["keypoints"][0], gt0[mc.SKELETON_NAMES.index("head")], atol=1e-2)
+
+    # 4) Stream-save mode also supports world cylinder matte
+    out_st = tmp_path / "ring4_stream_world"
+    assert cz.main(parse(
+        "--out", out_st, "--serials", "all", "--calib", calib, "--frames", 3,
+        "--stream-save", "--matte", "world:1.5,-0.9,1.5", "--workers", 2,
+    )) == 0
+    ts = Take.load(out_st)
+    assert ts.frame_count == 3 and ts.read_mask("cam2", 1).mean() > 0.02
+
+    # 5) Invalid exposure / WB fail cleanly before touching SDK
+    assert cz.main(parse("--out", tmp_path / "bad_exp", "--exposure", 150)) == 2
+    assert cz.main(parse("--out", tmp_path / "bad_wb", "--whitebalance", 1000)) == 2
+
+
+def test_fuse_bodies_occlusion_outlier_and_multiperson():
+    # Person 0 seen by 3 cameras (3 joints): cam0 has joint 2 occluded (NaN), cam2 has an outlier on joint 0
+    cam0 = [{"id": 0, "keypoints": [[0.0, 1.0, 0.0], [0.0, 1.4, 0.0], [np.nan, np.nan, np.nan]],
+             "confidence": [90.0, 90.0, 0.0]}]
+    cam1 = [{"id": 7, "keypoints": [[0.02, 1.0, 0.0], [0.01, 1.4, 0.0], [0.5, 1.2, 0.1]],
+             "confidence": [85.0, 85.0, 80.0]}]
+    cam2 = [{"id": 3, "keypoints": [[5.0, 1.0, 0.0], [0.02, 1.4, 0.0], [0.52, 1.2, 0.1]],
+             "confidence": [60.0, 80.0, 90.0]}]
+    # Person 1 standing 3 m away, seen only by cam1 and cam2
+    cam1.append({"id": 9, "keypoints": [[3.0, 1.0, 0.0], [3.0, 1.4, 0.0], [3.1, 1.5, 0.0]],
+                 "confidence": [70.0, 70.0, 75.0]})
+    cam2.append({"id": 4, "keypoints": [[3.02, 1.0, 0.0], [3.01, 1.4, 0.0], [3.12, 1.5, 0.0]],
+                 "confidence": [80.0, 80.0, 85.0]})
+
+    fused = cz.fuse_bodies([cam0, cam1, cam2])
+    assert len(fused) == 2
+    p0 = next(b for b in fused if b["keypoints"][1][0] < 1.0)
+    p1 = next(b for b in fused if b["keypoints"][1][0] > 2.0)
+    # Outlier at x=5.0 rejected on joint 0; occluded joint 2 filled from cam1+cam2
+    assert abs(p0["keypoints"][0][0] - 0.01) < 0.02
+    assert abs(p0["keypoints"][2][0] - 0.51) < 0.02
+    assert p0["cameras"] == 3 and p1["cameras"] == 2
+
+
+def test_4cam_mixed_usb2_fallback_guard(sl, tmp_path, monkeypatch, capsys):
+    sl.DEVICES = [501, 502]
+    calib = write_calib(tmp_path / "r2.json", sl.DEVICES)
+    orig_open = sl.Camera.open
+
+    def cam2_usb2_only(self, init):
+        if init._serial == 502 and init.camera_resolution != sl.RESOLUTION.VGA:
+            return sl.ERROR_CODE.CAMERA_FAILED_TO_SETUP
+        return orig_open(self, init)
+
+    monkeypatch.setattr(sl.Camera, "open", cam2_usb2_only)
+    out = tmp_path / "mixed"
+    assert cz.main(parse(
+        "--out", out, "--serials", "all", "--calib", calib,
+        "--resolution", "HD720", "--fps", 30, "--usb2-fallback", "--frames", 2,
+    )) == 0
+    txt = capsys.readouterr().out
+    assert "mismatch" in txt.lower() and "USB 2.0" in txt
+    take = Take.load(out)
+    assert take.fps == 15.0  # capped to slowest unit instead of blind cam0 30 fps
+    assert take.extra["capture"]["mixed_stream_config"] is True
+    assert take.extra["capture"]["camera_fps"] == [30.0, 15.0]
+    assert take.extra["capture"]["resolution"] == "MIXED"
+
+
+def test_fuse_bodies_none_keypoints_and_cross_frame_id_stability():
+    # None keypoints (canonical JSON format) must not crash (H5)
+    c0_f0 = [{"id": 10, "keypoints": [[0.0, 1.0, 0.0], None], "confidence": [90.0, None]},
+             {"id": 20, "keypoints": [[3.0, 1.0, 0.0], [3.0, 1.5, 0.0]], "confidence": [85.0, 80.0]}]
+    c1_f0 = [{"id": 1, "keypoints": [[0.02, 1.0, 0.0], [0.0, 1.5, 0.0]], "confidence": [80.0, 85.0]},
+             {"id": 2, "keypoints": [[3.02, 1.0, 0.0], [3.0, 1.5, 0.0]], "confidence": [90.0, 85.0]}]
+    tracks = {}
+    f0 = cz.fuse_bodies([c0_f0, c1_f0], prev_tracks=tracks)
+    assert len(f0) == 2
+    id_a = next(b["id"] for b in f0 if b["keypoints"][0][0] < 1.0)
+    id_b = next(b["id"] for b in f0 if b["keypoints"][0][0] > 2.0)
+    assert np.isfinite(next(b for b in f0 if b["id"] == id_a)["keypoints"][1]).all()  # filled from c1
+
+    # Frame 1: cam0 loses Person A and only sees Person B; cam1 sees Person B first, Person A second
+    c0_f1 = [{"id": 99, "keypoints": [[3.1, 1.0, 0.0], [3.1, 1.5, 0.0]], "confidence": [85.0, 80.0]}]
+    c1_f1 = [{"id": 88, "keypoints": [[3.12, 1.0, 0.0], [3.1, 1.5, 0.0]], "confidence": [88.0, 85.0]},
+             {"id": 77, "keypoints": [[0.1, 1.0, 0.0], [0.1, 1.5, 0.0]], "confidence": [80.0, 85.0]}]
+    f1 = cz.fuse_bodies([c0_f1, c1_f1], prev_tracks=tracks)
+    assert len(f1) == 2
+    assert next(b["id"] for b in f1 if b["keypoints"][0][0] < 1.0) == id_a
+    assert next(b["id"] for b in f1 if b["keypoints"][0][0] > 2.0) == id_b
+
+
+def test_align_svo_units_preserves_multicam_body_fusion_on_frame0(sl, tmp_path, monkeypatch):
+    # Two lagging SVOs with --body BODY_18 --body-cameras all; even if the lagging unit
+    # returns [] on its catch-up grab, frame 0 MUST keep the other camera's detected body (H4).
+    s0 = write_svo(tmp_path / "c0.svo2", sl, frames=10, serial=601, first_frame=0)
+    s1 = write_svo(tmp_path / "c1.svo2", sl, frames=10, serial=602, first_frame=2)
+    calib = write_calib(tmp_path / "cal.json", [601, 602])
+    orig_rb = cz._Unit.retrieve_bodies
+
+    def empty_on_cam0_catchup(self):
+        if self.cam.serial == 601:
+            return []  # lagging cam0 sees nobody; cam1 still sees the performer
+        return orig_rb(self)
+
+    monkeypatch.setattr(cz._Unit, "retrieve_bodies", empty_on_cam0_catchup)
+    out = tmp_path / "svo_body"
+    assert cz.main(parse(
+        "--out", out, "--svo", "%s,%s" % (s0, s1), "--calib", calib,
+        "--body", "BODY_18", "--body-cameras", "all", "--frames", 3,
+    )) == 0
+    take = Take.load(out)
+    b0 = take.read_bodies(0)
+    assert b0 is not None and len(b0) == 1  # frame 0 NOT wiped out by cam0's catch-up grab!
+
+
+def test_skew_guard_drop_persistent_and_arg_validation(sl, tmp_path, monkeypatch):
+    # M2 & M3 & Nit 4 CLI argument checks
+    for bad_argv in (
+        ["--out", str(tmp_path / "x"), "--drop-skewed"],  # missing --max-skew-ms
+        ["--out", str(tmp_path / "x"), "--max-skew-ms", "nan"],
+        ["--out", str(tmp_path / "x"), "--exposure", "45", "--gain", "-1"],  # mixed manual/auto AEC_AGC
+        ["--out", str(tmp_path / "x"), "--matte", "world:inf"],
+        ["--out", str(tmp_path / "x"), "--matte", "world:1.5,"],
+    ):
+        assert cz.main(parse(*bad_argv)) == 2, bad_argv
+
+    # _SkewGuard drops transient spikes, and disables dropping after MAX_CONSECUTIVE_FAILS persistent spikes
+    g = cz._SkewGuard(max_skew_ms=10.0, drop_skewed=True, n_units=2)
+    t_bad = cz.Tick([], [], [0.0, 50.0])
+    t_ok = cz.Tick([], [], [10.0, 12.0])
+    assert g.should_drop(t_bad) is True
+    assert g.should_drop(t_ok) is False  # resets consecutive drop counter
+    assert g.dropped == 1 and g.exceeded == 1
+    for _ in range(cz.MAX_CONSECUTIVE_FAILS):
+        assert g.should_drop(t_bad) is True
+    # Next persistent skewed tick must NOT drop (prevents 30:1 1-fps stall loop)
+    assert g.should_drop(t_bad) is False
+    assert g.should_drop(t_bad) is False
+    assert g.dropped == 1 + cz.MAX_CONSECUTIVE_FAILS
+
+    # M3: SVO playback must not write camera_settings; failed SDK setter must not report applied
+    s0 = write_svo(tmp_path / "s0.svo2", sl, frames=5, serial=701)
+    out_svo = tmp_path / "svo_no_cfg"
+    assert cz.main(parse("--out", out_svo, "--svo", s0, "--exposure", 40, "--frames", 2)) == 0
+    assert "camera_settings" not in Take.load(out_svo).extra["capture"]
+
+    # Failed SDK set_camera_settings must NOT populate applied dict
+    cam = sl.Camera()
+    monkeypatch.setattr(cam, "set_camera_settings", lambda setting, val=-1: sl.ERROR_CODE.FAILURE)
+    applied = cz._apply_camera_settings(sl, cam, parse("--out", tmp_path / "z", "--exposure", 40, "--whitebalance", 5000), "cam0")
+    assert applied == {}

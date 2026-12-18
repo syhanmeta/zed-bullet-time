@@ -5,7 +5,7 @@
 
 ## 현재 상태
 
-- **기준 브랜치**: `main` (및 `antigravity/p8-setup-and-features` 동기화 완료 · 구 `wip/claude-inpaint`는 인수·완성·머지 후 로컬/원격 삭제 종료) · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — Claude 미완료 인페인트 WIP(`far shell` + 화각 커버리지 마스크 정책) 인수·버그수정·실검증 완료, `main` 머지 및 재작업 방지 가드(`CLAUDE.md`) 반영
+- **기준 브랜치**: `main` · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — **4× ZED 2i 360° 리그 대비 5대 핵심 업그레이드 구현 + 2차 독립 QA 리뷰/수정 및 전 파이프라인 검증 완료**
 - **실제 환경으로 검증 완료**
   - **ZED 2i 실촬영 완료(2026-12-18)**:
     - **CUDA 13.0.88** + **ZED SDK 5.6.1** + **TensorRT 10.13.3** + **`pyzed 5.6`** (`C:\Users\MFC\venvs\zed-bt`, Python 3.15.2) 설치 및 `ZED Diagnostic` GPU/CUDA 통과.
@@ -39,7 +39,13 @@
       - 미완료 원인이었던 2가지 결함 수정: (1) `InpaintScene.render()` 1차 `splat=1`이 `d==0` 경계로 1px 번지던 halo를 `real_core = erode(~holes, 1)`로 해결(`yaw=0` 원본 일치율 `0.9699 → 0.9960`, 짧은 `--shell-depth 0.5m`에서도 실물 기하 우선권 유지), (2) `_inpaint_point_cloud`에서 `island_erosions`를 `filter_depth_edges` 이전 원본 유효 깊이에 먼저 적용하고 기본 `--edge-jump`를 `0.10`(`RENDER_DEPTH_TOL` 일치)으로 조정해 기울어진 바닥 연쇄 삭제 해소.
       - 전용 단위 테스트 4건 추가 및 실제 `D:\ComfyUI`(RTX 3070) 실생성 육안 검증 완료: `demo`(SD1.5, 5시점 **43.33초**, `yaw=0°` 0.0% / `±30°` 4.5~4.7%·환각 0건), 실물 `zed_live_test`(`--backend auto`→LaMa, 5시점 **8.91초**, `yaw=0°` 0.0%·결손 26.8% 원본 RGB 유지, `yaw=-30°` 4.3%).
       - `CLAUDE.md`에 **재작업 금지(Anti-Duplication Guard)** 추가 및 `wip/claude-inpaint` 로컬/원격 브랜치 종료(삭제).
-  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 186 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
+  - **4× ZED 2i 360° 리그 대비 5대 업그레이드 + 2차 독립 QA 검증(2026-12-18)**:
+    1. **`export-video` 360° AI 순환 보간 & 원거리 쉘 통합** (`bt/export_video.py`): `_blend_ai_view(..., wrap_360=True)`로 `315°→0°` 끊김 해소 + 점구름 경로를 `InpaintScene(draw_shell=True, edge_jump=0.10, island_erosions=2)` 단일 패스로 통합.
+    2. **Hunyuan3D 2.0 MV 방위각 기반 슬롯 자동 매핑** (`bt/comfy_stage.py`): `assign_multiview_slots()`로 USB/시리얼 순서와 무관하게 월드 방위각 기준 `front/left/back/right` 최적 1:1 매핑 및 명시적 `--cam` 검증.
+    3. **4캠 캡처 안정화·색감 통일·3D 바디 융합** (`bt/capture_zed.py`): `--exposure`/`--gain`/`--whitebalance` 균일 잠금(`pyzed 5.6` `VIDEO_SETTINGS` 실확인), `--matte world:r[,ymin,ymax]` 3D 월드 원통 매트, 혼합 해상도/FPS 가드, `--workers` P8 64코어 스케일링(최대 16), `_SkewGuard`(`--max-skew-ms`/`--drop-skewed`, 영구 스큐 1fps 스톨 방지 + `replay`/`stream`/`multi-SVO` 통합), `--body-cameras all` 3D 신뢰도 융합(`fuse_bodies` + `None` 안전 처리 + 프레임 간 지속 ID 추적 `prev_tracks` + `align_svo_units` 0프레임 보존).
+    4. **중복 영역 제거 & 다중 인물 UE 마네킹/스켈레톤** (`bt/export_gs.py`, `bt/export_unreal.py`, `unreal/import_bullet_time.py`): 엄격 전순서(`cos / d`) `view_angle_overlap_mask`로 `--dedup-overlap` 적용(4캠 4DGS 스플랫 35.3%·Unreal GLB 29.8% 절감, 3캠 이상 Condorcet 구멍 0건) + `bodies.people` 다중 인물 리타게팅 및 UE 재실행 멱등성(`Joint_P<id>`·안전한 에셋명).
+    5. **카메라별 USB 토폴로지 & ZED360 캘리브레이션 사전 점검** (`bt/doctor.py`): Windows `pnputil`/PowerShell UVC 비디오 루트(`PID_F880`) 기준 USB 2.0/3.x 판별(정상 USB 3.0 ZED 2i 오탐 방지) + PCI xHCI 컨트롤러당 >2대 과부하 경고 + `--calib` ZED360 광축 교차점 기반 360° 사각지대·시리얼 일치·Hunyuan3D 슬롯 검증.
+  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 201 passed, `node` 20 passed, Python 3.8 AST 통과, 4캠 통합 E2E 통과, 독립 QA 1·2차 전 항목 해소).
 - **구 Claude WIP 브랜치 (`wip/claude-inpaint`) 상태**: **완료·통합·삭제됨** (`ebe6cd5`의 모든 변경을 버그 수정·테스트·실검증까지 마쳐 `main`에 통합했으며, 중복 작업을 막기 위해 로컬/원격 브랜치를 삭제하고 `CLAUDE.md`에 재작업 금지 가드를 추가함).
 - **아직 실물 미검증**
   - **ZED 2i USB 3.0 고해상도(HD720/HD1080) 촬영**: 현재 케이블이 USB 2.0으로 폴백 → USB 3.0 정품 케이블 교체 후 고해상도 촬영 및 인물이 프레임에 들어온 상태의 `BODY_38`→마네킹 실촬영 검증 필요.
@@ -67,6 +73,26 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `main` · 4× ZED 2i 360° 리그 5대 업그레이드 구현 및 독립 QA 1·2차 전수 검증·수정
+- **요약**: ZED 2i 4대 동시 운용(ThinkStation P8 360° 링)을 가정해 식별한 5대 코드 보완 과제를 단계별로 구현하고, 독립 QA 리뷰 에이전트(1차 + 2차 재검증)를 실행해 포착된 **HIGH 5건·MEDIUM 7건·재발 1건·Nits 6건**을 전량 수정 및 회귀 테스트로 봉인했습니다.
+  1. **5대 기능 업그레이드**:
+     - `bt/export_video.py`: 4캠 `orbit 360°` AI 뷰 `315°→0°` 순환 보간(`_blend_ai_view(wrap_360=True)`) + 점구름 경로에 `InpaintScene(draw_shell=True, edge_jump=0.10, island_erosions=2)` 적용.
+     - `bt/comfy_stage.py`: `assign_multiview_slots()`로 카메라 물리적 월드 방위각 기준 `front/left/back/right` 1:1 자동 배정(`index.json`에 `camera_slots` 기록, 2대 대향 배치 시 `front+back` 매핑) 및 `--cam` 유효성 검증 통일.
+     - `bt/capture_zed.py` (+ `tests/fake_pyzed/pyzed/sl.py`): `--exposure`/`--gain`/`--whitebalance` 잠금, `--matte world:r[,ymin,ymax]` 3D 원통 매트, 혼합 USB 2.0/FPS 최저치 캡 가드, `--workers` 자동 스케일링(최대 16), 통합 `_SkewGuard`(`--max-skew-ms`/`--drop-skewed`), `--body-cameras all` 3D 신뢰도 융합(`fuse_bodies` + 프레임 간 지속 ID 추적 `prev_tracks`).
+     - `bt/export_gs.py` + `bt/export_unreal.py` + `unreal/import_bullet_time.py`: `view_angle_overlap_mask` (`--dedup-overlap`, `--overlap-tol`) 4DGS/Unreal 양쪽 적용(4캠 E2E 실측: 4DGS 스플랫 **35.3% 절감**, Unreal GLB **29.8% 절감**·삼각형 **46.0% 절감**) + `bodies.people` 다중 인물 마네킹/스켈레톤 자동 베이크.
+     - `bt/doctor.py`: Windows `pnputil`/PowerShell 기반 카메라별 USB 3.x/2.0 & PCI xHCI 컨트롤러 과부하(>2대) 진단 + `--calib zed360.json` 광축 교차점 기반 360° 사각지대·베이스라인·시리얼 교차 검증.
+  2. **독립 QA 1·2차 리뷰에서 포착·수정한 핵심 결함**:
+     - **H1 (`bt/doctor.py`)**: ZED 2i 하드웨어상 `PID_F881`(HID/IMU)는 정상 USB 3.0에서도 내부 `VID_0424&PID_2512` 허브 뒤에 붙는 구조 → UVC 비디오 루트(`PID_F880`)가 해당 허브를 공유할 때만 USB 2.0 폴백으로 판정하도록 수정(실물 ZED 2i 검증 완료).
+     - **H2 (`bt/doctor.py`)**: 단순 위치 무게중심(`centroid`) 기준 시 2캠은 항상 180°·전면 군집 4캠은 90° 오판 → `world.rotation` Rodrigues 광축 최소제곱 교차점(`_estimate_capture_center`)으로 사각지대 정밀 계산.
+     - **H3 (`bt/export_gs.py`)**: `angle_margin` 퍼지 비교의 3캠 Condorcet 순환(3대 모두 제거되어 구멍 발생) → 단일 스칼라 점수 `cos / max(d, 1e-3)` + `j < cam_idx` 엄격 전순서로 교체(구멍 0건 증명 테스트 추가).
+     - **H4 (`bt/capture_zed.py`)**: 멀티 SVO `align_svo_units`에서 지연 카메라 catch-up 시 0프레임 다중 카메라 바디가 덮어쓰이거나 `[]`로 소거되던 버그 수정.
+     - **H5 (`bt/capture_zed.py`)**: `fuse_bodies`의 `None` 키포인트 크래시 수정 + `prev_tracks` 기반 다중 인물 프레임 간 ID 유지(UE 마네킹 순간이동 방지).
+     - **M1~M7 & 2차 QA 재발 1건**: `uncalibrated_serials` 시 `calib ok=False`(M1), 영구 스큐 30:1 1fps 스톨 방지 및 `replay`/초기 틱 적용(M2), 실패한 SDK 설정 기록 방지·SVO 경고·혼합 AEC/AGC 거부(M3), `overlap_tol` `NaN`/음수 검증(M4), `id=None`/음수 ID UE 에셋명 정규화 + 다중 인물 `add_skeleton` + 재실행 시 `Joint_P<id>` 정리 멱등성(M5 + 2차 QA), `hunyuan3d-mv --cam` 검증(M6), 중복 PowerShell 호출 제거(M7).
+- **변경 파일**: `bt/capture_zed.py`, `bt/comfy_stage.py`, `bt/doctor.py`, `bt/export_gs.py`, `bt/export_unreal.py`, `bt/export_video.py`, `unreal/import_bullet_time.py`, `tests/fake_pyzed/pyzed/sl.py`, `tests/test_capture_zed.py`, `tests/test_comfy.py`, `tests/test_doctor.py`, `tests/test_export_gs.py`, `tests/test_export_unreal.py`, `tests/test_export_video.py`, `README.md`, `HANDOFF.md`, `CLAUDE.md`
+- **테스트**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 201 passed, `node` 20 passed, Python 3.8 AST 통과, 4캠 통합 E2E 통과, 실PC `bt doctor` 통과).
+- **규약 변경**: 없음(모든 신규 옵션 기본값 하위 호환 유지).
+- **다음 작업자에게**: 소프트웨어·멀티캠 준비 완료. 남은 항목은 실물 하드웨어 의존 2건(USB 3.0 케이블 교체 후 고해상도/실인물 촬영, ThinkStation P8 48GB 4캠 실리그·모델 실행)뿐입니다.
 
 ### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `main` · 3회 심도 테스트(4캠 링·실물 ZED 4옵션·8GB 4모델 연속 전환·퍼징·UE 5.8·브라우저) 및 TripoSplat 빈 마스크 자동 폴백 수정
 - **요약**: 전 파이프라인을 대상으로 3라운드 심도 스트레스 테스트를 수행하고, 포착된 실사용 결함 2건을 즉시 수정·회귀 테스트했습니다.

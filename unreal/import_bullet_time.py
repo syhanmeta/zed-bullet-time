@@ -30,6 +30,7 @@ PythonScriptPlugin, AnimationBlueprintLibrary, SkeletonModifier).
 import importlib.util
 import json
 import os
+import re
 import sys
 from fractions import Fraction
 
@@ -450,41 +451,71 @@ def setup_camera(seq, manifest, prefix, folder, n):
     return cam, binding
 
 
+def _safe_person_suffix(idx, pid, used_suffixes):
+    """Build a valid UE asset/actor suffix for person ``idx`` (empty for primary person 0)."""
+    if idx == 0:
+        used_suffixes.add("")
+        return ""
+    if isinstance(pid, int) and pid < 0:
+        tag = "neg%d" % (-pid)
+    else:
+        tag = re.sub(r"[^A-Za-z0-9_]", "_", str(pid)).strip("_") or str(idx)
+    cand = "_P%s" % tag
+    if cand in used_suffixes:
+        cand = "_P%s_%d" % (tag, idx)
+    used_suffixes.add(cand)
+    return cand
+
+
 def add_skeleton(seq, manifest, prefix, folder, n):
-    """(6) Optional skeleton: one small sphere per joint, keyed when the capture frame changes."""
+    """(6) Optional skeleton: one small sphere per joint per performer, keyed on capture frame changes."""
     bodies = manifest.get("bodies")
-    if not bodies or not bodies.get("frames"):
+    if not bodies:
+        return []
+    people = bodies.get("people")
+    if people:
+        targets = [(i, p.get("id", i), p.get("frames")) for i, p in enumerate(people) if p.get("frames")]
+    elif bodies.get("frames"):
+        targets = [(0, 0, bodies["frames"])]
+    else:
+        return []
+    if not targets:
         return []
     sphere = load_asset(SPHERE_MESH)
     if sphere is None:
         _warn("could not load %s; skipping skeleton" % SPHERE_MESH)
         return []
-    frames = bodies["frames"]
-    count = max(len(v) for v in frames.values())
-    names = bodies.get("names") or ["joint%d" % j for j in range(count)]
     constant = unreal.MovieSceneKeyInterpolation.CONSTANT
-    track_pts = [(frames.get(str(p["capture_frame"])) or [None] * count) for p in manifest["plan"]]
     actors = []
-    for j in range(count):
-        valid = [kp[j] for kp in track_pts if j < len(kp) and kp[j] is not None]
-        if not valid:
+    used_suffixes = set()
+    for idx, pid, frames in targets:
+        if not frames:
             continue
-        actor = spawn_from_object(sphere, _vec(valid[0]), _rot())
-        actor.set_actor_scale3d(_vec((JOINT_SCALE,) * 3))
-        name = names[j] if j < len(names) else "joint%d" % j
-        label_actor(actor, "%sJoint_%02d_%s" % (prefix, j, name), folder + "/Skeleton")
-        binding = seq.add_possessable(actor)
-        chans = transform_channels(new_section(binding.add_track(unreal.MovieScene3DTransformTrack), 0, n))
-        last, prev_cf = valid[0], None
-        for t, p in enumerate(manifest["plan"]):
-            if p["capture_frame"] == prev_cf:
+        suffix = _safe_person_suffix(idx, pid, used_suffixes)
+        count = max(len(v) for v in frames.values())
+        names = bodies.get("names") or ["joint%d" % j for j in range(count)]
+        track_pts = [(frames.get(str(p["capture_frame"])) or [None] * count) for p in manifest["plan"]]
+        sub_folder = folder + "/Skeleton" + ("" if not suffix else ("/" + suffix.lstrip("_")))
+        for j in range(count):
+            valid = [kp[j] for kp in track_pts if j < len(kp) and kp[j] is not None]
+            if not valid:
                 continue
-            prev_cf = p["capture_frame"]
-            kp = track_pts[t][j] if j < len(track_pts[t]) else None
-            key_transform(chans, t, kp if kp is not None else last, None,
-                          JOINT_SCALE if kp is not None else HIDDEN_SCALE, constant)
-            last = kp if kp is not None else last
-        actors.append(actor)
+            actor = spawn_from_object(sphere, _vec(valid[0]), _rot())
+            actor.set_actor_scale3d(_vec((JOINT_SCALE,) * 3))
+            name = names[j] if j < len(names) else "joint%d" % j
+            label_actor(actor, "%sJoint%s_%02d_%s" % (prefix, suffix, j, name), sub_folder)
+            binding = seq.add_possessable(actor)
+            chans = transform_channels(new_section(binding.add_track(unreal.MovieScene3DTransformTrack), 0, n))
+            last, prev_cf = valid[0], None
+            for t, p in enumerate(manifest["plan"]):
+                if p["capture_frame"] == prev_cf:
+                    continue
+                prev_cf = p["capture_frame"]
+                kp = track_pts[t][j] if j < len(track_pts[t]) else None
+                key_transform(chans, t, kp if kp is not None else last, None,
+                              JOINT_SCALE if kp is not None else HIDDEN_SCALE, constant)
+                last = kp if kp is not None else last
+            actors.append(actor)
     return actors
 
 
@@ -581,41 +612,9 @@ def create_or_load_anim_sequence(name, content_path, skeletal_mesh):
     return anim
 
 
-def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path=None):
-    """(7) Optional UE5 Mannequin: bake retargeted AnimSequence + bind SkeletalMeshActor.
-
-    Actor sits at a static anchor ``anchor_ue`` (world XY of frame-0 pelvis, ground-aligned
-    Z) with identity rotation; all per-frame pelvis motion (``pelvis_ue - anchor_ue``) and
-    bone rotations are baked into ``AS_BulletTime_<take>`` so there is zero double-counting.
-    Returns ``(actor, anim_sequence_path)`` or ``(None, None)`` when skipped.
-    """
-    bodies = manifest.get("bodies") or {}
-    retarget = bodies.get("retarget") or {}
-    rframes = retarget.get("frames") or {}
-    if not rframes:
-        return None, None
-
-    skeletal_mesh, resolved_path = _resolve_mannequin_mesh(mannequin_path)
-    if skeletal_mesh is None:
-        return None, None
-
-    for req_cls in ("SkeletonModifier", "AnimSequence", "AnimSequenceFactory",
-                    "SkeletalMeshActor", "MovieSceneSkeletalAnimationTrack", "Quat"):
-        if not hasattr(unreal, req_cls):
-            _log("unreal.%s unavailable; skipping mannequin retarget" % req_cls)
-            return None, None
-
-    retarget_mod = _load_body_retarget()
-    if retarget_mod is None:
-        _warn("could not locate bt/body_retarget.py; skipping mannequin retarget")
-        return None, None
-
-    rest_pose = read_rest_pose(skeletal_mesh)
-    cache = retarget_mod.prepare_rest_cache(rest_pose)
-    if "pelvis" not in cache["bone_map"]:
-        _warn("target skeleton %s has no recognizable pelvis bone; skipping mannequin" % resolved_path)
-        return None, None
-
+def _bake_single_mannequin(seq, manifest, rframes, skeletal_mesh, resolved_path, rest_pose,
+                           cache, retarget_mod, content_path, prefix, folder, n, suffix=""):
+    """Bake one retargeted AnimSequence and bind a SkeletalMeshActor to ``seq``."""
     plan = manifest["plan"]
     ordered_keys = sorted(rframes.keys(), key=lambda k: int(k))
     fallback_rf = rframes[ordered_keys[0]]
@@ -630,7 +629,6 @@ def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path
 
     anchor_ue = retarget_mod.compute_anchor_ue(plan_rframes[0]["pelvis_ue"], rest_pose, rest_cache=cache)
 
-    # Solve every plan frame with continuous quaternion hemispheres
     per_frame_solved = []
     prev_quats = {}
     for rf in plan_rframes:
@@ -650,7 +648,6 @@ def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path
     scl_keys = {b: [] for b in track_bones}
     unit_scale = _vec((1.0, 1.0, 1.0))
 
-    # Append a closing key duplicating frame n-1 so n display-rate frame intervals have n+1 keys
     key_frames = list(per_frame_solved) + [per_frame_solved[-1]]
     for solved in key_frames:
         for b in track_bones:
@@ -659,11 +656,8 @@ def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path
             rot_keys[b].append(_quat(tr["q"]))
             scl_keys[b].append(unit_scale)
 
-    anim_name = "AS_BulletTime_%s" % manifest["take"]
+    anim_name = "AS_BulletTime_%s%s" % (manifest["take"], suffix)
     anim = create_or_load_anim_sequence(anim_name, content_path, skeletal_mesh)
-    # verified (UE 5.8.4): AnimSequence.controller -> AnimDataController
-    # open_bracket / remove_all_bone_tracks / set_frame_rate / set_number_of_frames /
-    # add_bone_curve / set_bone_track_keys / close_bracket
     ctrl = _first(lambda: anim.controller, lambda: anim.get_editor_property("controller"))
     ctrl.open_bracket("Bake BulletTime Retarget", False)
     try:
@@ -681,7 +675,7 @@ def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path
     anim_path = "%s/%s" % (content_path, anim_name)
 
     actor = spawn_from_class(unreal.SkeletalMeshActor, _vec(anchor_ue), _rot())
-    label_actor(actor, prefix + "Mannequin", folder)
+    label_actor(actor, prefix + "Mannequin" + suffix, folder)
     comp = _first(lambda: actor.skeletal_mesh_component,
                   lambda: actor.get_editor_property("skeletal_mesh_component"))
     _first(lambda: comp.set_skeletal_mesh_asset(skeletal_mesh),
@@ -694,7 +688,6 @@ def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path
     binding = seq.add_possessable(actor)
     track = binding.add_track(unreal.MovieSceneSkeletalAnimationTrack)
     section = new_section(track, 0, n)
-    # verified (UE 5.8.4): MovieSceneSkeletalAnimationSection.params (MovieSceneSkeletalAnimationParams)
     params = section.get_editor_property("params")
     params.set_editor_property("animation", anim)
     try:
@@ -704,6 +697,60 @@ def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path
     section.set_editor_property("params", params)
     _log("retargeted mannequin %s -> %s (%d bones, %d frames)" % (resolved_path, anim_path, len(track_bones), n))
     return actor, anim_path
+
+
+def add_mannequins(seq, manifest, content_path, prefix, folder, n, mannequin_path=None):
+    """(7) Optional UE5 Mannequin(s): bake retargeted AnimSequence + bind SkeletalMeshActor per person."""
+    bodies = manifest.get("bodies") or {}
+    people = bodies.get("people")
+    if isinstance(people, list) and people:
+        targets = [(i, p.get("id", i), (p.get("retarget") or {}).get("frames") or {})
+                   for i, p in enumerate(people)]
+        targets = [t for t in targets if t[2]]
+    else:
+        rframes = (bodies.get("retarget") or {}).get("frames") or {}
+        targets = [(0, 0, rframes)] if rframes else []
+    if not targets:
+        return []
+
+    skeletal_mesh, resolved_path = _resolve_mannequin_mesh(mannequin_path)
+    if skeletal_mesh is None:
+        return []
+
+    for req_cls in ("SkeletonModifier", "AnimSequence", "AnimSequenceFactory",
+                    "SkeletalMeshActor", "MovieSceneSkeletalAnimationTrack", "Quat"):
+        if not hasattr(unreal, req_cls):
+            _log("unreal.%s unavailable; skipping mannequin retarget" % req_cls)
+            return []
+
+    retarget_mod = _load_body_retarget()
+    if retarget_mod is None:
+        _warn("could not locate bt/body_retarget.py; skipping mannequin retarget")
+        return []
+
+    rest_pose = read_rest_pose(skeletal_mesh)
+    cache = retarget_mod.prepare_rest_cache(rest_pose)
+    if "pelvis" not in cache["bone_map"]:
+        _warn("target skeleton %s has no recognizable pelvis bone; skipping mannequin" % resolved_path)
+        return []
+
+    out = []
+    used_suffixes = set()
+    for idx, pid, rframes in targets:
+        suffix = _safe_person_suffix(idx, pid, used_suffixes)
+        actor, anim_path = _bake_single_mannequin(
+            seq, manifest, rframes, skeletal_mesh, resolved_path, rest_pose,
+            cache, retarget_mod, content_path, prefix, folder, n, suffix=suffix,
+        )
+        if actor is not None:
+            out.append((actor, anim_path))
+    return out
+
+
+def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path=None):
+    """Backward-compatible single-mannequin wrapper around ``add_mannequins``."""
+    items = add_mannequins(seq, manifest, content_path, prefix, folder, n, mannequin_path=mannequin_path)
+    return items[0] if items else (None, None)
 
 
 def save_level_if_named():
@@ -769,7 +816,8 @@ def build(manifest_path, mannequin_path=None):
         add_visibility(seq, frame_actors[cf], cf, shown, n)
     cam, _ = setup_camera(seq, m, prefix, folder, n)
     joints = add_skeleton(seq, m, prefix, folder, n)
-    mannequin, anim_seq = add_mannequin(seq, m, content, prefix, folder, n, mannequin_path=mannequin_path)
+    mannequins = add_mannequins(seq, m, content, prefix, folder, n, mannequin_path=mannequin_path)
+    mannequin, anim_seq = mannequins[0] if mannequins else (None, None)
 
     unreal.EditorAssetLibrary.save_loaded_asset(seq, False)
     save_level_if_named()
@@ -780,9 +828,15 @@ def build(manifest_path, mannequin_path=None):
     summary = {"sequence": "%s/%s" % (content, seq_name), "frames": len(frame_actors), "plan_frames": n,
                "fps": m["fps"], "joints": len(joints), "removed_actors": removed, "camera": cam.get_actor_label(),
                "mannequin": mannequin.get_actor_label() if mannequin is not None else None,
-               "anim_sequence": anim_seq}
+               "anim_sequence": anim_seq,
+               "mannequins": [{"actor": a.get_actor_label(), "anim_sequence": ap} for a, ap in mannequins]}
     res = m["camera"].get("resolution") or [1920, 1080]
-    mq_note = (", mannequin %s (%s)" % (summary["mannequin"], anim_seq)) if anim_seq else ""
+    if len(mannequins) > 1:
+        mq_note = ", %d mannequins (%s)" % (len(mannequins), ", ".join(m["actor"] for m in summary["mannequins"]))
+    elif anim_seq:
+        mq_note = ", mannequin %s (%s)" % (summary["mannequin"], anim_seq)
+    else:
+        mq_note = ""
     _log("done: %s | %d frame meshes, %d output frames @ %s fps, %d skeleton joints%s, camera %s "
          "(removed %d old actors). Render with Movie Render Queue at %dx%d (or same aspect)."
          % (summary["sequence"], summary["frames"], n, m["fps"], summary["joints"], mq_note, summary["camera"],

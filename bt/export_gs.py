@@ -404,6 +404,83 @@ def read_gs_ply(path) -> np.ndarray:
     return np.frombuffer(payload, dtype=dtype, count=vertex_count).copy()
 
 
+def view_angle_overlap_mask(
+    cam_idx: int,
+    pts_world: np.ndarray,
+    normals_world: np.ndarray,
+    cameras: list,
+    depths: list,
+    overlap_tol: float = 0.06,
+    angle_margin: float = 0.05,
+) -> np.ndarray:
+    """Boolean mask of points from ``cameras[cam_idx]`` kept after multi-camera overlap culling.
+
+    Each world point is projected into every other camera ``j != cam_idx``. If another camera
+    ``j`` sees the same surface point within ``overlap_tol`` relative depth error AND has a
+    strictly better view-quality score (``cos / distance`` for front-facing points, tie-broken
+    deterministically by lower camera index ``j < cam_idx``), the redundant point from
+    ``cam_idx`` is dropped. Using a single scalar score per camera induces a strict total
+    order across all cameras, preventing 3+ camera Condorcet holes. Points visible to only
+    one camera are always kept.
+    """
+    tol = float(overlap_tol)
+    if not math.isfinite(tol) or tol < 0.0:
+        raise ValueError("overlap_tol must be finite and >= 0, got %r" % (overlap_tol,))
+    n = len(pts_world)
+    keep = np.ones(n, dtype=bool)
+    if n == 0 or len(cameras) <= 1 or tol == 0.0:
+        return keep
+
+    pts = np.asarray(pts_world, dtype=np.float64)
+    nrm = np.asarray(normals_world, dtype=np.float64)
+    pos_i = np.asarray(cameras[cam_idx].position, dtype=np.float64)
+    vi = pos_i - pts
+    di = np.linalg.norm(vi, axis=1)
+    cos_i = np.einsum("ij,ij->i", nrm, vi / np.maximum(di, 1e-9)[:, None])
+    score_i = np.where(cos_i > 0.0, cos_i / np.maximum(di, 1e-3), cos_i)
+
+    for j, cam_j in enumerate(cameras):
+        if j == cam_idx:
+            continue
+        dj_map = depths[j]
+        if dj_map is None:
+            continue
+        active = np.nonzero(keep)[0]
+        if len(active) == 0:
+            break
+        pa = pts[active]
+        pc_j = G.transform_points(G.invert_pose(cam_j.pose), pa)
+        zj = pc_j[:, 2]
+        in_front = zj > 0.05
+        if not np.any(in_front):
+            continue
+        u = np.round(cam_j.fx * pc_j[:, 0] / np.where(in_front, zj, 1.0) + cam_j.cx).astype(np.int64)
+        v = np.round(cam_j.fy * pc_j[:, 1] / np.where(in_front, zj, 1.0) + cam_j.cy).astype(np.int64)
+        h_j, w_j = dj_map.shape
+        inb = in_front & (u >= 0) & (u < w_j) & (v >= 0) & (v < h_j)
+        if not np.any(inb):
+            continue
+        sub_idx = np.nonzero(inb)[0]
+        sampled_d = dj_map[v[sub_idx], u[sub_idx]].astype(np.float64)
+        z_sub = zj[sub_idx]
+        z_min = np.minimum(z_sub, sampled_d)
+        same_surf = (sampled_d > 0.0) & (np.abs(z_sub - sampled_d) <= tol * z_min)
+        if not np.any(same_surf):
+            continue
+        hit_sub = sub_idx[same_surf]
+        hit_glob = active[hit_sub]
+        pos_j = np.asarray(cam_j.position, dtype=np.float64)
+        vj = pos_j - pts[hit_glob]
+        dj_dist = np.linalg.norm(vj, axis=1)
+        cos_j = np.einsum("ij,ij->i", nrm[hit_glob], vj / np.maximum(dj_dist, 1e-9)[:, None])
+        score_j = np.where(cos_j > 0.0, cos_j / np.maximum(dj_dist, 1e-3), cos_j)
+        si_val = score_i[hit_glob]
+        j_wins = (score_j > si_val) | ((score_j == si_val) & (j < cam_idx))
+        if np.any(j_wins):
+            keep[hit_glob[j_wins]] = False
+    return keep
+
+
 # ----------------------------------------------------------- splat generation
 def frame_splats(
     take: Take,
@@ -414,6 +491,8 @@ def frame_splats(
     normal_scale: float = 0.15,
     opacity: float = 0.95,
     matte_only: bool = False,
+    dedup_overlap: bool = False,
+    overlap_tol: float = 0.06,
 ) -> np.ndarray:
     """Build fused world-space anisotropic depth-disk 3DGS splats for all cameras at ``frame``."""
     stride = int(stride)
@@ -425,22 +504,26 @@ def frame_splats(
         raise ValueError("scale_mult must be > 0, got %r" % (scale_mult,))
     if not math.isfinite(normal_scale) or normal_scale <= 0.0:
         raise ValueError("normal_scale must be > 0, got %r" % (normal_scale,))
+    if not math.isfinite(overlap_tol) or overlap_tol < 0.0:
+        raise ValueError("overlap_tol must be finite and >= 0, got %r" % (overlap_tol,))
     op_logit = opacity_to_logit(opacity)
     log_normal_scale = math.log(float(normal_scale))
 
-    chunks: List[np.ndarray] = []
+    filtered_depths: List[np.ndarray] = []
     for cam in take.cameras:
         depth = take.read_depth_m(cam.id, frame)
         if max_rel_jump > 0.0:
             depth = G.filter_depth_edges(depth, max_rel_jump)
         else:
             depth = np.where(np.isfinite(depth) & (depth > 0.0), depth, 0.0).astype(np.float32)
-
         if matte_only:
             mask = take.read_mask(cam.id, frame)
             if mask is not None:
                 depth = np.where(mask, depth, 0.0).astype(np.float32)
+        filtered_depths.append(depth)
 
+    chunks: List[np.ndarray] = []
+    for ci, (cam, depth) in enumerate(zip(take.cameras, filtered_depths)):
         pts_cam, valid = G.unproject_depth(depth, cam.fx, cam.fy, cam.cx, cam.cy, stride)
         n_pts = len(pts_cam)
         if n_pts == 0:
@@ -459,8 +542,20 @@ def frame_splats(
         n_world_unit = np.zeros_like(n_world)
         n_world_unit[:, 1] = 1.0
         n_world_unit[ok_n] = n_world[ok_n] / n_len[ok_n, None]
-        n_world_f32 = n_world_unit.astype(np.float32)
 
+        if dedup_overlap and len(take.cameras) > 1:
+            keep = view_angle_overlap_mask(
+                ci, pts_world, n_world_unit, take.cameras, filtered_depths, overlap_tol=overlap_tol
+            )
+            if not np.any(keep):
+                continue
+            pts_cam = pts_cam[keep]
+            pts_world = pts_world[keep]
+            n_world_unit = n_world_unit[keep]
+            rgb = rgb[keep]
+            n_pts = len(pts_cam)
+
+        n_world_f32 = n_world_unit.astype(np.float32)
         quats = normals_to_quaternions(n_world_unit)
 
         z = pts_cam[:, 2].astype(np.float64)
@@ -591,6 +686,8 @@ def export_gs(
     normal_scale: float = 0.15,
     opacity: float = 0.95,
     matte_only: bool = False,
+    dedup_overlap: bool = False,
+    overlap_tol: float = 0.06,
     progress: bool = False,
 ) -> Dict[str, Any]:
     """Export 3DGS / 4DGS PLY sequence + manifest (+ transforms.json for 4dgs).
@@ -615,6 +712,8 @@ def export_gs(
         raise ValueError("scale_mult must be > 0, got %r" % (scale_mult,))
     if not math.isfinite(normal_scale) or normal_scale <= 0.0:
         raise ValueError("normal_scale must be > 0, got %r" % (normal_scale,))
+    if not math.isfinite(overlap_tol) or overlap_tol < 0.0:
+        raise ValueError("overlap_tol must be finite and >= 0, got %r" % (overlap_tol,))
     opacity_to_logit(opacity)  # validate early before touching disk
 
     if mode is None:
@@ -671,6 +770,8 @@ def export_gs(
             normal_scale=normal_scale,
             opacity=opacity,
             matte_only=matte_only,
+            dedup_overlap=dedup_overlap,
+            overlap_tol=overlap_tol,
         )
         nbytes = write_gs_ply(frames_dir / (name + ".ply"), splats)
         total_bytes += nbytes
@@ -740,6 +841,8 @@ def export_gs(
             "normal_scale": float(normal_scale),
             "opacity": float(opacity),
             "matte_only": bool(matte_only),
+            "dedup_overlap": bool(dedup_overlap),
+            "overlap_tol": float(overlap_tol),
             "reference_camera": take.cameras[0].id,
             "cameras": [c.id for c in take.cameras],
         },
@@ -778,6 +881,10 @@ def register(subparsers) -> None:
                    help="initial splat opacity in (0, 1), stored as logit")
     p.add_argument("--matte-only", action="store_true",
                    help="keep only foreground pixels where take masks are True (if masks exist)")
+    p.add_argument("--dedup-overlap", action="store_true",
+                   help="multi-camera: keep only the most frontal camera's splats on overlapping surfaces")
+    p.add_argument("--overlap-tol", type=float, default=0.06,
+                   help="relative depth tolerance for multi-camera overlap culling (default 0.06)")
     p.add_argument("--progress", action="store_true", help="print progress per exported frame")
     p.set_defaults(func=main)
 
@@ -808,6 +915,8 @@ def main(args: argparse.Namespace) -> int:
             normal_scale=args.normal_scale,
             opacity=args.opacity,
             matte_only=args.matte_only,
+            dedup_overlap=getattr(args, "dedup_overlap", False),
+            overlap_tol=getattr(args, "overlap_tol", 0.06),
             progress=args.progress,
         )
     except (OSError, ValueError, KeyError) as exc:

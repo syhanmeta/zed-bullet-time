@@ -493,3 +493,58 @@ def test_cli_flags_progress_and_error_handling(take1, tmp_path, capsys):
         assert rc == 1, bad_args
         err = capsys.readouterr().err
         assert "error: export-gs failed" in err and "Traceback" not in err
+
+
+def test_4cam_view_angle_overlap_dedup(tmp_path):
+    t4 = generate(tmp_path / "ring4", frames=2, cameras=4, width=96, height=54)
+    out_raw = tmp_path / "gs_raw"
+    out_dedup = tmp_path / "gs_dedup"
+    m_raw = export_gs(t4, out=out_raw, stride=2, every=2, dedup_overlap=False)
+    m_dedup = export_gs(t4, out=out_dedup, stride=2, every=2, dedup_overlap=True, overlap_tol=0.06)
+    n_raw = m_raw["frames"][0]["splat_count"]
+    n_dedup = m_dedup["frames"][0]["splat_count"]
+    # Overlapping surfaces in 4-camera ring are culled significantly without wiping out the scene
+    assert m_dedup["plan_meta"]["dedup_overlap"] is True
+    assert 0.25 * n_raw < n_dedup < 0.85 * n_raw
+    arr = read_gs_ply(out_dedup / m_dedup["frames"][0]["file"])
+    for field in arr.dtype.names:
+        assert np.isfinite(arr[field]).all(), field
+    # CLI --dedup-overlap flag works cleanly
+    out_cli = tmp_path / "gs_cli"
+    assert _cli(["export-gs", "--take", str(t4.root), "--out", str(out_cli),
+                 "--stride", "2", "--every", "2", "--dedup-overlap"]) == 0
+    mc = json.loads((out_cli / "manifest.json").read_text(encoding="utf-8"))
+    assert mc["plan_meta"]["dedup_overlap"] is True and mc["frames"][0]["splat_count"] == n_dedup
+
+
+def test_view_angle_overlap_mask_total_order_no_condorcet_holes():
+    from bt.bundle import CameraInfo
+    from bt.export_gs import view_angle_overlap_mask
+
+    # Construct 3 cameras seeing the SAME surface point at origin with normal [0, 0, 1]
+    # at the exact Condorcet counterexample cosines & distances:
+    # cam0: cos=0.50, d=2.0; cam1: cos=0.54, d=3.0; cam2: cos=0.58, d=4.0
+    specs = [(0.50, 2.0), (0.54, 3.0), (0.58, 4.0)]
+    cams = []
+    depths = []
+    for idx, (cos_v, dist) in enumerate(specs):
+        sin_v = math.sqrt(max(0.0, 1.0 - cos_v * cos_v))
+        pos = np.array([dist * sin_v, 0.0, dist * cos_v], dtype=np.float64)
+        pose = G.look_at(pos, np.zeros(3, dtype=np.float64))
+        cams.append(CameraInfo(id="cam%d" % idx, width=64, height=64,
+                               fx=60.0, fy=60.0, cx=32.0, cy=32.0,
+                               world_from_cam=pose.tolist()))
+        dmap = np.full((64, 64), dist, dtype=np.float32)
+        depths.append(dmap)
+
+    pts = np.array([[0.0, 0.0, 0.0]], dtype=np.float64)
+    nrm = np.array([[0.0, 0.0, 1.0]], dtype=np.float64)
+    kept = [bool(view_angle_overlap_mask(i, pts, nrm, cams, depths, overlap_tol=0.06)[0]) for i in range(3)]
+    # Strict total order guarantees EXACTLY ONE camera keeps the shared point (zero Condorcet holes!)
+    assert sum(kept) == 1
+    assert kept == [True, False, False]  # cam0 has highest score cos/d = 0.50/2.0 = 0.25
+
+    # Invalid overlap_tol (NaN or negative) must raise ValueError (M4)
+    for bad in (-0.01, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            view_angle_overlap_mask(0, pts, nrm, cams, depths, overlap_tol=bad)

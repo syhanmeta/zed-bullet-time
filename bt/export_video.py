@@ -33,8 +33,8 @@ import numpy as np
 from PIL import Image
 
 from .bundle import Take
-from .comfy_stage import RENDER_DEPTH_TOL, _inpaint_point_cloud, clean_holes, pushpull_fill
-from .geometry import orbit_from_reference, render_points
+from .comfy_stage import InpaintScene, pushpull_fill
+from .geometry import orbit_from_reference
 from .timeline import MODES, bullet_time_plan, default_mode, default_orbit_deg, freeze_shots
 
 LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
@@ -100,10 +100,43 @@ def _load_ai_views(take_root: Path, source: str) -> Tuple[List[Dict[str, Any]], 
     return valid, sub, meta
 
 
-def _blend_ai_view(yaw_deg: float, ai_samples: Sequence[Tuple[float, np.ndarray]]) -> np.ndarray:
-    """Linearly interpolate the two bracketing AI views around ``yaw_deg`` (sorted by yaw)."""
+def _blend_ai_view(yaw_deg: float, ai_samples: Sequence[Tuple[float, np.ndarray]],
+                   wrap_360: bool = False) -> np.ndarray:
+    """Linearly interpolate the two bracketing AI views around ``yaw_deg`` (sorted by yaw).
+
+    When ``wrap_360`` is True (full 360-degree multi-camera orbit), angles wrap modulo 360 so
+    shots between the last view (e.g. 315 deg) and 360 deg smoothly blend back into 0 deg
+    instead of freezing on the last view.
+    """
     if len(ai_samples) == 1:
         return ai_samples[0][1]
+
+    def _lerp(y0: float, img0: np.ndarray, y1: float, img1: np.ndarray, q: float) -> np.ndarray:
+        span = y1 - y0
+        if span <= 1e-6:
+            return img0
+        t = (q - y0) / span
+        if t <= 1e-4:
+            return img0
+        if t >= 1.0 - 1e-4:
+            return img1
+        blend = (1.0 - t) * img0.astype(np.float32) + t * img1.astype(np.float32)
+        return np.clip(np.round(blend), 0, 255).astype(np.uint8)
+
+    if wrap_360:
+        ring = sorted(((float(y) % 360.0, img) for y, img in ai_samples), key=lambda item: item[0])
+        q = float(yaw_deg) % 360.0
+        if q < ring[0][0]:
+            return _lerp(ring[-1][0] - 360.0, ring[-1][1], ring[0][0], ring[0][1], q)
+        if q >= ring[-1][0]:
+            return _lerp(ring[-1][0], ring[-1][1], ring[0][0] + 360.0, ring[0][1], q)
+        for i in range(len(ring) - 1):
+            y0, img0 = ring[i]
+            y1, img1 = ring[i + 1]
+            if y0 <= q <= y1:
+                return _lerp(y0, img0, y1, img1, q)
+        return ring[-1][1]
+
     if yaw_deg <= ai_samples[0][0]:
         return ai_samples[0][1]
     if yaw_deg >= ai_samples[-1][0]:
@@ -112,16 +145,7 @@ def _blend_ai_view(yaw_deg: float, ai_samples: Sequence[Tuple[float, np.ndarray]
         y0, img0 = ai_samples[i]
         y1, img1 = ai_samples[i + 1]
         if y0 <= yaw_deg <= y1:
-            span = y1 - y0
-            if span <= 1e-6:
-                return img0
-            t = (yaw_deg - y0) / span
-            if t <= 1e-4:
-                return img0
-            if t >= 1.0 - 1e-4:
-                return img1
-            blend = (1.0 - t) * img0.astype(np.float32) + t * img1.astype(np.float32)
-            return np.clip(np.round(blend), 0, 255).astype(np.uint8)
+            return _lerp(y0, img0, y1, img1, yaw_deg)
     return ai_samples[-1][1]
 
 
@@ -286,7 +310,7 @@ def export_take_video(
     freeze: Optional[int] = None,
     orbit_seconds: float = 3.0,
     pitch: float = 0.0,
-    edge_jump: float = 0.04,
+    edge_jump: float = 0.10,
     island_erosions: int = 2,
     use_ai: bool = False,
     boomerang: bool = False,
@@ -345,6 +369,7 @@ def export_take_video(
     )
     freeze_frame = freeze_shots(plan)[0].capture_frame
 
+    wrap_360 = use_mode == "orbit" and abs(float(use_orbit)) >= 360.0 - 1e-6
     ai_samples: Optional[List[Tuple[float, np.ndarray]]] = None
     if use_ai:
         views, sub, _meta = _load_ai_views(Path(take.root), "inpaint")
@@ -355,14 +380,14 @@ def export_take_video(
         pairs.sort(key=lambda item: item[0])
         ai_samples = pairs
 
-    pts = cols = cam_idx = cam_pos = None
+    scene: Optional[InpaintScene] = None
     if ai_samples is None:
-        pts, cols, cam_idx = _inpaint_point_cloud(
-            take, freeze_frame, edge_jump=float(edge_jump), island_erosions=int(island_erosions)
+        scene = InpaintScene(
+            take, freeze_frame, draw_shell=True,
+            edge_jump=float(edge_jump), island_erosions=int(island_erosions),
         )
-        if len(pts) == 0:
+        if len(scene.pts) == 0:
             raise VideoExportError("freeze frame %d of %s has no valid depth" % (freeze_frame, take.root))
-        cam_pos = np.array([c.position for c in take.cameras])
 
     def _gen_frames():
         total = len(plan)
@@ -370,16 +395,13 @@ def export_take_video(
             if shot.phase != "freeze" and abs(shot.yaw_deg) < 1e-6 and abs(shot.pitch_deg) < 1e-6:
                 img = _resize_rgb(take.read_rgb(cam0.id, shot.capture_frame), w, h)
             elif ai_samples is not None:
-                img = _blend_ai_view(shot.yaw_deg, ai_samples)
+                img = _blend_ai_view(shot.yaw_deg, ai_samples, wrap_360=wrap_360)
             else:
+                assert scene is not None
                 pose = orbit_from_reference(cam0.pose, take.pivot, shot.yaw_deg, shot.pitch_deg)
-                prio = np.linalg.norm(cam_pos - pose[:3, 3], axis=1)[cam_idx]
-                rgb, _, holes = render_points(
-                    pts, cols, pose, cam.fx, cam.fy, cam.cx, cam.cy, w, h,
-                    splat=1, depth_tol=RENDER_DEPTH_TOL, priority=prio,
-                )
-                base, remaining, _ = clean_holes(rgb, holes, island_erosions=int(island_erosions))
-                img = np.where(remaining[..., None], pushpull_fill(base, ~remaining), base) if remaining.any() else base
+                base, _mask, ai_holes, out_holes, _shell = scene.view(pose, cam, w, h, outside="keep")
+                holes = ai_holes | out_holes
+                img = np.where(holes[..., None], pushpull_fill(base, ~holes), base) if holes.any() else base
             if progress and (i % 15 == 0 or i == total - 1):
                 print("  shot %d/%d (%s, yaw %+6.1f)" % (i + 1, total, shot.phase, shot.yaw_deg), flush=True)
             yield img
@@ -408,7 +430,7 @@ def register(subparsers) -> None:
     p.add_argument("--freeze", type=int, default=None, help="capture frame to freeze on (default middle)")
     p.add_argument("--orbit-seconds", type=float, default=3.0)
     p.add_argument("--pitch", type=float, default=0.0, help="extra elevation during freeze (deg)")
-    p.add_argument("--edge-jump", type=float, default=0.04, help="depth edge filter ratio (0 disables)")
+    p.add_argument("--edge-jump", type=float, default=0.10, help="depth edge filter ratio (0 disables)")
     p.add_argument("--island-erosions", type=int, default=2, help="stereo depth-speckle opening radius")
     p.add_argument("--use-ai", action="store_true",
                    help="with --source pointcloud: blend bullet/inpaint views during the freeze orbit")

@@ -30,6 +30,7 @@ from PIL import Image
 from . import geometry as G
 from .body_retarget import retarget_frames
 from .bundle import Take
+from .export_gs import view_angle_overlap_mask
 from .gltf import write_glb
 from .timeline import MODES, bullet_time_plan, default_mode, default_orbit_deg, freeze_shots
 
@@ -186,17 +187,45 @@ def vertex_normals(positions: np.ndarray, faces: np.ndarray, toward=None) -> np.
 
 
 def frame_primitives(take: Take, frame: int, stride: int = 2, max_rel_jump: float = 0.05,
-                     texture_width: int = 1024, normals: bool = True) -> List[Dict[str, Any]]:
+                     texture_width: int = 1024, normals: bool = True,
+                     dedup_overlap: bool = False, overlap_tol: float = 0.06) -> List[Dict[str, Any]]:
     """World-space depth mesh (+ normals) + texture of every camera at ``frame``."""
+    if not math.isfinite(float(overlap_tol)) or float(overlap_tol) < 0.0:
+        raise ValueError("overlap_tol must be finite and >= 0, got %r" % (overlap_tol,))
+    filtered_depths = [
+        G.filter_depth_edges(take.read_depth_m(cam.id, frame), max_rel_jump)
+        for cam in take.cameras
+    ]
     prims = []
-    for cam in take.cameras:
-        depth = G.filter_depth_edges(take.read_depth_m(cam.id, frame), max_rel_jump)
+    for ci, (cam, depth) in enumerate(zip(take.cameras, filtered_depths)):
         verts, uvs, faces = G.mesh_from_depth(depth, cam.fx, cam.fy, cam.cx, cam.cy, stride, max_rel_jump)
         world = G.transform_points(cam.pose, verts)  # world == glTF
+        vnorm = vertex_normals(world, faces, toward=cam.position) if (normals or dedup_overlap) else None
+        if dedup_overlap and len(take.cameras) > 1 and len(faces) > 0:
+            keep_v = view_angle_overlap_mask(
+                ci, world, vnorm, take.cameras, filtered_depths, overlap_tol=overlap_tol
+            )
+            # Keep triangles where a majority of vertices (>=2/3) belong to this camera
+            keep_f = keep_v[faces].sum(axis=1) >= 2
+            faces = faces[keep_f]
+            if len(faces):
+                used = np.zeros(len(world), dtype=bool)
+                used[faces.ravel()] = True
+                remap = -np.ones(len(world), dtype=np.int64)
+                remap[used] = np.arange(int(used.sum()))
+                world = world[used]
+                uvs = uvs[used]
+                if vnorm is not None:
+                    vnorm = vnorm[used]
+                faces = remap[faces].astype(np.uint32)
+            else:
+                world = np.zeros((0, 3), dtype=np.float32)
+                uvs = np.zeros((0, 2), dtype=np.float32)
+                vnorm = np.zeros((0, 3), dtype=np.float32) if vnorm is not None else None
         prims.append({
             "name": cam.id,
             "positions": world.astype(np.float32),
-            "normals": vertex_normals(world, faces, toward=cam.position) if normals else None,
+            "normals": vnorm if normals else None,
             "indices": faces,
             "uvs": uvs,
             "texture_png": texture_png(take.read_rgb(cam.id, frame), texture_width),
@@ -208,35 +237,68 @@ def _bodies(take: Take, frames: List[int]) -> Optional[Dict[str, Any]]:
     info = take.body_info
     if not info:
         return None
-    out, any_body = {}, False
     bones = [b for b in (info.get("bones") or []) if len(b) >= 2]
     n = len(info.get("names") or []) or (1 + max([max(b) for b in bones] or [-1]))
+    per_frame_raw: Dict[int, List[Dict[str, Any]]] = {}
+    id_order: List[int] = []
+    seen_ids = set()
     for f in frames:
-        bodies = take.read_bodies(f)
-        if bodies:
-            any_body = True
-            kps = bodies[0].get("keypoints", [])
-            out[str(f)] = [None if kp is None else [round(float(v), 3) for v in world_to_ue(kp)] for kp in kps]
-        else:
-            out[str(f)] = [None] * n
-    if not any_body:
+        blist = take.read_bodies(f) or []
+        per_frame_raw[f] = blist
+        for idx, b in enumerate(blist):
+            raw_id = b.get("id")
+            pid = int(idx if raw_id is None else raw_id)
+            if pid not in seen_ids:
+                seen_ids.add(pid)
+                id_order.append(pid)
+    if not id_order:
         return None
+
     fmt = info.get("format")
     names = info.get("names")
-    retarget = retarget_frames(out, fmt, names=names, in_ue_cm=True)
-    return {"format": fmt, "bones": info.get("bones"), "names": names,
-            "frames": out, "retarget": retarget}
+    people: List[Dict[str, Any]] = []
+    for pid in id_order:
+        p_frames: Dict[str, Any] = {}
+        for f in frames:
+            match = next(
+                (b for idx, b in enumerate(per_frame_raw[f])
+                 if int(idx if b.get("id") is None else b.get("id")) == pid),
+                None,
+            )
+            if match is not None:
+                kps = match.get("keypoints", [])
+                p_frames[str(f)] = [None if kp is None else [round(float(v), 3) for v in world_to_ue(kp)] for kp in kps]
+            else:
+                p_frames[str(f)] = [None] * n
+        people.append({
+            "id": pid,
+            "frames": p_frames,
+            "retarget": retarget_frames(p_frames, fmt, names=names, in_ue_cm=True),
+        })
+
+    # Keep top-level frames & retarget for person 0 (full backward compatibility) + multi-person list
+    return {
+        "format": fmt,
+        "bones": info.get("bones"),
+        "names": names,
+        "frames": people[0]["frames"],
+        "retarget": people[0]["retarget"],
+        "people": people,
+    }
 
 
 def export_unreal(take, out=None, stride: int = 2, max_rel_jump: float = 0.05, every: int = 1,
                   texture_width: int = 1024, mode: Optional[str] = None, orbit_deg: Optional[float] = None,
                   freeze: Optional[int] = None, orbit_seconds: float = 3.0, pitch: float = 0.0,
-                  progress: bool = False, normals: bool = True) -> Dict[str, Any]:
+                  progress: bool = False, normals: bool = True,
+                  dedup_overlap: bool = False, overlap_tol: float = 0.06) -> Dict[str, Any]:
     """Export GLB frames + manifest. ``take`` is a Take or a take directory. Returns the manifest."""
     if not isinstance(take, Take):
         take = Take.load(take)
     if take.frame_count <= 0 or not take.cameras:
         raise ValueError("take %s has no frames/cameras" % take.root)
+    if not math.isfinite(float(overlap_tol)) or float(overlap_tol) < 0.0:
+        raise ValueError("overlap_tol must be finite and >= 0, got %r" % (overlap_tol,))
     stride = max(1, int(stride))
     out_dir = Path(out) if out else Path(take.root) / "unreal"
     frames_dir = out_dir / "frames"
@@ -260,7 +322,8 @@ def export_unreal(take, out=None, stride: int = 2, max_rel_jump: float = 0.05, e
     for k, f in enumerate(exported):
         name = "frame_%06d" % f
         total += write_glb(frames_dir / (name + ".glb"),
-                           frame_primitives(take, f, stride, max_rel_jump, texture_width, normals),
+                           frame_primitives(take, f, stride, max_rel_jump, texture_width, normals,
+                                            dedup_overlap=dedup_overlap, overlap_tol=overlap_tol),
                            mesh_name=name)
         frames.append({"capture_frame": int(f), "file": "frames/%s.glb" % name})
         if progress and (k % 10 == 0 or k == len(exported) - 1):
@@ -292,6 +355,7 @@ def export_unreal(take, out=None, stride: int = 2, max_rel_jump: float = 0.05, e
         "plan_meta": {"mode": mode, "orbit_deg": float(orbit_deg), "freeze_frame": int(freeze_frame),
                       "pitch_deg": float(pitch), "orbit_seconds": float(orbit_seconds), "every": int(every),
                       "stride": int(stride), "max_rel_jump": float(max_rel_jump), "normals": bool(normals),
+                      "dedup_overlap": bool(dedup_overlap), "overlap_tol": float(overlap_tol),
                       "cameras": [c.id for c in take.cameras]},
         "camera": cine_camera(take.cameras[0]),
         "pivot_ue": [round(float(v), 4) for v in world_to_ue(take.pivot)],
@@ -324,6 +388,10 @@ def register(subparsers) -> None:
     p.add_argument("--pitch", type=float, default=0.0, help="extra elevation during the freeze (deg)")
     p.add_argument("--no-normals", action="store_true",
                    help="omit vertex normals (~20%% smaller GLBs; UE then derives flat normals and welds fewer vertices)")
+    p.add_argument("--dedup-overlap", action="store_true",
+                   help="multi-camera: cull redundant interior triangles on overlapping surfaces using view angle")
+    p.add_argument("--overlap-tol", type=float, default=0.06,
+                   help="relative depth tolerance for multi-camera overlap culling (default 0.06)")
     p.set_defaults(func=main)
 
 
@@ -337,7 +405,9 @@ def main(args: argparse.Namespace) -> int:
         m = export_unreal(take, out=args.out, stride=max(1, args.stride), max_rel_jump=args.max_rel_jump,
                           every=args.every, texture_width=args.texture_width, mode=args.mode,
                           orbit_deg=args.orbit_deg, freeze=args.freeze, orbit_seconds=args.orbit_seconds,
-                          pitch=args.pitch, progress=True, normals=not args.no_normals)
+                          pitch=args.pitch, progress=True, normals=not args.no_normals,
+                          dedup_overlap=getattr(args, "dedup_overlap", False),
+                          overlap_tol=getattr(args, "overlap_tol", 0.06))
     except (OSError, ValueError, KeyError) as exc:
         sys.stderr.write("error: export failed: %s\n" % exc)
         return 1

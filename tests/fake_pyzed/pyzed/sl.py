@@ -196,6 +196,21 @@ class OBJECT_TRACKING_STATE(enum.Enum):
     LAST = 4
 
 
+class VIDEO_SETTINGS(enum.Enum):
+    BRIGHTNESS = 0
+    CONTRAST = 1
+    HUE = 2
+    SATURATION = 3
+    SHARPNESS = 4
+    GAMMA = 5
+    GAIN = 6
+    EXPOSURE = 7
+    AEC_AGC = 8
+    WHITEBALANCE_TEMPERATURE = 9
+    WHITEBALANCE_AUTO = 10
+    LAST = 99
+
+
 BODY_18_PARTS = enum.Enum("BODY_18_PARTS", [(n, i) for i, n in enumerate([
     "NOSE", "NECK", "RIGHT_SHOULDER", "RIGHT_ELBOW", "RIGHT_WRIST", "LEFT_SHOULDER",
     "LEFT_ELBOW", "LEFT_WRIST", "RIGHT_HIP", "RIGHT_KNEE", "RIGHT_ANKLE", "LEFT_HIP",
@@ -405,6 +420,18 @@ class Camera(object):
         self._rec = None
         self._tracking = False
         self._bodies = None
+        self._settings = {}
+
+    def set_camera_settings(self, settings, value=-1):
+        if not isinstance(settings, VIDEO_SETTINGS):
+            return ERROR_CODE.INVALID_FUNCTION_PARAMETERS
+        self._settings[settings.name] = int(value)
+        return ERROR_CODE.SUCCESS
+
+    def get_camera_settings(self, settings):
+        if not isinstance(settings, VIDEO_SETTINGS):
+            return ERROR_CODE.INVALID_FUNCTION_PARAMETERS, -1
+        return ERROR_CODE.SUCCESS, int(self._settings.get(settings.name, -1))
 
     @staticmethod
     def get_device_list():

@@ -759,3 +759,35 @@ def test_triposplat_empty_mask_guard_and_auto_fallback(tmp_path, capsys, monkeyp
                        "--bg-removal", "birefnet", "--server", fake.url, "--poll", "0.01"])
         assert rc2 == 2
         assert "--bg-removal matte" in capsys.readouterr().err
+
+
+def test_hunyuan3d_mv_azimuth_slot_assignment(tmp_path):
+    from bt.bundle import CameraInfo
+    from bt.geometry import orbit_pose
+    pivot = np.array([0.0, 1.0, 0.0])
+    # Shuffled physical camera order: cam0=front(0), cam1=back(180), cam2=right(270), cam3=left(90)
+    cams = [
+        CameraInfo("cam0", 64, 36, 50, 50, 32, 18, orbit_pose(pivot, 3.0, 0.0, 0.0).tolist()),
+        CameraInfo("cam1", 64, 36, 50, 50, 32, 18, orbit_pose(pivot, 3.0, 180.0, 0.0).tolist()),
+        CameraInfo("cam2", 64, 36, 50, 50, 32, 18, orbit_pose(pivot, 3.0, 270.0, 0.0).tolist()),
+        CameraInfo("cam3", 64, 36, 50, 50, 32, 18, orbit_pose(pivot, 3.0, 90.0, 0.0).tolist()),
+    ]
+    slots = comfy_stage.assign_multiview_slots(cams, pivot)
+    assert {k: v.id for k, v in slots.items()} == {
+        "front": "cam0", "left": "cam3", "back": "cam1", "right": "cam2",
+    }
+    # 2 opposing cameras (0 and 180) map to front + back (not front + left!)
+    slots2 = comfy_stage.assign_multiview_slots([cams[0], cams[1]], pivot)
+    assert {k: v.id for k, v in slots2.items()} == {"front": "cam0", "back": "cam1"}
+    # Changing front_cam_id rotates all slots cleanly
+    slots_rot = comfy_stage.assign_multiview_slots(cams, pivot, front_cam_id="cam3")
+    assert {k: v.id for k, v in slots_rot.items()} == {
+        "front": "cam3", "left": "cam1", "back": "cam2", "right": "cam0",
+    }
+    # CLI dry-run records camera_slots in index.json
+    t4 = generate(tmp_path / "r4", frames=2, cameras=4, width=64, height=36)
+    assert run_cli(["comfy", "3d", "--take", str(t4.root), "--model", "hunyuan3d-mv", "--dry-run"]) == 0
+    idx = json.loads((t4.root / "bullet" / "3d_hunyuan3d_mv" / "index.json").read_text(encoding="utf-8"))
+    assert set(idx["camera_slots"]) == {"front", "left", "back", "right"}
+    # Explicit invalid --cam raises UsageError instead of silently falling back (M6)
+    assert run_cli(["comfy", "3d", "--take", str(t4.root), "--model", "hunyuan3d-mv", "--cam", "cam99", "--dry-run"]) == 2

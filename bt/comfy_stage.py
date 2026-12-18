@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import itertools
 import json
 import os
 import re
@@ -41,8 +42,8 @@ from .comfy_workflows import (DEFAULT_BIREFNET_MODEL, DEFAULT_FLUX_CLIP1, DEFAUL
                               DEFAULT_TRIPOSPLAT_VAE, INPAINT_BACKENDS, RECONSTRUCT_MODELS, dump_workflows,
                               flux_fill_workflow, hunyuan3d_mv_workflow, inpaint_workflow, lama_inpaint_workflow,
                               moge_3d_workflow, sv3d_workflow, triposplat_3dgs_workflow)
-from .geometry import (filter_depth_edges, orbit_from_reference, render_points, take_point_cloud,
-                       transform_points, unproject_depth)
+from .geometry import (filter_depth_edges, orbit_from_reference, orbit_params, render_points,
+                       take_point_cloud, transform_points, unproject_depth)
 from .matte import bbox, depth_band_matte, dilate, erode
 from .timeline import MODES, bullet_time_plan, default_mode, default_orbit_deg, freeze_shots
 
@@ -876,6 +877,57 @@ def run_sv3d(args) -> int:
 
 
 # ----------------------------------------------------------- 3d reconstruct
+_MV_SLOT_TARGETS = (("left", 90.0), ("back", 180.0), ("right", 270.0))
+
+
+def _angular_diff_deg(a: float, b: float) -> float:
+    return abs(((float(a) - float(b) + 180.0) % 360.0) - 180.0)
+
+
+def assign_multiview_slots(cameras: Sequence, pivot, front_cam_id: Optional[str] = None) -> Dict[str, object]:
+    """Assign 1..4+ ring cameras to Hunyuan3D MV slots ('front', 'left', 'back', 'right') by azimuth.
+
+    Uses ``front_cam_id`` (or ``cameras[0]``) as 'front' (0 deg) and assigns remaining cameras to
+    the globally optimal 1-to-1 slots (left=90, back=180, right=270 deg CCW around +Y from above)
+    regardless of USB/serial enumeration order.
+    """
+    cams = list(cameras)
+    if not cams:
+        return {}
+    front = next((c for c in cams if c.id == front_cam_id), None) if front_cam_id else cams[0]
+    if front is None:
+        raise UsageError("take has no camera %r (cameras: %s)" % (front_cam_id, ", ".join(c.id for c in cams)))
+    out: Dict[str, object] = {"front": front}
+    rest = [c for c in cams if c.id != front.id]
+    if not rest:
+        return out
+
+    _, az0, _ = orbit_params(front.position, pivot)
+    rel_az = {c.id: (orbit_params(c.position, pivot)[1] - az0) % 360.0 for c in rest}
+    k = min(len(rest), len(_MV_SLOT_TARGETS))
+    # Cap candidate pool to closest per slot if >8 cameras to keep permutation search tiny
+    if len(rest) > 8:
+        chosen = {}
+        for _, target in _MV_SLOT_TARGETS:
+            for c in sorted(rest, key=lambda x: _angular_diff_deg(rel_az[x.id], target))[:3]:
+                chosen[c.id] = c
+        cand_cams = list(chosen.values())
+    else:
+        cand_cams = rest
+
+    best_cost = float("inf")
+    best_assign: Tuple[Tuple[str, object], ...] = ()
+    for slot_combo in itertools.combinations(_MV_SLOT_TARGETS, k):
+        for cam_perm in itertools.permutations(cand_cams, k):
+            cost = sum(_angular_diff_deg(rel_az[c.id], target) for (_, target), c in zip(slot_combo, cam_perm))
+            if cost < best_cost:
+                best_cost = cost
+                best_assign = tuple((slot, c) for (slot, _), c in zip(slot_combo, cam_perm))
+    for slot, cam in best_assign:
+        out[slot] = cam
+    return out
+
+
 def run_reconstruct(args) -> int:
     """Reconstruct a 3D mesh (.glb) or 3D Gaussian Splat (.ply/.spz) via ComfyUI 0.46 native 3D models."""
     take = _load_take(args.take)
@@ -893,12 +945,15 @@ def run_reconstruct(args) -> int:
 
     views_meta: List[Dict[str, object]] = []
     assets_meta: List[Dict[str, object]] = []
+    camera_slots: Optional[Dict[str, str]] = None
+
+    cam_id = args.cam if args.cam is not None else take.cameras[0].id
 
     if model == "moge2":
         try:
-            cam = take.camera(args.cam)
+            cam = take.camera(cam_id)
         except KeyError:
-            raise UsageError("take has no camera %r (cameras: %s)" % (args.cam, ", ".join(c.id for c in take.cameras)))
+            raise UsageError("take has no camera %r (cameras: %s)" % (cam_id, ", ".join(c.id for c in take.cameras)))
         rgb = take.read_rgb(cam.id, frame)
         _save(out_dir / "input.png", rgb)
         upload_name = "bt_%s_f%06d_%s_moge.png" % (tag, frame, cam.id)
@@ -932,9 +987,9 @@ def run_reconstruct(args) -> int:
 
     elif model == "triposplat":
         try:
-            cam = take.camera(args.cam)
+            cam = take.camera(cam_id)
         except KeyError:
-            raise UsageError("take has no camera %r (cameras: %s)" % (args.cam, ", ".join(c.id for c in take.cameras)))
+            raise UsageError("take has no camera %r (cameras: %s)" % (cam_id, ", ".join(c.id for c in take.cameras)))
         rgb = take.read_rgb(cam.id, frame)
         bg_mode = getattr(args, "bg_removal", "auto")
         use_bg = bg_mode in ("auto", "birefnet")
@@ -1018,10 +1073,11 @@ def run_reconstruct(args) -> int:
             print("[comfy] 3d[triposplat] %s frame %d %s (dry run)" % (tag, frame, cam.id))
 
     elif model == "hunyuan3d-mv":
-        # Map up to 4 cameras (front, left, back, right) -> Hunyuan3D 2.0 MV Turbo
-        slot_names = ("front", "left", "back", "right")
+        # Assign up to 4 cameras to (front, left, back, right) by actual world azimuth around pivot
+        slot_cams = assign_multiview_slots(take.cameras, take.pivot, front_cam_id=cam_id)
+        camera_slots = {slot: cam.id for slot, cam in slot_cams.items()}
         slot_imgs: Dict[str, Tuple[str, np.ndarray]] = {}
-        for slot, cam in zip(slot_names, take.cameras[:4]):
+        for slot, cam in slot_cams.items():
             rgb = take.read_rgb(cam.id, frame)
             mask = take.read_mask(cam.id, frame)
             if mask is None or not mask.any():
@@ -1038,6 +1094,7 @@ def run_reconstruct(args) -> int:
         )
         names_kw = {slot + "_image": slot_imgs[slot][0] for slot in slot_imgs}
         wf = hunyuan3d_mv_workflow(**names_kw, **wf_kw)
+        mapping_txt = ", ".join("%s=%s" % (s, cid) for s, cid in camera_slots.items())
         if client is not None:
             client.check_nodes(wf)
             wf_kw["ckpt_name"] = client.check_model("ImageOnlyCheckpointLoader", "ckpt_name", ckpt_name)
@@ -1045,8 +1102,8 @@ def run_reconstruct(args) -> int:
             for slot, (uname, arr) in slot_imgs.items():
                 uploaded_kw[slot + "_image"] = client.upload_image(png_bytes(arr), uname)
             wf = hunyuan3d_mv_workflow(**uploaded_kw, **wf_kw)
-            print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%d view(s)) -> %s"
-                  % (tag, frame, len(slot_imgs), client.base_url))
+            print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%s) -> %s"
+                  % (tag, frame, mapping_txt, client.base_url))
             res = client.run_outputs(wf, timeout_s=args.timeout)
             for idx_3d, item in enumerate(res["3d"]):
                 ext = Path(item["filename"]).suffix or ".glb"
@@ -1055,9 +1112,9 @@ def run_reconstruct(args) -> int:
                 assets_meta.append({"file": dest.name, "bytes": len(item["bytes"])})
         else:
             _write_json(out_dir / "workflow.json", wf)
-            print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%d view(s), dry run)" % (tag, frame, len(slot_imgs)))
+            print("[comfy] 3d[hunyuan3d-mv] %s frame %d (%s, dry run)" % (tag, frame, mapping_txt))
 
-    _write_json(out_dir / "index.json", {
+    index_3d: Dict[str, object] = {
         "kind": "3d_" + model.replace("-", "_"),
         "label": "ComfyUI 3D (%s)" % model,
         "model": model,
@@ -1069,7 +1126,10 @@ def run_reconstruct(args) -> int:
         "seed": args.seed,
         "assets": assets_meta,
         "views": views_meta,
-    })
+    }
+    if camera_slots is not None:
+        index_3d["camera_slots"] = camera_slots
+    _write_json(out_dir / "index.json", index_3d)
     print("[comfy] wrote %s (%d 3D asset(s), %d view(s))" % (out_dir, len(assets_meta), len(views_meta)))
     return 0
 
@@ -1160,7 +1220,8 @@ def register(subparsers) -> None:
                         "or hunyuan3d-mv (1-4 cam ring -> 3D GLB, P8 recommended)")
     q.add_argument("--frame", "--freeze", dest="frame", type=int, default=None,
                    help="capture frame to reconstruct (default: middle)")
-    q.add_argument("--cam", default="cam0", help="camera for single-view models (moge2/triposplat)")
+    q.add_argument("--cam", default=None,
+                   help="camera ID (source for moge2/triposplat, or front reference for hunyuan3d-mv; default: first camera)")
     q.add_argument("--ckpt", default=None, help="override primary model filename")
     q.add_argument("--resolution-level", type=int, default=9, help="MoGe-2 detail level (0..9)")
     q.add_argument("--decimation", type=int, default=2, help="MoGe-2 mesh vertex stride (1..8)")

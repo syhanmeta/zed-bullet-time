@@ -50,12 +50,12 @@ ZED 2i (실시간 / SVO2 녹화본) ──bt capture──▶ captures/<take>/  
 
 ### 환경 진단 (`bt doctor`)
 
-새 PC나 현재 PC에서 Python, GPU VRAM, ZED USB 링크(USB 3.x / USB 2.0 폴백 여부), ComfyUI 사용 가능 백엔드, FFmpeg, 언리얼 엔진 설치 상태를 한 번에 점검하고 PC 사양에 맞는 실행 명령을 추천받을 수 있습니다.
+새 PC나 현재 PC에서 Python, GPU VRAM, ZED **카메라별 USB 3.x / USB 2.0 폴백 및 PCI xHCI 호스트 컨트롤러 부하 토폴로지**, 선택적 **ZED360 캘리브레이션 사전 점검(`--calib`)**, ComfyUI 사용 가능 백엔드, FFmpeg, 언리얼 엔진 설치 상태를 한 번에 점검하고 PC·리그 사양에 맞는 실행 명령을 추천받을 수 있습니다.
 
 ```powershell
 python -m bt doctor
-# ZED SDK(pyzed)까지 점검할 때:
-C:\Users\MFC\venvs\zed-bt\Scripts\python.exe -m bt doctor
+# ZED SDK(pyzed) + 4카메라 ZED360 캘리브레이션(시리얼 일치·베이스라인·360° 사각지대·Hunyuan3D 방위 슬롯)까지 점검:
+C:\Users\MFC\venvs\zed-bt\Scripts\python.exe -m bt doctor --calib zed360_calib.json
 ```
 
 ---
@@ -123,11 +123,13 @@ python -m bt capture --out captures/take01 --seconds 3
 |---|---|
 | **인스턴트 리플레이** (RT 360처럼 계속 녹화하다가 Enter를 누르면 직전 N초 저장, `q`+Enter로 종료) | `--out captures/replays --replay-buffer 4` |
 | **장시간/멀티캠 스트리밍 저장** (RAM에 전 프레임을 쌓지 않고 백그라운드 큐로 즉시 디스크 저장) | `--stream-save` |
-| 스켈레톤(바디 트래킹) 함께 저장 | `--body BODY_38` (`--body-model FAST/MEDIUM/ACCURATE`) |
+| 스켈레톤(바디 트래킹) 함께 저장 (**4캠 다중 카메라 3D 신뢰도 융합 + 프레임 간 ID 유지**) | `--body BODY_38` (`--body-model FAST/MEDIUM/ACCURATE`, `--body-cameras cam0|all`) |
 | ZED Explorer로 녹화한 단일/멀티 SVO 변환 (쉼표 구분 시 타임스탬프 자동 정렬) | `--svo recording.svo2` 또는 `--svo cam0.svo2,cam1.svo2 --calib zed360_calib.json` |
 | 촬영하면서 SVO도 남기기 | `--record-svo take01.svo2` |
-| 해상도, fps, 깊이 모드 / USB 2.0 자동 폴백 | `--resolution HD720 --fps 60 --depth-mode NEURAL` (`--usb2-fallback`: USB 2.0 케이블 폴백 시 자동으로 `VGA @ 15fps` 재시도) |
-| 피사체 매트 (자동 / 프레임 간 깜빡임 없는 고정 자동 / 수동 범위 m) | `--matte auto` / `--matte auto-fixed` / `--matte 1.5,3.5` |
+| 해상도, fps, 깊이 모드 / USB 2.0 자동 폴백 / **혼합 해상도·FPS 안전 가드** | `--resolution HD720 --fps 60 --depth-mode NEURAL` (`--usb2-fallback`: USB 2.0 폴백 시 `VGA @ 15fps` 재시도; 혼합 시 최저 FPS 자동 제한) |
+| **4캠 색감/노출 통일 잠금** (카메라 간 이음새 색차 방지, `-1`은 자동) | `--exposure 45 --gain 30 --whitebalance 5200` |
+| 피사체 매트 (자동 / 프레임 고정 자동 / 수동 범위 m / **4캠 공통 3D 월드 원통 매트**) | `--matte auto` / `--matte auto-fixed` / `--matte 1.5,3.5` / `--matte world:1.5` (또는 `world:1.5,-0.5,2.2`) |
+| **멀티캠 동기화 스큐 감시 / 드롭 가드** & PNG 인코딩 스레드 수 | `--max-skew-ms 25` (`--drop-skewed`), `--workers 16` (기본: CPU 코어 기반 최대 16 자동 스케일링) |
 | 같은 폴더에 다시 촬영 | `--force` |
 | **여러 대** (ZED360 보정 후, 카메라별 병렬 `grab` 스레드 자동 적용) | `--serials all --calib zed360_calib.json` |
 
@@ -175,7 +177,7 @@ powershell -ExecutionPolicy Bypass -File .\setup\install_comfy_3d_models.ps1 -Co
 # 실행 예시 (CLI)
 python -m bt comfy 3d --take captures/zed_live_test --model moge2                  # 8GB: 단일 RGB -> 메트릭 3D GLB + 깊이/법선 (<5초)
 python -m bt comfy 3d --take captures/demo --model triposplat --views 12           # 8GB: 단일 이미지 -> 262K 3DGS .ply + 360° 12시점
-python -m bt comfy 3d --take captures/ring4 --model hunyuan3d-mv                   # P8 48GB: 4×ZED 2i 링 -> 3D GLB 메시
+python -m bt comfy 3d --take captures/ring4 --model hunyuan3d-mv                   # P8 48GB: 4×ZED 2i 링 -> 월드 방위각 기반 front/left/back/right 자동 매핑 후 3D GLB 메시
 ```
 
 - 서버 없이 입력 이미지와 워크플로 JSON만 만들려면 `--dry-run`을 붙입니다. inpaint는 간단한 로컬 채우기 결과를 함께 만들어 뷰어에서 볼 수 있습니다. sv3d의 dry-run은 입력만 만듭니다.
@@ -204,6 +206,8 @@ python -m bt comfy 3d --take captures/ring4 --model hunyuan3d-mv                
 
 ```powershell
 python -m bt export-unreal --take captures/take01 --stride 2
+# 4카메라 링 중복 메시 제거(시점 품질 cos/d 기준 1캠만 유지, 이중 겹침·용량 절감):
+python -m bt export-unreal --take captures/ring4 --stride 2 --dedup-overlap
 ```
 
 언리얼 에디터 **Output Log → Cmd** 입력창에서 다음을 실행합니다.
@@ -213,8 +217,8 @@ py "C:/경로/zed-bullet-time/unreal/import_bullet_time.py" "C:/경로/zed-bulle
 ```
 
 - 결과는 `/Game/BulletTime/<take>/`에 만들어집니다. 프레임별 메시와 **`LS_BulletTime_<take>` 레벨 시퀀스**가 생깁니다.
-  시퀀스에는 프레임 가시성 트랙, 궤도 시네 카메라, 카메라 컷, 스켈레톤 관절 구가 들어 있습니다.
-- **UE5 마네킹 자동 리타게팅**(`bt/body_retarget.py`): 테이크에 스켈레톤(`BODY_38` / `BODY_34` / `BODY_18` / `MOCK_16`)이 있고 프로젝트에 마네킹 에셋(`SKM_Manny_Simple`, `SKM_ZED_Manny` 등, `BT_MANNEQUIN` 환경변수로 지정 가능, `BT_MANNEQUIN=none`으로 비활성화)이 있으면 **`AS_BulletTime_<take>` `AnimSequence`**(18개 주요 본 트랙)를 베이크하고 `BT_<take>_Mannequin` 액터를 시퀀스에 자동 바인딩합니다.
+  시퀀스에는 프레임 가시성 트랙, 궤도 시네 카메라, 카메라 컷, 스켈레톤 관절 구(**다중 인물 `people` 지원**)가 들어 있습니다.
+- **UE5 마네킹 자동 리타게팅**(`bt/body_retarget.py`): 테이크에 스켈레톤(`BODY_38` / `BODY_34` / `BODY_18` / `MOCK_16`)이 있고 프로젝트에 마네킹 에셋(`SKM_Manny_Simple`, `SKM_ZED_Manny` 등, `BT_MANNEQUIN` 환경변수로 지정 가능, `BT_MANNEQUIN=none`으로 비활성화)이 있으면 **`AS_BulletTime_<take>` `AnimSequence`**(18개 주요 본 트랙)를 베이크하고 `BT_<take>_Mannequin` 액터를 시퀀스에 자동 바인딩합니다. **2명 이상의 다중 인물** 테이크에서는 `BT_<take>_Mannequin_P<id>` 및 `AS_BulletTime_<take>_P<id>`로 모든 인물을 자동 베이크·바인딩합니다.
 - **Movie Render Queue(MRQ) 자동 렌더**(`unreal/render_bullet_time.py`):
   - 에디터 내 PIE 렌더: `py "C:/경로/zed-bullet-time/unreal/render_bullet_time.py" "C:/경로/manifest.json" "D:/out"`
   - CLI/GPU 헤드리스 렌더: `BT_RENDER_MODE=save_queue`로 `MRQ_BulletTime_<take>` 큐 에셋을 저장한 뒤, `UnrealEditor-Cmd.exe <Project>.uproject <Level> -game -MoviePipelineConfig="/Game/BulletTime/<take>/MRQ_BulletTime_<take>.MRQ_BulletTime_<take>" -unattended -windowed -resx=1280 -resy=720`로 PNG/EXR 시퀀스 출력 (`BT_RENDER_RES`, `BT_RENDER_FORMAT=png|exr`, `BT_RENDER_FRAMES=start:end` 지원).
@@ -236,6 +240,7 @@ python -m bt export-gs --take captures/demo --stride 1 --format 4dgs
 |---|---|
 | 3DGS PLY 시퀀스만 출력(`transforms.json` 생략) | `--format 3dgs` |
 | 피사체 매트 영역만 스플랫 추출 | `--matte-only` |
+| **4카메라 중복 영역 제거** (카메라별 `cos/거리` 최고 시점 1대만 유지, 이중 스플랫 방지) | `--dedup-overlap` (`--overlap-tol 0.06`) |
 | 해상도/프레임 간격 조절 | `--stride 2 --every 2` |
 | 스플랫 크기·두께·불투명도 조절 | `--scale-mult 0.75 --normal-scale 0.15 --opacity 0.95` |
 
@@ -243,7 +248,7 @@ python -m bt export-gs --take captures/demo --stride 1 --format 4dgs
 
 ## 6. 영상 / GIF 바로 내보내기 (`export-video`)
 
-테이크 전체 불릿타임(점구름 또는 AI 보간 회전), ComfyUI 인페인트 전후 비교, 언리얼 MRQ PNG 시퀀스를 **H.264 `.mp4` / `.webm`**(FFmpeg 사용) 또는 **`.gif` / `.webp`**(Pillow 내장, FFmpeg 불필요)로 바로 인코딩합니다.
+테이크 전체 불릿타임(원거리 쉘 `InpaintScene` 기반 점구름 또는 **360° 순환 보간 지원** AI 회전), ComfyUI 인페인트 전후 비교, 언리얼 MRQ PNG 시퀀스를 **H.264 `.mp4` / `.webm`**(FFmpeg 사용) 또는 **`.gif` / `.webp`**(Pillow 내장, FFmpeg 불필요)로 바로 인코딩합니다.
 
 ```powershell
 # 1) 테이크 전체 불릿타임 (pre → 정지 회전 → post; --use-ai 붙이면 정지 구간을 bullet/inpaint 뷰로 보간)
@@ -320,13 +325,13 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
-| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 186개 + `node` 20개 통과, Python 3.8 AST 통과) |
-| 환경 진단·USB 2.0 폴백 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·ZED 2i USB 2.0 폴백 허브 감지 + 실물 ZED 2i `--usb2-fallback` (`HD720→VGA@15`) 5프레임 실촬영 통과 |
-| 멀티 ZED 성능 (`capture_zed.py`) | ✅ | pytest 53개 통과 + **실물 ZED 2i에서 `--stream-save`·`--matte auto-fixed`·`--body BODY_38`·`--usb2-fallback` 실검증 통과** |
-| **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 5개 통과 + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |
-| **4DGS / 3DGS 출력 (`export-gs`)** | ✅ | pytest 12개 통과 + `demo`(18.4만)·`ring4`(73.5만)·실물 `zed_live_test`(36 MB) PLY/`transforms.json` 검증 통과 |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 201개 + `node` 20개 통과, Python 3.8 AST 통과, 독립 QA 2차 검증 완료) |
+| 환경 진단·USB 토폴로지·캘리브레이션 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·카메라별 USB 2.0/3.x(`PID_F880` UVC 기준)·PCI xHCI 컨트롤러 토폴로지 + `--calib` ZED360 360° 커버리지·광축 교차점 점검 + 실물 ZED 2i `--usb2-fallback` 실촬영 통과 |
+| 멀티 ZED 성능 & 4캠 리그 기능 (`capture_zed.py`) | ✅ | pytest 59개 통과(노출/WB 통일 잠금·3D 월드 원통 매트·혼합 해상도/FPS 가드·`--max-skew-ms`/`--drop-skewed`·`--body-cameras all` 3D 융합+ID 유지·`--workers`) + **실물 ZED 2i `--stream-save`·`--matte auto-fixed`·`--body BODY_38` 실검증 통과** |
+| **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 6개 통과(360° AI 순환 보간·원거리 쉘 통합) + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |
+| **4DGS / 3DGS 출력 (`export-gs`)** | ✅ | pytest 14개 통과(`--dedup-overlap` 엄격 전순서 중복 제거, 4캠 35.3% 절감) + `demo`·`ring4`·실물 `zed_live_test` PLY/`transforms.json` 검증 통과 |
 | 브라우저 뷰어 (`viewer/` + `bt view`) | ✅ | `bt view` 로컬 서버 + 실제 브라우저 검증: 실물 ZED 2i 30프레임 + LaMa 9시점, 실시간 깊이 클리핑, AI 원본/마스크 비교, 3D 시점 연동, REC 버튼, 콘솔 오류 0건 |
-| **언리얼 5.8.4 (임포트·오프셋·마네킹·MRQ·ZED)** | ✅ | `D:\UnrealProjects58\ZedBulletTime` 실제 에디터 실행: 합성 `demo` 마네킹+MRQ + **실물 ZED 2i(`zed_live_test`) 주점 오프셋 반영 임포트 + MRQ 1280×720 실GPU PNG 렌더 육안 검증**, `ZEDLiveLink`(66에셋) + `Stereolabs zed-UE5 v5.6.0`(292에셋) 빌드·로드 |
+| **언리얼 5.8.4 (임포트·오프셋·다중 마네킹·MRQ·ZED)** | ✅ | pytest 24개 통과(`--dedup-overlap` 29.8% GLB 절감·다중 인물 `people` 마네킹/스켈레톤 재실행 멱등성) + `D:\UnrealProjects58\ZedBulletTime` 실에디터 검증(`demo`·실물 `zed_live_test` 주점 오프셋·MRQ 1280×720 PNG·`ZEDLiveLink`·`Stereolabs zed-UE5 v5.6.0`) |
 | glTF 규격 | ✅ | Khronos 공식 glTF Validator: 오류 0, 경고 0 (1대와 4대 GLB 모두) |
 | **ComfyUI 멀티 백엔드 & 마스크 정책 (`auto`/`sd15`/`lama`/`flux-fill`)** | ✅ | `D:\ComfyUI` 0.46.0 실서버: 4종 워크플로 스키마 통과 + 원거리 쉘·화각 커버리지(`--outside fill`)·1px halo 수정 실검증: **`sd15`(`demo` 5시점 43.3초, `yaw=0` 0% / `±30°` 4.5~4.7%, 환각 0건)** · **`--backend auto`→`lama`(`zed_live_test` 5시점 8.9초, 결손 26.8% 원본 RGB 보존, 플라잉 픽셀 0건)**. `flux-fill`은 P8 48GB 모델 배치 후 즉시 실행 가능 |
 | **ComfyUI 네이티브 3D 재구성 (`bt comfy 3d`)** | ✅ | `D:\ComfyUI` 0.46.0 RTX 3070 8GB 실생성·연속 4모델 전환 통과(OOM 0): **MoGe-2**(2.7~4.8초, `.glb` + 깊이/법선), **TripoSplat 3DGS**(`--bg-removal auto`로 BiRefNet 빈 마스크 시 ZED 깊이 매트 자동 폴백; 262K `.ply` 17.83 MB + 360° 렌더), **Hunyuan3D 2.0 MV** 스키마 검증 + P8 48GB 설치 키트([setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)) |
