@@ -17,85 +17,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Console:
     def __init__(self, root, capture_dir=None):
-        import tkinter as tk
-        from tkinter import ttk
-        from tkinter.scrolledtext import ScrolledText
+        from .studio import Studio
 
         self.root = root
         self.library = capture_dir or Path.home() / "BulletTime" / "captures"
         self.imported = set()
         self.library.mkdir(exist_ok=True, parents=True)
+        if capture_dir is None:
+            self.imported.update(p.parent for p in (ROOT / "captures").glob("*/take.json"))
         self.proc = self.server = None
         self.events = queue.Queue()
         self.buttons = []
         self.replay = False
-        root.title("Bullet Time · 통합 컨트롤")
-        root.geometry("840x640")
-        root.minsize(680, 520)
-        base = ttk.Frame(root, padding=18)
-        base.pack(fill="both", expand=True)
-        top = ttk.Frame(base)
-        top.pack(fill="x")
-        ttk.Label(top, text="불릿타임 컨트롤", font=("Malgun Gothic", 18, "bold")).pack(side="left")
-        self.button(top, "장치 진단", lambda: self.start(["doctor"]))
-        capture = ttk.LabelFrame(base, text="촬영", padding=10)
-        capture.pack(fill="x", pady=8)
-        opts = ttk.Frame(capture)
-        opts.pack(fill="x")
-        ttk.Label(opts, text="촬영 / 버퍼 길이 (초)").pack(side="left")
-        self.seconds = tk.StringVar(value="3")
-        ttk.Spinbox(opts, from_=1, to=60, textvariable=self.seconds, width=4).pack(side="left", padx=5)
-        self.rig = tk.BooleanVar()
-        ttk.Checkbutton(opts, text="멀티 ZED 리그", variable=self.rig).pack(side="left")
-        self.calib = tk.StringVar()
-        ttk.Entry(opts, textvariable=self.calib, width=28).pack(side="left", padx=4)
-        self.button(opts, "캘리브레이션 파일", self.choose_calib)
-        quality = ttk.Frame(capture)
-        quality.pack(fill="x", pady=(6,0))
-        ttk.Label(quality,text="ZED 해상도").pack(side="left")
-        self.resolution = tk.StringVar(value="HD720")
-        ttk.Combobox(quality, textvariable=self.resolution, values=("VGA","HD720","HD1080","HD2K"), width=9, state="readonly").pack(side="left", padx=5)
-        row = ttk.Frame(capture)
-        row.pack(fill="x", pady=(8,0))
-        for label, mode in [("합성 촬영","mock"),("ZED 촬영","capture"),("리플레이 시작","replay")]:
-            self.button(row, label, lambda m=mode: self.capture(m))
-        self.save_button = ttk.Button(row, text="최근 구간 저장", command=lambda: self.signal("\n"))
-        self.stop_button = ttk.Button(row, text="리플레이 종료", command=lambda: self.signal("q\n"))
-        for b in (self.save_button, self.stop_button):
-            b.pack(side="left", padx=3)
-        takes = ttk.LabelFrame(base, text="테이크 · 처리", padding=10)
-        takes.pack(fill="x")
-        self.take = tk.StringVar()
-        self.combo = ttk.Combobox(takes, textvariable=self.take, state="readonly")
-        self.combo.pack(fill="x")
-        open_row = ttk.Frame(takes)
-        open_row.pack(fill="x")
-        self.button(open_row, "테이크 폴더 열기", self.choose_take)
-        line = ttk.Frame(takes)
-        line.pack(fill="x", pady=8)
-        ttk.Label(line, text="정지 프레임 (빈칸은 중앙)").pack(side="left")
-        self.freeze = tk.StringVar()
-        ttk.Entry(line, width=6, textvariable=self.freeze).pack(side="left", padx=6)
-        self.ai = tk.BooleanVar()
-        ttk.Checkbutton(line, variable=self.ai, text="MP4에 AI 결과 사용").pack(side="left")
-        row = ttk.Frame(takes)
-        row.pack(fill="x")
-        for label, mode in [("불릿타임 보기","web"),("AI 채우기","ai"),("MP4 저장","video"),("Unreal 내보내기","ue")]:
-            self.button(row, label, lambda m=mode: self.process(m))
-        self.status = tk.StringVar(value="준비")
-        ttk.Label(base, textvariable=self.status).pack(anchor="w", pady=8)
-        self.log = ScrolledText(base, height=12, state="disabled", wrap="word", background="#18222b", foreground="#e2eef5")
-        self.log.pack(fill="both", expand=True)
+        self.ui = Studio(self)
         self.refresh()
         self.controls()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(80, self.poll)
-
-    def button(self, row, label, fn):
-        from tkinter import ttk
-        b = ttk.Button(row, text=label, command=fn)
-        b.pack(side="left", padx=3)
-        self.buttons.append(b)
 
     def choose_calib(self):
         from tkinter import filedialog
@@ -118,12 +56,15 @@ class Console:
         files = list(self.library.glob("*/take.json")) + list(self.library.glob("*/*/take.json"))
         names = [str(p.parent.relative_to(self.library)) for p in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)]
         names.extend(str(p) for p in sorted(self.imported))
-        self.combo["values"] = names
+        self.ui.set_takes(names)
         self.take.set(preferred if preferred in names else self.take.get() if self.take.get() in names else next(iter(names), ""))
 
     def controls(self):
+        self.combo.configure(state="disabled" if self.proc else "readonly")
         for b in self.buttons:
             b.configure(state="disabled" if self.proc else "normal")
+        for b in self.ui.processing:
+            b.configure(state="normal" if self.take.get() and not self.proc else "disabled")
         for b in (self.save_button, self.stop_button):
             b.configure(state="normal" if self.proc and self.replay else "disabled")
 
@@ -191,6 +132,7 @@ class Console:
     def start(self, args, done=None, replay=False):
         if self.proc:
             return
+        self.ui.pause()
         self.append("> bt " + subprocess.list2cmdline(args))
         try:
             proc = subprocess.Popen([sys.executable,"-u","-m","bt"]+args, cwd=str(ROOT),
@@ -201,7 +143,12 @@ class Console:
             self.status.set(str(exc))
             return
         self.proc, self.replay = proc, replay
-        self.status.set("실행 중 · " + args[0])
+        self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
+                         "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
+                         "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
+                         "export-unreal":"Unreal 에셋 생성 중"}.get(args[0], "처리 중"))
+        if args[0] == "doctor":
+            self.ui.logwin.deiconify()
         self.controls()
         def reader():
             with proc.stdout:
@@ -244,7 +191,7 @@ class Console:
                 self.proc = None
                 self.replay = False
                 self.controls()
-                self.status.set("완료" if code == 0 else "실패 · 아래 로그를 확인하세요")
+                self.status.set("완료" if code == 0 else "실패 · 작업 기록을 확인하세요")
                 if not code and done:
                     try:
                         done()

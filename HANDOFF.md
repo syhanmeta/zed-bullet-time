@@ -83,6 +83,11 @@
 
 ## 세션 로그 (최신이 위)
 
+### Codex · Orbit Studio · `codex/studio-ui`
+
+`bt/studio.py`에 모니터·카메라 전환·썸네일 탐색·정지점 지정·설정/로그 UI를 구성했습니다. `bt/control.py`는 기존 CLI와 연결하며 새로운 테이크를 고르면 정지점과 AI 사용을 초기화합니다. 검토는 저장된 RGB 시퀀스를 사용하며 실제 불릿타임은 브라우저에서 재생합니다.
+
+
 ### Codex · 통합 컨트롤 앱 · `codex/control-app`
 
 진입점은 `Start-Control.cmd` / `python -m bt control`, 구현은 `bt/control.py`입니다. GUI는 기존 CLI를 자식 프로세스로 실행하고 로그를 표시합니다. 합성 촬영, 뷰어 HTTP 응답, 모의 ComfyUI, MP4, UE 에셋 내보내기를 `tests/test_control.py`로 검증합니다. 리플레이 저장·종료도 모의 ZED로 확인했습니다. GUI를 통한 실장비 촬영 및 실모델 생성은 현장 검증 대상입니다.

@@ -33,6 +33,15 @@ def test_operator_demo_preview_and_movie(monkeypatch):
             wait_job()
             take = Path(tmp) / app.take.get()
             assert (take / "take.json").is_file()
+            ui = app.ui
+            assert ui.current == 15 and len(ui.thumbs) == 10
+            ui.seek(7)
+            ui.mark()
+            ui.seek(12)
+            assert ui.current == 12 and app.freeze.get() == "7"
+            ui.play()
+            ui.pause()
+            assert ui.play_timer is None
             app.process("web")
             wait_job()
             assert urllib.request.urlopen(opened[0], timeout=3).status == 200
