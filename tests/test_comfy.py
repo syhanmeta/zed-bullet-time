@@ -16,7 +16,9 @@ from fake_comfy_server import INPAINT_COLOR, LINK_TYPES, NODE_SPECS, FakeComfy, 
 
 from bt import comfy_stage  # noqa: E402
 from bt.comfy_client import ComfyClient, ComfyError, format_prompt_error  # noqa: E402
-from bt.comfy_workflows import dump_workflows, inpaint_workflow, sv3d_workflow  # noqa: E402
+from bt.comfy_workflows import (dump_workflows, flux_fill_workflow, hunyuan3d_mv_workflow,
+                                inpaint_workflow, lama_inpaint_workflow, moge_3d_workflow,
+                                sv3d_workflow, triposplat_3dgs_workflow)  # noqa: E402
 from bt.matte import dilate, erode  # noqa: E402
 from bt.mock_capture import generate  # noqa: E402
 
@@ -107,11 +109,16 @@ def test_specific_wiring():
 
 def test_dump_workflows(tmp_path):
     paths = dump_workflows(tmp_path / "wf")
-    assert sorted(p.name for p in paths) == ["inpaint_api.json", "sv3d_api.json"]
+    assert sorted(p.name for p in paths) == [
+        "flux_fill_api.json", "hunyuan3d_mv_api.json", "inpaint_api.json",
+        "lama_inpaint_api.json", "moge_3d_api.json", "sv3d_api.json", "triposplat_3dgs_api.json",
+    ]
     for p in paths:
         assert validate_graph(json.loads(p.read_text(encoding="utf-8")), NODE_SPECS)[0] is None
     assert run_cli(["comfy", "dump-workflows", "--out", str(tmp_path / "cli")]) == 0
     assert (tmp_path / "cli" / "sv3d_api.json").exists()
+    assert (tmp_path / "cli" / "lama_inpaint_api.json").exists()
+    assert (tmp_path / "cli" / "flux_fill_api.json").exists()
 
 
 # -------------------------------------------------------------------- client
@@ -482,3 +489,236 @@ def test_same_plan_args_as_exports_and_yaw0_render_is_cam0(tmp_path):
     # plain nearest-wins splatting gives ~5% here (1 px shift on slanted surfaces); what is left
     # are depth drop-outs (a neighbour's splat fills a pixel that had colour but no depth)
     assert same.size > 2000 and same.mean() > 0.98
+
+
+def test_inpaint_lama_and_flux_fill_backends(tmp_path):
+    """Both --backend lama and --backend flux-fill validate, run against FakeComfy, and record metadata."""
+    # Workflow graph validity (including grow_mask_by=0 direct-mask path for LaMa)
+    assert validate_graph(lama_inpaint_workflow("in.png", grow_mask_by=4), NODE_SPECS)[0] is None
+    wf0 = lama_inpaint_workflow("in.png", grow_mask_by=0)
+    assert validate_graph(wf0, NODE_SPECS)[0] is None and "3" not in wf0
+    assert validate_graph(flux_fill_workflow("in.png", weight_dtype="fp8_e4m3fn"), NODE_SPECS)[0] is None
+
+    take = generate(tmp_path / "t", frames=6, width=160, height=90)
+    with FakeComfy() as fake:
+        # LaMa backend live run against FakeComfy
+        rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "lama",
+                      "--yaws=-20,0,20", "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        idx = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
+        assert idx["backend"] == "lama" and idx["ckpt"] == "big-lama.pt"
+        assert any(v["ai"] for v in idx["views"])
+
+        # FLUX.1 Fill backend live run against FakeComfy
+        rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "flux-fill",
+                      "--yaws=-20", "--steps", "12", "--flux-guidance", "28.0",
+                      "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        idx_f = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
+        assert idx_f["backend"] == "flux-fill" and idx_f["ckpt"] == "flux1-fill-dev.safetensors"
+        assert idx_f["views"][0]["ai"] is True
+
+    # Dry-run writes exact backend workflow JSON
+    rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "flux-fill",
+                  "--yaws=15", "--dry-run"])
+    assert rc == 0
+    wf_saved = json.loads((take.root / "bullet" / "inpaint" / "workflow_000.json").read_text(encoding="utf-8"))
+    assert wf_saved["1"]["class_type"] == "UNETLoader"
+    assert wf_saved["6"]["class_type"] == "FluxGuidance" and wf_saved["6"]["inputs"]["guidance"] == 30.0
+    assert wf_saved["10"]["inputs"]["cfg"] == 1.0 and wf_saved["10"]["inputs"]["steps"] == 20
+
+
+def test_clean_holes_absorbs_flying_pixel_islands():
+    h, w = 40, 60
+    rgb = np.full((h, w, 3), 120, np.uint8)
+    holes = np.zeros((h, w), bool)
+    holes[8:32, 15:45] = True  # large disocclusion hole
+    # 3x3 (single splat=1 flying pixel) and 3x6 streak floating inside the big hole
+    holes[17:20, 27:30] = False
+    holes[23:26, 21:27] = False
+    _, remaining_on, mask_on = comfy_stage.clean_holes(rgb, holes)
+    assert remaining_on[17:20, 27:30].all() and remaining_on[23:26, 21:27].all()
+    assert mask_on[17:20, 27:30].all() and mask_on[23:26, 21:27].all()
+    # disabling island_erosions keeps them unmasked
+    _, remaining_off, _ = comfy_stage.clean_holes(rgb, holes, island_erosions=0)
+    assert not remaining_off[18, 28]
+
+
+def test_auto_backend_and_model_dir_hints(tmp_path):
+    # LF line endings from dump_workflows even on Windows
+    paths = dump_workflows(tmp_path / "lf")
+    for p in paths:
+        assert b"\r\n" not in p.read_bytes()
+
+    take = generate(tmp_path / "t", frames=4, width=96, height=54)
+    # Default FakeComfy has no 48GB GPU stats -> --backend auto picks lama
+    with FakeComfy() as fake:
+        c = ComfyClient(fake.url)
+        with pytest.raises(ComfyError, match="models/inpaint/"):
+            c.check_model("INPAINT_LoadInpaintModel", "model_name", "missing.pt")
+        with pytest.raises(ComfyError, match="models/diffusion_models/"):
+            c.check_model("UNETLoader", "unet_name", "missing.safetensors")
+        rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "auto",
+                      "--yaws=-20,0,20", "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        idx = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
+        assert idx["backend"] == "lama" and idx["ckpt"] == "big-lama.pt"
+        # On a >=20 GB GPU, choose_auto_backend prefers flux-fill when installed
+        stats_48g = {"devices": [{"vram_total": 48 * 1024 ** 3}]}
+        assert comfy_stage.choose_auto_backend(c, stats_48g) == "flux-fill"
+
+    # Without comfyui-inpaint-nodes, --backend auto falls back to sd15
+    with FakeComfy(missing_nodes={"INPAINT_LoadInpaintModel", "INPAINT_ExpandMask", "INPAINT_InpaintWithModel"}) as fake:
+        rc = run_cli(["comfy", "inpaint", "--take", str(take.root), "--backend", "auto",
+                      "--yaws=-20", "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        idx = json.loads((take.root / "bullet" / "inpaint" / "index.json").read_text(encoding="utf-8"))
+        assert idx["backend"] == "sd15"
+
+
+def test_3d_reconstruct_moge2_triposplat_and_hunyuan3d_mv(tmp_path):
+    assert validate_graph(moge_3d_workflow("x.png"), NODE_SPECS)[0] is None
+    assert validate_graph(triposplat_3dgs_workflow("x.png", use_bg_removal=True), NODE_SPECS)[0] is None
+    assert validate_graph(triposplat_3dgs_workflow("x.png", use_bg_removal=False), NODE_SPECS)[0] is None
+    assert validate_graph(hunyuan3d_mv_workflow("f.png", "l.png", "b.png", "r.png"), NODE_SPECS)[0] is None
+
+    take4 = generate(tmp_path / "ring4", frames=2, cameras=4, width=96, height=54)
+    with FakeComfy() as fake:
+        # MoGe-2 -> GLB + depth/normal PNGs
+        rc = run_cli(["comfy", "3d", "--take", str(take4.root), "--model", "moge2",
+                      "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        moge_dir = take4.root / "bullet" / "3d_moge2"
+        assert (moge_dir / "mesh.glb").is_file()
+        assert (moge_dir / "depth.png").is_file() and (moge_dir / "normal.png").is_file()
+
+        # TripoSplat -> 3DGS .ply + 360 orbit views + viewer-compatible index.json
+        rc = run_cli(["comfy", "3d", "--take", str(take4.root), "--model", "triposplat",
+                      "--views", "6", "--render-size", "128", "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        ts_dir = take4.root / "bullet" / "3d_triposplat"
+        assert (ts_dir / "splat.ply").is_file()
+        ts_idx = json.loads((ts_dir / "index.json").read_text(encoding="utf-8"))
+        assert len(ts_idx["views"]) == 6 and (ts_dir / "view_005.png").is_file()
+
+        # Hunyuan3D 2.0 MV -> uploads all 4 ring cameras and writes mesh.glb
+        rc = run_cli(["comfy", "3d", "--take", str(take4.root), "--model", "hunyuan3d-mv",
+                      "--server", fake.url, "--poll", "0.01"])
+        assert rc == 0
+        hy_dir = take4.root / "bullet" / "3d_hunyuan3d_mv"
+        assert (hy_dir / "mesh.glb").is_file()
+        for slot in ("front", "left", "back", "right"):
+            assert (hy_dir / ("input_%s.png" % slot)).is_file()
+
+
+def test_shell_region_and_default_shell_depth():
+    # Fallback when no valid depth exists
+    empty = np.zeros((20, 30), np.float32)
+    assert comfy_stage.default_shell_depth(empty) == comfy_stage.SHELL_FALLBACK_M
+    # 1.5 x p95 of valid depth
+    d = np.full((30, 40), 4.0, np.float32)
+    d[:8, :] = 0.0  # sky band touching top border -> kept whole by shell_region
+    d[18:20, 15:17] = 0.0  # 2x2 sensor dropout on real surface -> dropped from shell
+    d[25, 30] = np.nan  # 1x1 NaN dropout -> dropped from shell
+    assert abs(comfy_stage.default_shell_depth(d) - 6.0) < 1e-4
+    reg = comfy_stage.shell_region(d)
+    assert reg[:8, :].all()  # sky band preserved all the way to border
+    assert not reg[18:20, 15:17].any() and not reg[25, 30]  # sensor dropouts excluded
+
+
+def test_coverage_mask_and_classify_holes(tmp_path):
+    from bt.geometry import orbit_from_reference
+    t1 = generate(tmp_path / "c1", frames=1, cameras=1, width=96, height=54)
+    cam = t1.cameras[0]
+    cov0 = comfy_stage.coverage_mask([cam], [12.0], cam.pose, cam.fx, cam.fy, cam.cx, cam.cy, 96, 54)
+    assert cov0.all()
+    pose30 = orbit_from_reference(cam.pose, t1.pivot, 30.0, 0.0)
+    cov30 = comfy_stage.coverage_mask([cam], [12.0], pose30, cam.fx, cam.fy, cam.cx, cam.cy, 96, 54)
+    assert 0.3 < cov30.mean() < 0.95  # orbited view leaves an out-of-FOV strip
+
+    # classify_holes: disocclusion inside coverage vs out-of-FOV strip
+    h, w = 40, 60
+    rgb = np.full((h, w, 3), 140, np.uint8)
+    holes = np.zeros((h, w), bool)
+    holes[12:26, 22:34] = True  # disocclusion inside coverage
+    holes[:, :10] = True  # out-of-FOV strip on left
+    rgb[holes] = 0
+    cov = np.ones((h, w), bool)
+    cov[:, :10] = False
+
+    base_f, mask_f, ai_f, out_f = comfy_stage.classify_holes(rgb, holes, cov, outside="fill")
+    assert ai_f[18, 28] and not ai_f[18, 4] and out_f[18, 4]
+    assert not mask_f[18, 4] and (base_f[18, 4] > 120).all()  # diffused smoothly, not black
+
+    base_k, mask_k, ai_k, out_k = comfy_stage.classify_holes(rgb, holes, cov, outside="keep")
+    assert not mask_k[18, 4] and (base_k[18, 4] == 0).all() and out_k[18, 4]
+
+    _, mask_a, ai_a, out_a = comfy_stage.classify_holes(rgb, holes, cov, outside="ai")
+    assert ai_a[18, 28] and ai_a[18, 4] and mask_a[18, 4] and out_a[18, 4]
+
+    with pytest.raises(comfy_stage.UsageError):
+        comfy_stage.classify_holes(rgb, holes, cov, outside="bogus")
+
+
+def test_inpaint_scene_far_shell_halo_fix_and_short_shell_depth(tmp_path):
+    from bt.geometry import filter_depth_edges, orbit_from_reference
+    t = generate(tmp_path / "sh", frames=2, width=192, height=108)
+    cam = t.cameras[0]
+    rgb_gt = t.read_rgb("cam0", 1)
+    d = t.read_depth_m("cam0", 1)
+    edges = dilate(filter_depth_edges(d, 0.04) != d, 2)
+
+    # Default shell at yaw=0: sky drawn with real colour, 1 px halo reclaimed cleanly
+    sc = comfy_stage.InpaintScene(t, 1)
+    rgb, _, holes, shell_px = sc.render(cam.pose, cam, 192, 108)
+    assert shell_px.mean() > 0.12
+    same = np.all(rgb == rgb_gt, axis=2)[~holes & ~edges]
+    assert same.mean() > 0.99
+
+    # Even with a very short --shell-depth (0.5 m, closer than every real surface), real geometry wins
+    sc_short = comfy_stage.InpaintScene(t, 1, shell_depth=0.5, island_erosions=0, edge_jump=0.0)
+    rgb_s, _, _, shell_s = sc_short.render(cam.pose, cam, 192, 108)
+    valid_inner = (d > 0) & ~edges
+    assert not shell_s[valid_inner].any()
+    assert np.all(rgb_s == rgb_gt, axis=2)[valid_inner].mean() > 0.99
+    # Also on an orbited view where the 0.5 m shell sweeps across real geometry: real still wins
+    pose20 = orbit_from_reference(cam.pose, t.pivot, 20.0, 0.0)
+    sc_noshell = comfy_stage.InpaintScene(t, 1, draw_shell=False, island_erosions=0, edge_jump=0.0)
+    rgb_r, _, holes_r, _ = sc_noshell.render(pose20, cam, 192, 108)
+    rgb_s20, _, _, shell_s20 = sc_short.render(pose20, cam, 192, 108)
+    real_core20 = erode(~holes_r, 1)
+    assert not shell_s20[real_core20].any()
+    assert np.array_equal(rgb_s20[real_core20], rgb_r[real_core20])
+
+
+def test_inpaint_cli_mask_policy_options(tmp_path, capsys):
+    t = generate(tmp_path / "pol", frames=2, width=128, height=72)
+    out = t.root / "bullet" / "inpaint"
+
+    # Default: shell ON, outside=fill
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=-30,0,30", "--dry-run"]) == 0
+    idx_fill = json.loads((out / "index.json").read_text(encoding="utf-8"))
+    assert idx_fill["mask_policy"]["outside"] == "fill" and idx_fill["mask_policy"]["shell"] is True
+    assert idx_fill["views"][1]["mask_frac"] < 0.01  # yaw=0 has sky on shell, almost no AI mask
+    assert idx_fill["views"][1]["shell_frac"] > 0.1
+    assert idx_fill["views"][0]["outside_frac"] > 0.03
+
+    # --outside ai expands mask to include out-of-FOV strips
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=-30,0,30", "--outside", "ai", "--dry-run"]) == 0
+    idx_ai = json.loads((out / "index.json").read_text(encoding="utf-8"))
+    assert idx_ai["views"][0]["mask_frac"] > idx_fill["views"][0]["mask_frac"] + 0.02
+
+    # --outside keep leaves outside holes black in render_000.png
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=-30", "--outside", "keep", "--dry-run"]) == 0
+    r_keep = load(out / "render_000.png")
+    assert (r_keep.sum(axis=2) == 0).mean() > 0.02
+
+    # --no-shell turns off far shell -> sky becomes holes again
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=0", "--no-shell", "--dry-run"]) == 0
+    idx_noshell = json.loads((out / "index.json").read_text(encoding="utf-8"))
+    assert idx_noshell["mask_policy"]["shell"] is False and idx_noshell["views"][0]["shell_frac"] == 0.0
+    assert idx_noshell["views"][0]["mask_frac"] > 0.1
+
+    # Invalid --shell-depth fails cleanly
+    assert run_cli(["comfy", "inpaint", "--take", str(t.root), "--yaws=0", "--shell-depth", "0", "--dry-run"]) == 2
+    assert "--shell-depth must be > 0" in capsys.readouterr().err

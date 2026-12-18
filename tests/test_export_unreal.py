@@ -656,3 +656,192 @@ def test_unreal_script_refuses_foreign_asset(mock_export, monkeypatch):
     fake.STATE.assets["/Game/BulletTime/m/LS_BulletTime_m"] = fake.StaticMesh(_path="/Game/BulletTime/m/LS_BulletTime_m")
     with pytest.raises(RuntimeError, match="not a LevelSequence"):
         ns["build"](str(out / "manifest.json"))
+
+
+# -------------------------------------------- mannequin retarget & MRQ tests
+RENDER_SCRIPT = os.path.join(ROOT, "unreal", "render_bullet_time.py")
+
+
+def test_export_manifest_includes_retarget_and_keeps_frames(mock_export):
+    take, m, _ = mock_export
+    bodies = m["bodies"]
+    assert "frames" in bodies and "retarget" in bodies
+    rt = bodies["retarget"]
+    assert rt["format"] == "MOCK_16"
+    assert rt["skeleton_target"] == "UE5_Mannequin"
+    assert "pelvis" in rt["bones"] and "upperarm_l" in rt["bones"] and "foot_r" in rt["bones"]
+    assert set(rt["frames"].keys()) == set(bodies["frames"].keys())
+    rf2 = rt["frames"]["2"]
+    assert np.allclose(rf2["pelvis_ue"], bodies["frames"]["2"][0], atol=0.05)
+    assert len(rf2["pelvis_rot_ue"]) == 4
+    assert len(rf2["torso_fwd_ue"]) == 3 and len(rf2["torso_up_ue"]) == 3
+    assert "upperarm_l" in rf2["bone_dirs"] and "thigh_r" in rf2["bone_dirs"]
+
+
+def test_unreal_script_mannequin_anim_sequence_bake(mock_export, monkeypatch):
+    _, m, out = mock_export
+    fake, ns = _script_ns(monkeypatch)
+    mesh = fake.register_mannequin("/ZEDLiveLink/Assets/Mannequin/Mesh/Manny/SKM_Manny_Simple")
+
+    # Run twice: second run must reuse AnimSequence and replace SkeletalMeshActor without duplicates
+    summaries = []
+    for _ in range(2):
+        summaries.append(ns["build"](str(out / "manifest.json")))
+
+    s = summaries[-1]
+    n = len(m["plan"])
+    assert s["mannequin"] == "BT_m_Mannequin"
+    assert s["anim_sequence"] == "/Game/BulletTime/m/AS_BulletTime_m"
+
+    anim = fake.STATE.assets["/Game/BulletTime/m/AS_BulletTime_m"]
+    assert isinstance(anim, fake.AnimSequence)
+    assert anim in fake.STATE.saved
+    assert anim._num_frames == n
+    assert (anim._frame_rate.numerator, anim._frame_rate.denominator) == (30, 1)
+    assert "pelvis" in anim._tracks and "upperarm_l" in anim._tracks and "calf_r" in anim._tracks
+    assert len(anim._tracks["pelvis"]["pos"]) == n + 1
+    assert len(anim._tracks["pelvis"]["rot"]) == n + 1
+    assert anim.controller._bracket_depth == 0
+
+    mq_actors = [a for a in fake.STATE.actors if a.label == "BT_m_Mannequin"]
+    assert len(mq_actors) == 1
+    mq = mq_actors[0]
+    assert isinstance(mq, fake.SkeletalMeshActor)
+    assert mq.skeletal_mesh_component.get_skeletal_mesh_asset() is mesh
+
+    seq = fake.STATE.opened
+    mb = _binding_of(seq, mq)
+    (atrack,) = mb.tracks
+    assert isinstance(atrack, fake.MovieSceneSkeletalAnimationTrack)
+    (asec,) = atrack.sections
+    assert asec.range == (0, n)
+    assert asec.get_editor_property("params").get_editor_property("animation") is anim
+
+    # BT_MANNEQUIN=none disables mannequin cleanly while preserving joint spheres
+    monkeypatch.setenv("BT_MANNEQUIN", "none")
+    s_none = ns["build"](str(out / "manifest.json"))
+    assert s_none["mannequin"] is None and s_none["anim_sequence"] is None
+    assert s_none["joints"] == len(SKELETON_NAMES)
+    assert not [a for a in fake.STATE.actors if a.label == "BT_m_Mannequin"]
+
+
+def test_render_script_compiles_and_configures_mrq(mock_export, monkeypatch, tmp_path):
+    py_compile.compile(RENDER_SCRIPT, cfile=str(tmp_path / "r.pyc"), doraise=True)
+    _, m, out = mock_export
+    fake = _load_fake()
+    monkeypatch.setitem(sys.modules, "unreal", fake)
+    # Pre-create the LevelSequence asset that import_bullet_time.py would have saved
+    fake.STATE.assets["/Game/BulletTime/m/LS_BulletTime_m"] = fake.LevelSequence(
+        _path="/Game/BulletTime/m/LS_BulletTime_m.LS_BulletTime_m"
+    )
+    ns = runpy.run_path(RENDER_SCRIPT, run_name="bt_render_script")
+
+    # Helper parsing checks
+    assert ns["parse_resolution"]("1920x1080") == (1920, 1080)
+    assert ns["parse_resolution"](None, default=(640, 360)) == (640, 360)
+    assert ns["parse_frame_range"]("0:5") == (0, 5)
+    assert ns["parse_frame_range"]("") is None
+    with pytest.raises(ValueError):
+        ns["parse_resolution"]("bad")
+    with pytest.raises(ValueError):
+        ns["parse_frame_range"]("10:5")
+
+    # Test PIE mode via env vars (PNG, 1280x720, 0:5, quit on finish + JSON report)
+    render_out = tmp_path / "renders_png"
+    report_file = tmp_path / "report.json"
+    env = {
+        "BT_MANIFEST": str(out / "manifest.json"),
+        "BT_RENDER_OUT": str(render_out),
+        "BT_RENDER_RES": "1280x720",
+        "BT_RENDER_FORMAT": "png",
+        "BT_RENDER_FRAMES": "0:5",
+        "BT_RENDER_LEVEL": "/Game/Maps/Main",
+        "BT_RENDER_SPATIAL_SAMPLES": "2",
+        "BT_RENDER_WARMUP": "4",
+        "BT_RENDER_QUIT": "1",
+        "BT_RENDER_REPORT": str(report_file),
+    }
+    state = ns["main"](argv=[], env=env)
+    assert state is not None and state["mode"] == "pie"
+    sub = fake.get_editor_subsystem(fake.MoviePipelineQueueSubsystem)
+    assert len(sub.executed) == 1
+    executor, jobs = sub.executed[0]
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.sequence.path == "/Game/BulletTime/m/LS_BulletTime_m.LS_BulletTime_m"
+    assert job.map.path == "/Game/Maps/Main.Main"
+    cfg = job.get_configuration()
+    assert cfg.transient_initialized is True
+    assert cfg.find_setting_by_class(fake.MoviePipelineDeferredPassBase) is not None
+    assert cfg.find_setting_by_class(fake.MoviePipelineImageSequenceOutput_PNG) is not None
+    out_set = cfg.find_setting_by_class(fake.MoviePipelineOutputSetting)
+    assert out_set.get_editor_property("output_resolution").x == 1280
+    assert out_set.get_editor_property("output_resolution").y == 720
+    assert out_set.get_editor_property("use_custom_playback_range") is True
+    assert out_set.get_editor_property("custom_start_frame") == 0
+    assert out_set.get_editor_property("custom_end_frame") == 5
+    aa = cfg.find_setting_by_class(fake.MoviePipelineAntiAliasingSetting)
+    assert aa.get_editor_property("spatial_sample_count") == 2
+    assert aa.get_editor_property("render_warm_up_count") == 4
+
+    # Trigger async finished callback -> writes report and calls quit_editor
+    executor.on_executor_finished_delegate.broadcast(executor, True)
+    assert fake.STATE.quit_called is True
+    rep = json.loads(report_file.read_text(encoding="utf-8"))
+    assert rep["success"] is True and rep["format"] == "png" and rep["frame_range"] == [0, 5]
+
+    # Test EXR + save_queue mode (including second run reusing existing MoviePipelineQueue asset)
+    env_exr = dict(env, BT_RENDER_FORMAT="exr", BT_RENDER_MODE="save_queue", BT_RENDER_OUT=str(tmp_path / "renders_exr"))
+    state_exr = ns["main"](argv=[], env=env_exr)
+    assert state_exr["success"] is True
+    assert state_exr["queue_asset"] == "/Game/BulletTime/m/MRQ_BulletTime_m.MRQ_BulletTime_m"
+    saved_q = fake.STATE.assets["/Game/BulletTime/m/MRQ_BulletTime_m"]
+    assert isinstance(saved_q, fake.MoviePipelineQueue)
+    exr_cfg = saved_q.get_jobs()[0].get_configuration()
+    assert exr_cfg.find_setting_by_class(fake.MoviePipelineImageSequenceOutput_EXR) is not None
+
+    env_png2 = dict(env, BT_RENDER_FORMAT="png", BT_RENDER_MODE="save_queue", BT_RENDER_FRAMES="50:53")
+    state_png2 = ns["main"](argv=[], env=env_png2)
+    assert state_png2["success"] is True
+    assert fake.STATE.assets["/Game/BulletTime/m/MRQ_BulletTime_m"] is saved_q
+    png2_out = saved_q.get_jobs()[0].get_configuration().find_setting_by_class(fake.MoviePipelineOutputSetting)
+    assert png2_out.get_editor_property("custom_start_frame") == 50
+    assert png2_out.get_editor_property("custom_end_frame") == 53
+
+
+def test_cine_camera_principal_point_offset_and_import(tmp_path, monkeypatch):
+    """Off-centre OpenCV (cx, cy) maps to UE 5.4+ filmback sensor offsets with exact sign convention."""
+    from bt.bundle import CameraInfo
+    from bt.export_unreal import cine_camera
+
+    # Centred pixel-centre camera -> zero offset
+    cam_center = CameraInfo("cam0", 640, 360, 500.0, 500.0, 319.5, 179.5)
+    cc = cine_camera(cam_center)
+    assert abs(cc["sensor_horizontal_offset_mm"]) < 1e-6
+    assert abs(cc["sensor_vertical_offset_mm"]) < 1e-6
+
+    # Shifted principal point: +32 px right (+5% W), +18 px down (+5% H)
+    cam_shift = CameraInfo("cam0", 640, 360, 500.0, 500.0, 351.5, 197.5)
+    cs = cine_camera(cam_shift)
+    # In UE projection matrix: NDC_X_axis = -2 * h_off / sw, NDC_Y_axis = -2 * v_off / sh
+    ndc_x = -2.0 * cs["sensor_horizontal_offset_mm"] / cs["sensor_width_mm"]
+    ndc_y = -2.0 * cs["sensor_vertical_offset_mm"] / cs["sensor_height_mm"]
+    u_proj = ((ndc_x + 1.0) / 2.0) * cam_shift.width - 0.5
+    v_proj = ((1.0 - ndc_y) / 2.0) * cam_shift.height - 0.5
+    assert abs(u_proj - cam_shift.cx) < 1e-4
+    assert abs(v_proj - cam_shift.cy) < 1e-4
+    assert cs["principal_point_px"] == [351.5, 197.5]
+
+    # Verify import_bullet_time applies offsets to CineCameraComponent.filmback
+    t = generate(tmp_path / "pp", frames=4, width=160, height=90)
+    t.cameras[0].cx = 95.5
+    t.cameras[0].cy = 53.5
+    t.save_meta()
+    manifest = export_unreal(t, stride=4, every=2, texture_width=64)
+    fake, ns = _script_ns(monkeypatch)
+    ns["build"](str(tmp_path / "pp" / "unreal" / "manifest.json"))
+    cam_actors = [a for a in fake.STATE.actors if isinstance(a, fake.CineCameraActor)]
+    assert len(cam_actors) == 1
+    fb = cam_actors[0].get_cine_camera_component().get_editor_property("filmback")
+    assert abs(fb.sensor_horizontal_offset - manifest["camera"]["sensor_horizontal_offset_mm"]) < 1e-6
+    assert abs(fb.sensor_vertical_offset - manifest["camera"]["sensor_vertical_offset_mm"]) < 1e-6

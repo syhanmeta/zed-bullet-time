@@ -173,7 +173,12 @@ def discover_ai(take_root: Path, out_dir: Path) -> List[Dict[str, Any]]:
             except (TypeError, ValueError):
                 print("  [export-web] %s: view %r has a non-numeric yaw/pitch, skipped" % (idx_file, f))
                 continue
-            views.append({"file": Path(str(f)).as_posix(), "yaw_deg": yaw, "pitch_deg": pitch})
+            entry = {"file": Path(str(f)).as_posix(), "yaw_deg": yaw, "pitch_deg": pitch}
+            for extra_key in ("render", "mask"):
+                ef = v.get(extra_key)
+                if ef and not Path(str(ef)).is_absolute() and (sub / str(ef)).is_file():
+                    entry[extra_key] = Path(str(ef)).as_posix()
+            views.append(entry)
         if not views:
             continue
         try:

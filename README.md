@@ -25,7 +25,7 @@ ZED 2i 스테레오 카메라로 장면을 **컬러와 깊이(RGB-D)** 로 캡�
 | ③ 생성형 AI로 채우기: 빈 시점 인페인트, SV3D 360° 생성 | 360° (추측) | 일부 | `comfy inpaint`, `comfy sv3d` |
 | ④ ZED 2i를 여러 대 링으로 배치(ZED360 보정) | 360° | 예 | 모든 단계가 멀티 카메라 테이크 지원 (`mock --cameras 4`로 체험) |
 
-**실제 운용 PC(예정)**: ThinkStation P8(RTX 6000 Ada 48GB, RAM 128GB). 개발 PC(RTX 3070 8GB)에서는 가벼운 모델(SD1.5)을 쓰고, P8에서는 더 큰 모델(FLUX.1 Fill 등)로 올릴 예정입니다(HANDOFF 참고).
+**실제 운용 PC(예정)**: ThinkStation P8(RTX 6000 Ada 48GB, RAM 128GB). 개발 PC(RTX 3070 8GB)에서는 가벼운 모델(SD1.5)을 쓰고, P8에서는 더 큰 모델(FLUX.1 Fill 등)로 올릴 예정입니다(HANDOFF 참고). 새 PC(ThinkStation P8) 원클릭 환경 복원은 **[setup/README_P8_SETUP.md](setup/README_P8_SETUP.md)**를 따르세요.
 
 ZED 2i 사양 참고: 1080p 30fps, 2K 15fps, 깊이 0.3~20m(2.1mm 렌즈), 롤링 셔터. ZED SDK는 **NVIDIA GPU(CUDA)** 가 필요합니다.
 
@@ -34,15 +34,29 @@ ZED 2i 사양 참고: 1080p 30fps, 2K 15fps, 깊이 0.3~20m(2.1mm 렌즈), 롤�
 ```
 ZED 2i (실시간 / SVO2 녹화본) ──bt capture──▶ captures/<take>/  (RGB · 깊이 · 매트 · 스켈레톤 · take.json)
 또는 bt mock (합성, 하드웨어 불필요)              │
-                                                 ├─ bt export-web ────▶ <take>/web/     ─▶ viewer/index.html (WebGL2)
+                                                 ├─ bt export-web ────▶ <take>/web/     ─▶ bt view → viewer/index.html (WebGL2)
                                                  ├─ bt comfy inpaint ─▶ <take>/bullet/inpaint/ (빈 곳 AI로 채운 시점들)
+                                                 ├─ bt comfy 3d ──────▶ <take>/bullet/3d_<model>/ (MoGe-2 GLB / TripoSplat 3DGS / Hunyuan3D MV)
                                                  ├─ bt comfy sv3d ────▶ <take>/bullet/sv3d/    (21장 생성형 360°)
-                                                 └─ bt export-unreal ─▶ <take>/unreal/ (프레임별 glTF + 매니페스트)
-                                                                          └─▶ unreal/import_bullet_time.py → Level Sequence
+                                                 ├─ bt export-video ──▶ bullet_time.mp4 / .gif (불릿타임·비교·MRQ 영상)
+                                                 ├─ bt export-gs ─────▶ <take>/gs/      (3DGS/4DGS PLY + transforms.json)
+                                                 └─ bt export-unreal ─▶ <take>/unreal/  (프레임별 glTF + 매니페스트 + 리타게팅)
+                                                                          └─▶ unreal/import_bullet_time.py → Level Sequence + Mannequin AnimSequence
+                                                                          └─▶ unreal/render_bullet_time.py → Movie Render Queue (PNG/EXR)
 ```
 
-`--mode / --orbit-deg / --freeze / --orbit-seconds / --pitch` 옵션은 `export-web`, `export-unreal`, `comfy inpaint`에서
-**같은 의미**입니다. 같은 값을 주면 세 결과물이 똑같은 불릿타임 샷을 보여 줍니다.
+`--mode / --orbit-deg / --freeze / --orbit-seconds / --pitch` 옵션은 `export-web`, `export-video`, `export-unreal`, `export-gs`, `comfy inpaint`에서
+**같은 의미**입니다. 같은 값을 주면 모든 결과물이 똑같은 불릿타임 샷을 보여 줍니다.
+
+### 환경 진단 (`bt doctor`)
+
+새 PC나 현재 PC에서 Python, GPU VRAM, ZED USB 링크(USB 3.x / USB 2.0 폴백 여부), ComfyUI 사용 가능 백엔드, FFmpeg, 언리얼 엔진 설치 상태를 한 번에 점검하고 PC 사양에 맞는 실행 명령을 추천받을 수 있습니다.
+
+```powershell
+python -m bt doctor
+# ZED SDK(pyzed)까지 점검할 때:
+C:\Users\MFC\venvs\zed-bt\Scripts\python.exe -m bt doctor
+```
 
 ---
 
@@ -64,15 +78,16 @@ python -m bt export-web --take captures/demo
 ```
 
 ```powershell
-python -m http.server 8765
+python -m bt view --take captures/demo
 ```
 
-브라우저에서 `http://localhost:8765/viewer/index.html?take=../captures/demo/web/manifest.json`을 엽니다.
+(수동으로 `python -m http.server 8765`를 띄워 `http://localhost:8765/viewer/index.html?take=../captures/demo/web/manifest.json`으로 열어도 됩니다.)
 
 - **불릿타임 (B)**: 재생 → 점프 정점에서 정지 → 카메라 회전 → 다시 재생
 - 왼쪽 드래그 = 회전, 휠 = 줌, 오른쪽(또는 Shift) 드래그 = 이동, 더블클릭 = 원래 카메라 시점
 - Space = 재생/정지, ←/→ = 한 프레임씩
-- 토글: 점구름 / 스켈레톤 / 캡처 카메라 위치. AI 결과가 있으면 AI 패널이 함께 표시됩니다.
+- 토글: 점구름 / 스켈레톤 / 캡처 카메라 위치 / **실시간 GPU 깊이 범위 클리핑(`최소–최대 m`)** / **WebM 캔버스 녹화(`● REC`)**.
+- AI 결과가 있으면 좌하단 AI 패널이 표시되며, **3D 시점 회전 자동 연동**과 **`AI 결과` / `원본 렌더` / `마스크` 전환 비교**를 지원합니다.
 
 **진짜 360°(카메라 4대 링) 체험:**
 
@@ -89,8 +104,16 @@ python -m bt export-web --take captures/ring4
 ## 2. ZED 2i로 촬영하기
 
 **준비**: NVIDIA GPU, CUDA, [ZED SDK](https://www.stereolabs.com/developers/release) 4.x 또는 5.x를 설치합니다.
-그다음 SDK 폴더의 `get_python_api.py`를 실행해 `pyzed`를 설치합니다. 파이썬은 SDK가 지원하는 버전이어야 합니다.
+그다음 SDK 폴더의 `get_python_api.py`를 실행해 `pyzed`를 설치합니다. 파이썬은 SDK가 지원하는 버전이어야 합니다(ZED SDK 5.6부터 Python 3.8~3.15 지원).
 카메라는 USB 3.0 포트에 연결합니다.
+
+> **개발 PC 설치·검증 완료 상태 (2026-12-18)**
+> - **CUDA 13.0.88** + **ZED SDK 5.6.1** + **`pyzed 5.6`** (`C:\Users\MFC\venvs\zed-bt`, Python 3.15.2) 설치 및 `ZED Diagnostic` GPU/CUDA/TensorRT 검증 완료.
+> - **실물 ZED 2i(시리얼 `37719865`, FW 1523, 실측 4mm 렌즈 — `HFOV 68.5° / VFOV 41.7°`)** 실촬영 검증 완료:
+>   - `captures/zed_live_test`(`VGA 15fps`, `NEURAL` 깊이, `--matte auto-fixed`, 30프레임) → `export-web` · `export-gs` · `export-unreal` → **UE 5.8.4 임포트·주점 오프셋·MRQ 실GPU 렌더(1280×720 PNG)** + **ComfyUI LaMa 실인페인트**까지 전 단계 통과.
+>   - `captures/zed_live_body`(`--body BODY_38 --stream-save`, 22프레임): `skeleton_body38_3.5` TensorRT 최적화 및 38개 관절/37개 본 스트리밍 저장 실검증 통과.
+> - 실행 시 `C:\Users\MFC\venvs\zed-bt\Scripts\python.exe -m bt capture ...`를 사용합니다.
+> - *(주의: 현재 연결 케이블이 USB 2.0으로 폴백되어 `VGA 15fps`만 열림. `HD720/HD1080` 고해상도는 USB 3.0 지원 케이블로 교체 시 사용 가능)*
 
 ```powershell
 python -m bt capture --out captures/take01 --seconds 3
@@ -99,13 +122,14 @@ python -m bt capture --out captures/take01 --seconds 3
 | 하고 싶은 것 | 옵션 |
 |---|---|
 | **인스턴트 리플레이** (RT 360처럼 계속 녹화하다가 Enter를 누르면 직전 N초 저장, `q`+Enter로 종료) | `--out captures/replays --replay-buffer 4` |
+| **장시간/멀티캠 스트리밍 저장** (RAM에 전 프레임을 쌓지 않고 백그라운드 큐로 즉시 디스크 저장) | `--stream-save` |
 | 스켈레톤(바디 트래킹) 함께 저장 | `--body BODY_38` (`--body-model FAST/MEDIUM/ACCURATE`) |
-| ZED Explorer로 녹화한 파일 변환 | `--svo recording.svo2 [--start-frame 120]` |
+| ZED Explorer로 녹화한 단일/멀티 SVO 변환 (쉼표 구분 시 타임스탬프 자동 정렬) | `--svo recording.svo2` 또는 `--svo cam0.svo2,cam1.svo2 --calib zed360_calib.json` |
 | 촬영하면서 SVO도 남기기 | `--record-svo take01.svo2` |
-| 해상도, fps, 깊이 모드 | `--resolution HD720 --fps 60 --depth-mode NEURAL` |
-| 피사체 매트 범위 수동 지정(m) | `--matte 1.5,3.5` |
+| 해상도, fps, 깊이 모드 / USB 2.0 자동 폴백 | `--resolution HD720 --fps 60 --depth-mode NEURAL` (`--usb2-fallback`: USB 2.0 케이블 폴백 시 자동으로 `VGA @ 15fps` 재시도) |
+| 피사체 매트 (자동 / 프레임 간 깜빡임 없는 고정 자동 / 수동 범위 m) | `--matte auto` / `--matte auto-fixed` / `--matte 1.5,3.5` |
 | 같은 폴더에 다시 촬영 | `--force` |
-| **여러 대** (ZED360으로 보정 후) | `--serials all --calib zed360_calib.json` |
+| **여러 대** (ZED360 보정 후, 카메라별 병렬 `grab` 스레드 자동 적용) | `--serials all --calib zed360_calib.json` |
 
 촬영 팁: 피사체는 1.5~4m 거리에 두고 배경과 1m 이상 떨어뜨립니다. 조명은 밝게 합니다(롤링 셔터 번짐 감소).
 빠른 동작이 많다면 HD720 60fps를 권장합니다.
@@ -113,30 +137,70 @@ python -m bt capture --out captures/take01 --seconds 3
 ## 3. ComfyUI: AI로 빈 시점 채우기
 
 1. ComfyUI를 실행합니다(`python main.py`, 기본 주소 `http://127.0.0.1:8188`). 다른 주소면 `--server URL` 또는 환경변수 `COMFYUI_URL`을 씁니다.
-2. `ComfyUI/models/checkpoints/`에 모델을 넣습니다.
-   - 인페인트: `sd-v1-5-inpainting.ckpt`(SD 1.5 인페인팅 계열이면 아무거나, `--ckpt 이름`으로 지정)
-   - 생성형 360°: `sv3d_u.safetensors` 또는 `sv3d_p.safetensors`(Stability AI *Stable Video 3D*, Hugging Face에서 라이선스 동의 후 내려받기)
+2. 모델을 넣습니다(백엔드별 선택).
+   - **인페인트 (`--backend sd15` 기본, 8GB)**: `ComfyUI/models/checkpoints/sd-v1-5-inpainting.ckpt` (`--ckpt 이름`)
+   - **인페인트 (`--backend lama`, 8GB/48GB 고속·무환각 추천)**: `ComfyUI/models/inpaint/big-lama.pt` (`comfyui-inpaint-nodes` 필요, 설치 완료)
+   - **인페인트 (`--backend flux-fill`, ThinkStation P8 48GB용)**: `models/diffusion_models/flux1-fill-dev.safetensors` + `models/vae/ae.safetensors` + `models/text_encoders/{clip_l,t5xxl_fp16}.safetensors` (ComfyUI 기본 노드만 사용, HF 라이선스 동의 필요)
+   - **생성형 360° (`sv3d`)**: `ComfyUI/models/checkpoints/sv3d_u.safetensors` 또는 `sv3d_p.safetensors`(Stability AI *Stable Video 3D*, HF 라이선스 동의 후 내려받기)
 3. 실행합니다.
 
 ```powershell
-python -m bt comfy inpaint --take captures/take01 --views 9
+# 현재 PC GPU·서버에 맞는 최적 백엔드 자동 선택 (8GB → lama, 48GB P8 + 모델 설치 시 → flux-fill)
+python -m bt comfy inpaint --take captures/take01 --backend auto --views 9
+
+# 백엔드 직접 지정: lama (8GB 고속·무환각, 시점당 ~1초) / sd15 (기본) / flux-fill (48GB P8)
+python -m bt comfy inpaint --take captures/take01 --backend lama --views 9
+python -m bt comfy inpaint --take captures/take01 --backend sd15 --views 9
+python -m bt comfy inpaint --take captures/take01 --backend flux-fill --views 9
 ```
+
+- **마스크 정책 (실제 가림 영역만 AI에 전달)**:
+  - **원거리 쉘(Far Shell)**: 깊이가 없는 원본 픽셀(하늘·유리·사거리 밖·어두운 물체 등)을 AI 구멍으로 비우지 않고 원거리 평면(기본 카메라 유효 깊이 95백분위수 × 1.5, `--shell-depth M`, `--no-shell`)에 원본 색상 그대로 투영합니다. 실물 기하는 짧은 `--shell-depth`에서도 항상 쉘보다 우선하며, 1px `splat=1` 경계 번짐도 자동 회수됩니다.
+  - **화각 커버리지(`--outside`)**: 가상 카메라 회전으로 어떤 원본 카메라 화각에도 들어오지 않은 영역은 가림 구멍이 아닙니다. `--outside fill`(기본: 로컬 push-pull 확산으로 AI 환각 물체 0건), `--outside ai`(기존처럼 AI가 채움), `--outside keep`(검정 유지) 중 선택할 수 있습니다.
+  - 스테레오 깊이 고립 잡음과 경계 플라잉 픽셀은 투영 전에 자동 필터링됩니다(`--edge-jump 0.10 --island-erosions 2`, `0`으로 해제 가능).
 
 ```powershell
 python -m bt comfy sv3d --take captures/take01
 ```
 
+### 3-1. ComfyUI 0.46+ 네이티브 3D 영역 재생성 (`bt comfy 3d`)
+
+ComfyUI 0.46+ 코어에 기본 내장된 최신 로컬 3D 재구성 모델들을 별도 커스텀 CUDA 빌드 없이 바로 사용할 수 있습니다. 전체 카탈로그와 ThinkStation P8(48 GB) 플래그십 모델 목록은 **[setup/README_COMFY_3D_MODELS.md](setup/README_COMFY_3D_MODELS.md)** 및 **[setup/manifest_3d_models.json](setup/manifest_3d_models.json)**을 참고하세요.
+
+```powershell
+# 모델 원클릭 다운로드 (8GB 빠른 세트: MoGe-2 + TripoSplat / P8 48GB 전체: TRELLIS.2·Pixal3D·Hunyuan3D·UltraTex·Wan 2.2 14B 등)
+powershell -ExecutionPolicy Bypass -File .\setup\install_comfy_3d_models.ps1 -ComfyDir D:\ComfyUI -Profile rtx3070_8gb_quick
+powershell -ExecutionPolicy Bypass -File .\setup\install_comfy_3d_models.ps1 -ComfyDir D:\ComfyUI -Profile p8_48gb
+
+# 실행 예시 (CLI)
+python -m bt comfy 3d --take captures/zed_live_test --model moge2                  # 8GB: 단일 RGB -> 메트릭 3D GLB + 깊이/법선 (<5초)
+python -m bt comfy 3d --take captures/demo --model triposplat --views 12           # 8GB: 단일 이미지 -> 262K 3DGS .ply + 360° 12시점
+python -m bt comfy 3d --take captures/ring4 --model hunyuan3d-mv                   # P8 48GB: 4×ZED 2i 링 -> 3D GLB 메시
+```
+
 - 서버 없이 입력 이미지와 워크플로 JSON만 만들려면 `--dry-run`을 붙입니다. inpaint는 간단한 로컬 채우기 결과를 함께 만들어 뷰어에서 볼 수 있습니다. sv3d의 dry-run은 입력만 만듭니다.
 - SV3D 모델 종류(`sv3d_u` / `sv3d_p`)는 파일 이름에서 자동으로 판단합니다(`--variant u|p`로 지정 가능). 시점별 각도 매핑이 모델마다 달라서 필요합니다.
   SV3D의 회전 방향은 아직 실제 결과로 확인하지 못했습니다(HANDOFF.md 참고).
-- ComfyUI 화면에서 직접 열어 보려면 `python -m bt comfy dump-workflows`를 실행한 뒤 `comfy/workflows/*.json`을 ComfyUI 창에 끌어다 놓습니다.
+- ComfyUI 화면에서 직접 열어 보려면 `python -m bt comfy dump-workflows`를 실행한 뒤 `comfy/workflows/*.json`(`inpaint_api.json`, `lama_inpaint_api.json`, `flux_fill_api.json`, `sv3d_api.json`, `moge_3d_api.json`, `triposplat_3dgs_api.json`, `hunyuan3d_mv_api.json`)을 ComfyUI 창에 끌어다 놓습니다.
 - 결과는 `<take>/bullet/inpaint/`, `<take>/bullet/sv3d/`에 저장됩니다. `export-web`을 **다시 실행하면** 뷰어 AI 패널에 표시됩니다.
-- 사용하는 노드는 모두 **ComfyUI 기본 노드**입니다(커스텀 노드 불필요).
-- **실제 ComfyUI 0.46 서버로 확인함**: 노드, 입력 이름, 링크 타입이 서버 정의와 모두 일치하고, 업로드 → 실행 → 결과 다운로드도 정상입니다. 이미지 생성 품질은 모델이 아직 없어 확인하지 못했습니다.
+- `sd15`, `flux-fill`, `sv3d`는 모두 **ComfyUI 기본 노드**만 사용하며, `lama`는 `Acly/comfyui-inpaint-nodes`를 사용합니다.
+- **실제 `D:\ComfyUI` 0.46.0 서버(Python 3.11.8, `torch 2.14.1+cu130`, RTX 3070 8GB) 검증 완료**:
+  - 7개 API 워크플로(`sd15`, `lama`, `flux-fill`, `sv3d`, `moge2`, `triposplat`, `hunyuan3d-mv`) 전부 실서버 `GET /object_info` 스키마·링크 검증 통과.
+  - **`--backend auto` → `lama` 실생성 통과**: `captures/demo` 5시점 ~11.2초, 실촬영 `captures/zed_live_test` 5시점 **8.91초**(원거리 쉘 + `--outside fill` 적용 후 `yaw=0°` 마스크 0.0%·깊이 결손 26.8% 원본 RGB 선명 유지, `yaw=-30°` AI 마스크 4.3%·벽면 플라잉 픽셀 점 0건·환각 객체 0건 육안 확인).
+  - **`--backend sd15` 실생성 통과 (새 마스크 정책 적용)**: `captures/demo` 5시점 **43.33초** — `yaw=0°` 마스크 0.0%(AI 생략, 하늘 1px halo 0건), `yaw=±30°` AI 마스크 **4.5~4.7%**(피사체 뒤 실제 가림 구멍만 AI가 채움, 화각 밖 환각 물체 0건 육안 확인).
+  - **`bt comfy 3d --model moge2` 실생성 통과**: 실촬영 `captures/zed_live_test` 프레임 → **4.84초**, 2.96 MB 텍스처 `.glb` + 고밀도 깊이·법선 맵 생성(ZED 스테레오 결손 영역까지 복원).
+  - **`bt comfy 3d --model triposplat` 실생성 통과**: `captures/demo` 단일 프레임 + BiRefNet → **43.07초**(8GB OOM 없음), **262,144개 가우시안 `.ply`(17.83 MB)** + 360° 12시점 렌더(`triposplat_360.mp4`) 생성·육안 확인.
+  - P8 48GB 전용 모델(`hunyuan3d-mv`, `hunyuan3d-2.1`, `trellis2/pixal3d`, `ultratex`, `wan22_camera_14b`, `flux_fill_dev`, `sv3d`)은 [setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)로 원클릭 설치 가능.
 
 ## 4. 언리얼 엔진
 
-**준비**: UE 5.3 이상(5.1~5.6 호환을 목표로 작성). *Python Editor Script Plugin*을 켭니다. glTF 가져오기(Interchange)는 기본으로 켜져 있습니다.
+**준비**: UE 5.3 이상(5.1~5.8 호환). 필수 내장 플러그인: *Python Editor Script Plugin*, *Editor Scripting Utilities*, *Sequencer Scripting*, *Movie Render Queue*(`MovieRenderPipeline`). glTF 가져오기(Interchange)는 기본으로 켜져 있습니다.
+
+> **개발 PC 프로젝트 플러그인 구성 (`D:\UnrealProjects58\ZedBulletTime`, UE 5.8.4)**
+> - 활성화 완료(내장): `PythonScriptPlugin`, `EditorScriptingUtilities`, `SequencerScripting`, `Interchange`, `MovieRenderPipeline`, `LiveLink`, `LiveLinkCamera`, `LidarPointCloud`.
+> - 설치·검증 완료(커스텀):
+>   - `Plugins/ZEDLiveLink` (UE 5.8.4용 직접 빌드·탑재, 66개 에셋 로드, 오류 0)
+>   - `Plugins/Stereolabs` (`stereolabs/zed-UE5` v5.6.0, CUDA 13.0 + ZED SDK 5.6.1 연동으로 UE 5.8.4 전 타깃 빌드·탑재, 292개 에셋 및 `SlCameraProxy`/`ZEDCamera`/`SpatialMappingManager` 클래스 로드 검증 완료)
 
 ```powershell
 python -m bt export-unreal --take captures/take01 --stride 2
@@ -150,10 +214,48 @@ py "C:/경로/zed-bullet-time/unreal/import_bullet_time.py" "C:/경로/zed-bulle
 
 - 결과는 `/Game/BulletTime/<take>/`에 만들어집니다. 프레임별 메시와 **`LS_BulletTime_<take>` 레벨 시퀀스**가 생깁니다.
   시퀀스에는 프레임 가시성 트랙, 궤도 시네 카메라, 카메라 컷, 스켈레톤 관절 구가 들어 있습니다.
-- Sequencer에서 재생하고, Movie Render Queue로 영상을 뽑습니다.
+- **UE5 마네킹 자동 리타게팅**(`bt/body_retarget.py`): 테이크에 스켈레톤(`BODY_38` / `BODY_34` / `BODY_18` / `MOCK_16`)이 있고 프로젝트에 마네킹 에셋(`SKM_Manny_Simple`, `SKM_ZED_Manny` 등, `BT_MANNEQUIN` 환경변수로 지정 가능, `BT_MANNEQUIN=none`으로 비활성화)이 있으면 **`AS_BulletTime_<take>` `AnimSequence`**(18개 주요 본 트랙)를 베이크하고 `BT_<take>_Mannequin` 액터를 시퀀스에 자동 바인딩합니다.
+- **Movie Render Queue(MRQ) 자동 렌더**(`unreal/render_bullet_time.py`):
+  - 에디터 내 PIE 렌더: `py "C:/경로/zed-bullet-time/unreal/render_bullet_time.py" "C:/경로/manifest.json" "D:/out"`
+  - CLI/GPU 헤드리스 렌더: `BT_RENDER_MODE=save_queue`로 `MRQ_BulletTime_<take>` 큐 에셋을 저장한 뒤, `UnrealEditor-Cmd.exe <Project>.uproject <Level> -game -MoviePipelineConfig="/Game/BulletTime/<take>/MRQ_BulletTime_<take>.MRQ_BulletTime_<take>" -unattended -windowed -resx=1280 -resy=720`로 PNG/EXR 시퀀스 출력 (`BT_RENDER_RES`, `BT_RENDER_FORMAT=png|exr`, `BT_RENDER_FRAMES=start:end` 지원).
 - 다시 실행하면 같은 테이크의 이전 액터와 시퀀스를 교체합니다.
-- **UE 5.8.4에서 실제로 확인함**(테스트 프로젝트 `D:\UnrealProjects58\ZedBulletTime`): GLB 60개 임포트(약 106초), 149프레임 시퀀스 생성,
-  메시와 카메라 좌표 정렬 오차 0.0 cm. 같은 검사를 다시 하려면 `tools/ue_smoke.py`를 씁니다. `-ExecutePythonScript`로 실행하면 검사만 하고 에디터가 바로 닫히고, 에디터 안에서 `py`로 실행하면 스크린샷까지 찍습니다.
+- **CineCamera 주점(`cx, cy`) 센서 오프셋 자동 반영**: UE 5.4+ `CameraFilmbackSettings.sensor_{horizontal,vertical}_offset`으로 실제 ZED 카메라의 비대칭 주점을 정밀 재현합니다(UE 5.8.4 `MinimalViewInfo.calculate_projection_matrix` 부호 규약 실측 검증 완료).
+- **UE 5.8.4에서 실제로 확인함**(테스트 프로젝트 `D:\UnrealProjects58\ZedBulletTime`):
+  - 합성 `demo`: GLB 60개 임포트, 149프레임 시퀀스, 메시·카메라 정렬 오차 0.0 cm, `AS_BulletTime_demo` 마네킹 리타게팅(18본, 점프 +45.0 cm), MRQ 실GPU PNG 렌더(서 있는 구간 5장 + 점프·회전 3장) 육안 검증.
+  - **실물 ZED 2i 촬영본(`zed_live_test`)**: 실측 주점 오프셋(`0.655 mm`, `0.115 mm`) 반영 임포트 + **MRQ 실GPU 1280×720 PNG 렌더(3장) 육안 검증 완료**.
+
+## 5. 4DGS / 3DGS 출력 (`export-gs`)
+
+RGB-D 프레임에서 깊이 법선 기반 이방성(anisotropic) 가우시안 디스크를 계산해 표준 바이너리 리틀엔디안 **3DGS `.ply` 시퀀스**(17×`float32`: `x..z, nx..nz, f_dc_0..2, opacity, scale_0..2, rot_0..3`)와 불릿타임 `manifest.json`, 그리고 Nerfstudio/4DGS 학습기용 `transforms.json`을 내보냅니다.
+
+```powershell
+python -m bt export-gs --take captures/demo --stride 1 --format 4dgs
+```
+
+| 하고 싶은 것 | 옵션 |
+|---|---|
+| 3DGS PLY 시퀀스만 출력(`transforms.json` 생략) | `--format 3dgs` |
+| 피사체 매트 영역만 스플랫 추출 | `--matte-only` |
+| 해상도/프레임 간격 조절 | `--stride 2 --every 2` |
+| 스플랫 크기·두께·불투명도 조절 | `--scale-mult 0.75 --normal-scale 0.15 --opacity 0.95` |
+
+- 출력 위치: `<take>/gs/` (`frames/frame_000000.ply`, `manifest.json`, `transforms.json`). `captures/demo`(~18.4만 스플랫/프레임)와 `captures/ring4`(4대 합산 ~73.5만 스플랫/프레임)에서 정상 출력·법선/쿼터니언 정합 검증 완료.
+
+## 6. 영상 / GIF 바로 내보내기 (`export-video`)
+
+테이크 전체 불릿타임(점구름 또는 AI 보간 회전), ComfyUI 인페인트 전후 비교, 언리얼 MRQ PNG 시퀀스를 **H.264 `.mp4` / `.webm`**(FFmpeg 사용) 또는 **`.gif` / `.webp`**(Pillow 내장, FFmpeg 불필요)로 바로 인코딩합니다.
+
+```powershell
+# 1) 테이크 전체 불릿타임 (pre → 정지 회전 → post; --use-ai 붙이면 정지 구간을 bullet/inpaint 뷰로 보간)
+python -m bt export-video --take captures/zed_live_test --use-ai --out captures/zed_live_test/bullet_ai.mp4
+
+# 2) AI 인페인트 전후 비교(원본 렌더 | AI 결과) 왕복 부메랑 영상 / GIF
+python -m bt export-video --take captures/zed_live_test --source inpaint --boomerang --compare --out compare.mp4
+python -m bt export-video --take captures/zed_live_test --source inpaint --boomerang --compare --width 640 --out compare.gif
+
+# 3) 언리얼 MRQ 렌더링 PNG 폴더 → MP4 변환
+python -m bt export-video --frames-dir D:/UnrealProjects58/ZedBulletTime/Saved/MovieRenders/zed_live_smoke --fps 15 --out ue_mrq.mp4
+```
 
 ## 테이크 데이터 형식
 
@@ -164,7 +266,7 @@ captures/<take>/
   cam0/000000_depth.png     깊이 (16-bit, mm, 0 = 무효)
   cam0/000000_mask.png      피사체 매트 (선택)
   bodies/000000.json        스켈레톤 관절 (월드 좌표 m, 선택)
-  web/  bullet/  unreal/    각 단계의 출력
+  web/ bullet/ unreal/ gs/  각 단계의 출력
 ```
 
 좌표 규약(카메라 = OpenCV, 월드 = 오른손 Y-up, 미터)은 [DESIGN.md](DESIGN.md)에 있습니다.
@@ -210,36 +312,44 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 - **카메라 한 대**: ±30°를 넘으면 뒷면이 비고, 그 부분은 AI가 추측해서 그립니다. 진짜 360°는 ④(여러 대)가 필요합니다.
 - **동기화**: ZED 2i 여러 대는 하드웨어 동기화가 없어 약 1프레임 오차가 생길 수 있습니다.
 - **속도**: RT 360은 15~20초 안에 나오지만, 이 프로토타입은 PNG 저장 후 오프라인으로 처리합니다(인페인트는 시점당 수 초~수십 초).
-- **실물 미검증**: ZED 2i 실제 촬영(SDK 미설치), SV3D(모델 미설치).
-- **AI 채우기 품질**: SD1.5는 원래 화각 밖의 넓은 빈 영역에 엉뚱한 물체를 그립니다. 마스크를 피사체 주변 구멍으로 제한하고, P8에서 FLUX.1 Fill로 바꾸는 것이 다음 과제입니다. 아래 검증 현황 표를 참고하세요.
-- 다음 후보: 4D Gaussian Splatting 출력, ZED 언리얼 플러그인 Live Link로 실시간 미리보기, 바디 트래킹을 UE 마네킹에 리타게팅,
-  MV-Performer류 다시점 생성 모델.
+- **실물 미검증**: ZED 2i USB 3.0 고해상도(HD720/HD1080) 촬영(현재 USB 2.0 케이블 폴백 → `VGA 15fps`만 실검증 완료), SV3D(모델 미설치).
+- **AI 채우기 품질**: 원거리 쉘 + 화각 커버리지 정책(`--outside fill`) + 배경 연장 프롬프트 개선으로 SD1.5/LaMa의 화각 밖 환각 문제를 해결했습니다(실물 GPU 검증 완료). ThinkStation P8(48GB)에서는 `FLUX.1 Fill [dev]`와 `TRELLIS.2`/`Hunyuan3D` 등 대형 로컬 3D 모델로 추가 고품질화가 가능합니다. 아래 검증 현황 표를 참고하세요.
+- 다음 후보: 실물 ZED 2i 촬영 후 전 단계 재검증, `zed-UE5` Live Link 실시간 프리뷰, 4DGS 학습기(gsplat/4DGaussians) 연동, MV-Performer류 다시점 생성 모델.
 
 ## 검증 현황 (2026-12-18 기준, 이 표는 실제 검증이 늘어날 때마다 갱신)
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
-| 코어와 전체 파이프라인 | ✅ | pytest 119개, node 20개 (`python tools/handoff.py check`) |
-| 브라우저 뷰어 | ✅ | 앱 내장 Chromium에서 1대와 4대 테이크, 불릿타임, 스켈레톤, AI 패널, 콘솔 오류 없음 |
-| **언리얼 5.8.4** | ✅ | 새 프로젝트에서 실제 에디터 실행: 임포트, 시퀀스, 축 매핑 오차 0.0 cm, 카메라 키 오차 6e-6, 가시성 트랙 정상 |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 185개 + `node` 20개 통과, Python 3.8 AST 통과) |
+| 환경 진단·USB 2.0 폴백 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·ZED 2i USB 2.0 폴백 허브 감지 + 실물 ZED 2i `--usb2-fallback` (`HD720→VGA@15`) 5프레임 실촬영 통과 |
+| 멀티 ZED 성능 (`capture_zed.py`) | ✅ | pytest 53개 통과 + **실물 ZED 2i에서 `--stream-save`·`--matte auto-fixed`·`--body BODY_38`·`--usb2-fallback` 실검증 통과** |
+| **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 5개 통과 + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |
+| **4DGS / 3DGS 출력 (`export-gs`)** | ✅ | pytest 12개 통과 + `demo`(18.4만)·`ring4`(73.5만)·실물 `zed_live_test`(36 MB) PLY/`transforms.json` 검증 통과 |
+| 브라우저 뷰어 (`viewer/` + `bt view`) | ✅ | `bt view` 로컬 서버 + 실제 브라우저 검증: 실물 ZED 2i 30프레임 + LaMa 9시점, 실시간 깊이 클리핑, AI 원본/마스크 비교, 3D 시점 연동, REC 버튼, 콘솔 오류 0건 |
+| **언리얼 5.8.4 (임포트·오프셋·마네킹·MRQ·ZED)** | ✅ | `D:\UnrealProjects58\ZedBulletTime` 실제 에디터 실행: 합성 `demo` 마네킹+MRQ + **실물 ZED 2i(`zed_live_test`) 주점 오프셋 반영 임포트 + MRQ 1280×720 실GPU PNG 렌더 육안 검증**, `ZEDLiveLink`(66에셋) + `Stereolabs zed-UE5 v5.6.0`(292에셋) 빌드·로드 |
 | glTF 규격 | ✅ | Khronos 공식 glTF Validator: 오류 0, 경고 0 (1대와 4대 GLB 모두) |
-| **ComfyUI 인페인트 생성** | ✅ | 실제 0.46 서버, RTX 3070, `sd-v1-5-inpainting.ckpt`: 5개 시점 28초. 피사체 뒤 구멍은 자연스럽게 채움. 원래 화각 밖의 큰 영역은 SD1.5가 엉뚱한 물체를 그려 넣음(개선 과제) |
-| ComfyUI SV3D | ⏳ | `sv3d_u/p` 모델 미설치(라이선스 동의 필요) |
-| Python 3.8 호환 | ✅ | vermin: 최소 요구 버전 3.8 |
-| **ZED 2i 실제 촬영** | ⏳ | 카메라는 USB로 인식됨. ZED SDK가 없어 가짜 pyzed로만 테스트함 |
+| **ComfyUI 멀티 백엔드 & 마스크 정책 (`auto`/`sd15`/`lama`/`flux-fill`)** | ✅ | `D:\ComfyUI` 0.46.0 실서버: 4종 워크플로 스키마 통과 + 원거리 쉘·화각 커버리지(`--outside fill`)·1px halo 수정 실검증: **`sd15`(`demo` 5시점 43.3초, `yaw=0` 0% / `±30°` 4.5~4.7%, 환각 0건)** · **`--backend auto`→`lama`(`zed_live_test` 5시점 8.9초, 결손 26.8% 원본 RGB 보존, 플라잉 픽셀 0건)**. `flux-fill`은 P8 48GB 모델 배치 후 즉시 실행 가능 |
+| **ComfyUI 네이티브 3D 재구성 (`bt comfy 3d`)** | ✅ | `D:\ComfyUI` 0.46.0 RTX 3070 8GB 실생성 통과: **MoGe-2**(`zed_live_test` → 2.96 MB `.glb` + 깊이/법선, **4.84초**), **TripoSplat 3DGS + BiRefNet**(`demo` → 262K `.ply` 17.83 MB + 360° 12시점, **43.07초**), **Hunyuan3D 2.0 MV** 실서버 스키마 검증 + P8 48GB 3D 모델 원클릭 키트([setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)) 준비 완료 |
+| ComfyUI SV3D | ⏳ | `sv3d_u/p` 모델 미설치(HF 라이선스 동의 필요) |
+| Python 3.8~3.15 호환 | ✅ | Python 3.8 AST 통과 · ZED SDK 5.6.1 + `pyzed 5.6` Python 3.15.2(`C:\Users\MFC\venvs\zed-bt`) 실구동 검증 완료 |
+| **ZED 2i 실제 촬영** | ✅ | **CUDA 13.0.88 + ZED SDK 5.6.1 + `pyzed 5.6` 실촬영 통과**(`S/N 37719865`, 4mm 렌즈 `HFOV 68.5°`, `NEURAL` 깊이 + `BODY_38` + `--stream-save` → 웹·4DGS·LaMa·UE5 MRQ 전 단계 통과; USB 3.0 케이블 교체 시 HD720/1080 가능) |
 
 ## 폴더 구조
 
 ```
 bt/            파이프라인 (python -m bt ...)
   bundle.py geometry.py timeline.py matte.py mock_capture.py   ← 코어
-  capture_zed.py                                               ← ZED 2i
-  comfy_client.py comfy_workflows.py comfy_stage.py            ← ComfyUI
-  export_web.py                                                ← 브라우저 뷰어용
-  gltf.py export_unreal.py                                     ← 언리얼용
+  doctor.py                                                    ← PC 환경·GPU·ZED USB·ComfyUI·UE5·FFmpeg 진단
+  capture_zed.py                                               ← ZED 2i (병렬 grab, 스트리밍 저장, 멀티 SVO, USB 2.0 폴백)
+  comfy_client.py comfy_workflows.py comfy_stage.py            ← ComfyUI (auto/lama/sd15/flux-fill/sv3d/3d, far-shell·커버리지 마스크)
+  export_web.py preview.py                                     ← 브라우저 뷰어용 데이터 + 로컬 미리보기 서버 (bt view)
+  export_video.py                                              ← 불릿타임·AI 비교·MRQ PNG → MP4/WebM/GIF/WebP 출력
+  gltf.py body_retarget.py export_unreal.py                    ← 언리얼 + 마네킹 리타게팅용
+  export_gs.py                                                 ← 3DGS / 4DGS PLY + transforms.json 출력
 viewer/        WebGL2 불릿타임 뷰어 (외부 라이브러리 없음)
-unreal/        언리얼 에디터용 파이썬 스크립트
+unreal/        언리얼 에디터용 파이썬 스크립트 (import_bullet_time.py, render_bullet_time.py)
 comfy/workflows/  ComfyUI API 형식 워크플로 JSON
 tests/         pytest + node 테스트, 가짜 pyzed/ComfyUI/unreal
+setup/         ThinkStation P8 원클릭 설치 키트 (CUDA·ZED SDK·pyzed·ComfyUI·UE 5.8 패치/빌드)
 tools/         인수인계 도구(handoff.py), 언리얼 실제 검증 스크립트(ue_smoke.py)
 ```

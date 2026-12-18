@@ -1,0 +1,69 @@
+{
+  "1": {
+    "class_type": "INPAINT_LoadInpaintModel",
+    "inputs": {
+      "model_name": "big-lama.pt"
+    },
+    "_meta": {
+      "title": "Load LaMa/MAT inpaint model"
+    }
+  },
+  "2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "bt_input.png"
+    },
+    "_meta": {
+      "title": "Novel view (alpha 0 = hole)"
+    }
+  },
+  "3": {
+    "class_type": "INPAINT_ExpandMask",
+    "inputs": {
+      "mask": [
+        "2",
+        1
+      ],
+      "grow": 4,
+      "blur": 0,
+      "blur_type": "gaussian"
+    },
+    "_meta": {
+      "title": "Expand hole mask"
+    }
+  },
+  "4": {
+    "class_type": "INPAINT_InpaintWithModel",
+    "inputs": {
+      "inpaint_model": [
+        "1",
+        0
+      ],
+      "image": [
+        "2",
+        0
+      ],
+      "mask": [
+        "3",
+        0
+      ],
+      "seed": 1234
+    },
+    "_meta": {
+      "title": "LaMa inpaint"
+    }
+  },
+  "5": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "4",
+        0
+      ],
+      "filename_prefix": "bt_lama"
+    },
+    "_meta": {
+      "title": "Save"
+    }
+  }
+}

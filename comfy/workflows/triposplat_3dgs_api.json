@@ -1,0 +1,219 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "triposplat_fp16.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load TripoSplat diffusion"
+    }
+  },
+  "2": {
+    "class_type": "CLIPVisionLoader",
+    "inputs": {
+      "clip_name": "dino_v3_vit_h.safetensors"
+    },
+    "_meta": {
+      "title": "Load DINOv3 ViT-H"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    },
+    "_meta": {
+      "title": "Load Flux2 VAE"
+    }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "triposplat_vae_decoder_fp16.safetensors"
+    },
+    "_meta": {
+      "title": "Load TripoSplat decoder"
+    }
+  },
+  "5": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "bt_input.png"
+    },
+    "_meta": {
+      "title": "Subject image"
+    }
+  },
+  "6": {
+    "class_type": "LoadBackgroundRemovalModel",
+    "inputs": {
+      "bg_removal_name": "birefnet.safetensors"
+    },
+    "_meta": {
+      "title": "Load BiRefNet"
+    }
+  },
+  "7": {
+    "class_type": "RemoveBackground",
+    "inputs": {
+      "bg_removal_model": [
+        "6",
+        0
+      ],
+      "image": [
+        "5",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Remove background"
+    }
+  },
+  "8": {
+    "class_type": "TripoSplatPreprocessImage",
+    "inputs": {
+      "image": [
+        "5",
+        0
+      ],
+      "mask": [
+        "7",
+        0
+      ],
+      "erode_radius": 1,
+      "size": 1024
+    },
+    "_meta": {
+      "title": "Preprocess subject"
+    }
+  },
+  "9": {
+    "class_type": "TripoSplatConditioning",
+    "inputs": {
+      "clip_vision": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "image": [
+        "8",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "TripoSplat conditioning"
+    }
+  },
+  "10": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "seed": 1234,
+      "steps": 20,
+      "cfg": 3.0,
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "simple",
+      "positive": [
+        "9",
+        0
+      ],
+      "negative": [
+        "9",
+        1
+      ],
+      "latent_image": [
+        "9",
+        2
+      ],
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "Sample 3DGS latent"
+    }
+  },
+  "11": {
+    "class_type": "VAEDecodeTripoSplat",
+    "inputs": {
+      "samples": [
+        "10",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ],
+      "num_gaussians": 262144,
+      "seed": 1234
+    },
+    "_meta": {
+      "title": "Decode 3D Gaussian Splat"
+    }
+  },
+  "12": {
+    "class_type": "SplatToFile3D",
+    "inputs": {
+      "splat": [
+        "11",
+        0
+      ],
+      "format": "ply"
+    },
+    "_meta": {
+      "title": "Serialize 3DGS"
+    }
+  },
+  "13": {
+    "class_type": "SaveGLB",
+    "inputs": {
+      "mesh": [
+        "12",
+        0
+      ],
+      "filename_prefix": "bt_triposplat"
+    },
+    "_meta": {
+      "title": "Save 3DGS file"
+    }
+  },
+  "14": {
+    "class_type": "RenderSplat",
+    "inputs": {
+      "splat": [
+        "11",
+        0
+      ],
+      "width": 512,
+      "height": 512,
+      "frames": 12,
+      "splat_scale": 1.0,
+      "sharpen": 2.0,
+      "headlight_shading": 0.0,
+      "opacity_threshold": 0.0,
+      "render_style": "color",
+      "background": "#141822"
+    },
+    "_meta": {
+      "title": "Render 360 orbit"
+    }
+  },
+  "15": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "14",
+        0
+      ],
+      "filename_prefix": "bt_triposplat_orbit"
+    },
+    "_meta": {
+      "title": "Save 360 orbit views"
+    }
+  }
+}

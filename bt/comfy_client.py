@@ -285,15 +285,20 @@ class ComfyClient:
             time.sleep(poll)
 
     @staticmethod
-    def output_images(history_entry: Dict[str, Any]) -> List[Dict[str, str]]:
+    def output_files(history_entry: Dict[str, Any], key: str = "images") -> List[Dict[str, str]]:
         out: List[Dict[str, str]] = []
         outputs = history_entry.get("outputs") or {}
         for nid in sorted(outputs, key=lambda k: (len(str(k)), str(k))):
-            for img in (outputs[nid] or {}).get("images", []) or []:
-                out.append({"filename": str(img.get("filename", "")),
-                            "subfolder": str(img.get("subfolder", "") or ""),
-                            "type": str(img.get("type", "output") or "output")})
+            for item in (outputs[nid] or {}).get(key, []) or []:
+                if isinstance(item, dict) and item.get("filename"):
+                    out.append({"filename": str(item.get("filename", "")),
+                                "subfolder": str(item.get("subfolder", "") or ""),
+                                "type": str(item.get("type", "output") or "output")})
         return out
+
+    @classmethod
+    def output_images(cls, history_entry: Dict[str, Any]) -> List[Dict[str, str]]:
+        return cls.output_files(history_entry, "images")
 
     def download(self, img: Dict[str, str]) -> bytes:
         q = urllib.parse.urlencode({"filename": img["filename"], "subfolder": img.get("subfolder", ""),
@@ -313,6 +318,18 @@ class ComfyClient:
             raise ComfyError("ComfyUI finished prompt %s but it produced no images" % pid)
         return [self.download(img) for img in images]
 
+    def run_outputs(self, workflow: Dict[str, Any], timeout_s: float = 600) -> Dict[str, List[Dict[str, Any]]]:
+        """Queue ``workflow``, wait for it, and download both ``images`` and ``3d`` outputs."""
+        pid = self.queue_prompt(workflow)
+        entry = self.wait(pid, timeout_s=timeout_s)
+        out: Dict[str, List[Dict[str, Any]]] = {"images": [], "3d": []}
+        for key in ("images", "3d"):
+            for item in self.output_files(entry, key):
+                out[key].append({"filename": item["filename"], "bytes": self.download(item)})
+        if not out["images"] and not out["3d"]:
+            raise ComfyError("ComfyUI finished prompt %s but it produced no image or 3D outputs" % pid)
+        return out
+
     # --------------------------------------------------------------- checks
     def check_nodes(self, workflow: Dict[str, Any]) -> None:
         available = self.object_info()
@@ -322,6 +339,20 @@ class ComfyClient:
                 "ComfyUI at %s is missing node type(s): %s. Update ComfyUI (git pull, or ComfyUI-Manager > "
                 "Update ComfyUI) or install the custom nodes that provide them."
                 % (self.base_url, ", ".join(missing)))
+
+    _MODEL_DIRS = {
+        "CheckpointLoaderSimple": "ComfyUI/models/checkpoints/",
+        "ImageOnlyCheckpointLoader": "ComfyUI/models/checkpoints/",
+        "INPAINT_LoadInpaintModel": "ComfyUI/models/inpaint/",
+        "UNETLoader": "ComfyUI/models/diffusion_models/",
+        "DualCLIPLoader": "ComfyUI/models/text_encoders/",
+        "VAELoader": "ComfyUI/models/vae/",
+        "CLIPVisionLoader": "ComfyUI/models/clip_vision/",
+        "LoadMoGeModel": "ComfyUI/models/geometry_estimation/",
+        "LoadDA3Model": "ComfyUI/models/geometry_estimation/",
+        "LoadBackgroundRemovalModel": "ComfyUI/models/background_removal/",
+        "SAM3DBody_Loader": "ComfyUI/models/detection/",
+    }
 
     def check_model(self, loader_class: str, input_name: str, model_name: str) -> str:
         """Ensure ``model_name`` is installed for ``loader_class``; returns the exact name to use.
@@ -344,8 +375,9 @@ class ComfyClient:
         if len(same) == 1:
             return same[0]
         avail = ", ".join(options) if options else "(none installed)"
+        model_dir = self._MODEL_DIRS.get(loader_class, "ComfyUI/models/")
         raise ComfyError(
             "model '%s' is not installed in ComfyUI (%s.%s). Available: %s.\n"
-            "Download it into ComfyUI/models/checkpoints/ (then refresh/restart ComfyUI) or pass --ckpt NAME."
-            % (model_name, loader_class, input_name, avail))
+            "Download it into %s (then refresh/restart ComfyUI) or pass --ckpt NAME."
+            % (model_name, loader_class, input_name, avail, model_dir))
 

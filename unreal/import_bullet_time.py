@@ -1,6 +1,6 @@
 """Build a bullet-time Level Sequence from a zed-bullet-time Unreal export.
 
-Runs INSIDE the Unreal Editor (target UE 5.3+, written to also work on 5.1-5.6) with
+Runs INSIDE the Unreal Editor (target UE 5.3+, verified on UE 5.8.4) with
 the "Python Editor Script Plugin" enabled (Edit > Plugins). Produce the input with
 
     python -m bt export-unreal --take captures/demo
@@ -15,17 +15,19 @@ Steps: (1) import every frame GLB as a StaticMesh, (2) spawn one StaticMeshActor
 frame at the origin (vertices are already world-space), (3) create LS_BulletTime_<take>,
 (4) visibility track per frame actor (visible exactly while the plan shows it),
 (5) CineCameraActor keyed on every plan frame + camera cut track, (6) optional
-skeleton joints as small spheres, (7) save and open in Sequencer.
+skeleton joints as small spheres, (7) optional UE5 Mannequin AnimSequence retargeting
+(set BT_MANNEQUIN=<asset_path|none> to override/disable), (8) save and open in Sequencer.
 
 All coordinates arrive pre-converted to Unreal space (cm, FRotator degrees) in the
 manifest -- this script does no coordinate math. Re-running replaces the take's
 actors and the sequence's contents (the LevelSequence asset itself is reused).
 
 API notes ("verified:" comments) were checked against Epic's Python API reference
-(dev.epicgames.com/documentation/en-us/unreal-engine/python-api, versions 5.1-5.7) and
+(dev.epicgames.com/documentation/en-us/unreal-engine/python-api, versions 5.1-5.8) and
 the engine's C++ sources (SequencerScripting, MovieSceneTracks, AssetTools,
-PythonScriptPlugin).
+PythonScriptPlugin, AnimationBlueprintLibrary, SkeletonModifier).
 """
+import importlib.util
 import json
 import os
 import sys
@@ -38,6 +40,11 @@ MANIFEST = r""  # optional: absolute path of <take>/unreal/manifest.json
 SPHERE_MESH = "/Engine/BasicShapes/Sphere.Sphere"  # 100 cm diameter
 JOINT_SCALE = 0.06
 HIDDEN_SCALE = 0.0001  # "invisible" joint (keypoint missing in that frame)
+MANNEQUIN_CANDIDATES = (
+    "/ZEDLiveLink/Assets/Mannequin/Mesh/Manny/SKM_Manny_Simple",
+    "/ZEDLiveLink/Assets/Mannequin/Mesh/ZED_Manny/SKM_ZED_Manny",
+    "/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple",
+)
 # verified: MovieScene3DTransformSection.cpp channel names/order ("Rotation.X" = Roll,
 # "Rotation.Y" = Pitch, "Rotation.Z" = Yaw); the scripting channel_name is that name.
 TRANSFORM_CHANNELS = ["Location.X", "Location.Y", "Location.Z",
@@ -71,6 +78,29 @@ def _first(*fns):
 
 def _vec(xyz):
     return unreal.Vector(float(xyz[0]), float(xyz[1]), float(xyz[2]))
+
+
+def _quat(xyzw):
+    return unreal.Quat(float(xyzw[0]), float(xyzw[1]), float(xyzw[2]), float(xyzw[3]))
+
+
+def _load_body_retarget():
+    """Import pure-stdlib bt/body_retarget.py (works inside UE's embedded Python without numpy)."""
+    try:
+        from bt import body_retarget
+        return body_retarget
+    except Exception:
+        pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    mod_path = os.path.normpath(os.path.join(here, "..", "bt", "body_retarget.py"))
+    if not os.path.isfile(mod_path):
+        return None
+    spec = importlib.util.spec_from_file_location("bt_body_retarget", mod_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _rot(r=None):
@@ -286,7 +316,7 @@ def remove_old_actors(prefix):
     for actor in level_actors():
         try:
             label = actor.get_actor_label()
-            if label.startswith(prefix) and label[len(prefix):].startswith(("Frame_", "Camera", "Joint_")):
+            if label.startswith(prefix) and label[len(prefix):].startswith(("Frame_", "Camera", "Joint_", "Mannequin")):
                 destroy_actor(actor)
                 n += 1
         except Exception as exc:
@@ -385,6 +415,12 @@ def setup_camera(seq, manifest, prefix, folder, n):
                     lambda: comp.get_editor_property("filmback_settings"))
         fb.sensor_width = float(lens["sensor_width_mm"])
         fb.sensor_height = float(lens["sensor_height_mm"])
+        # verified (UE 5.8.4): CameraFilmbackSettings.sensor_{horizontal,vertical}_offset (UE 5.4+)
+        # reproduces off-centre OpenCV principal point (cx, cy); skipped gracefully on UE < 5.4.
+        if "sensor_horizontal_offset_mm" in lens and hasattr(fb, "sensor_horizontal_offset"):
+            fb.sensor_horizontal_offset = float(lens["sensor_horizontal_offset_mm"])
+        if "sensor_vertical_offset_mm" in lens and hasattr(fb, "sensor_vertical_offset"):
+            fb.sensor_vertical_offset = float(lens["sensor_vertical_offset_mm"])
         _first(lambda: comp.set_editor_property("filmback", fb),
                lambda: comp.set_editor_property("filmback_settings", fb))
         ls = comp.get_editor_property("lens_settings")
@@ -452,6 +488,224 @@ def add_skeleton(seq, manifest, prefix, folder, n):
     return actors
 
 
+def _resolve_mannequin_mesh(mannequin_path=None):
+    """Resolve and load a target SkeletalMesh (explicit arg -> BT_MANNEQUIN -> defaults)."""
+    skeletal_mesh_cls = getattr(unreal, "SkeletalMesh", None)
+    if skeletal_mesh_cls is None:
+        return None, None
+    explicit = mannequin_path if mannequin_path is not None else os.environ.get("BT_MANNEQUIN")
+    if explicit is not None:
+        raw = str(explicit).strip()
+        if raw.lower() in ("none", "off", "false", "0"):
+            _log("mannequin retarget disabled via BT_MANNEQUIN=%s" % raw)
+            return None, None
+        if raw:
+            obj = load_asset(raw)
+            if isinstance(obj, skeletal_mesh_cls):
+                return obj, raw
+            _warn("mannequin asset %r could not be loaded as SkeletalMesh; skipping mannequin" % raw)
+            return None, None
+    for cand in MANNEQUIN_CANDIDATES:
+        try:
+            obj = load_asset(cand)
+        except Exception:
+            obj = None
+        if isinstance(obj, skeletal_mesh_cls):
+            return obj, cand
+    _log("no mannequin SkeletalMesh found in project; skipping mannequin retarget")
+    return None, None
+
+
+def read_rest_pose(skeletal_mesh):
+    """Read target skeleton bone hierarchy and local/global rest transforms via SkeletonModifier.
+
+    verified (UE 5.8.4): unreal.SkeletonModifier().set_skeletal_mesh(mesh),
+    get_all_bone_names(), get_parent_name(bone), get_bone_transform(bone, global_).
+    """
+    mod_cls = getattr(unreal, "SkeletonModifier", None)
+    if mod_cls is None:
+        raise RuntimeError("unreal.SkeletonModifier is not available in this Unreal Engine build")
+    mod = mod_cls()
+    if not mod.set_skeletal_mesh(skeletal_mesh):
+        raise RuntimeError("SkeletonModifier.set_skeletal_mesh failed for %s" % skeletal_mesh.get_path_name())
+    order = [str(b) for b in mod.get_all_bone_names()]
+    parents = {}
+    local_xforms = {}
+    global_xforms = {}
+    for b in order:
+        p = str(mod.get_parent_name(b))
+        parents[b] = None if p in ("", "None") else p
+        lt = mod.get_bone_transform(b, False)
+        gt = mod.get_bone_transform(b, True)
+        local_xforms[b] = {
+            "t": [float(lt.translation.x), float(lt.translation.y), float(lt.translation.z)],
+            "q": [float(lt.rotation.x), float(lt.rotation.y), float(lt.rotation.z), float(lt.rotation.w)],
+        }
+        global_xforms[b] = {
+            "t": [float(gt.translation.x), float(gt.translation.y), float(gt.translation.z)],
+            "q": [float(gt.rotation.x), float(gt.rotation.y), float(gt.rotation.z), float(gt.rotation.w)],
+        }
+    return {"order": order, "parents": parents, "local": local_xforms, "global": global_xforms}
+
+
+def create_or_load_anim_sequence(name, content_path, skeletal_mesh):
+    """Create or reuse an AnimSequence asset bound to ``skeletal_mesh``'s Skeleton."""
+    full = "%s/%s" % (content_path, name)
+    skeleton = skeletal_mesh.get_editor_property("skeleton")
+    if unreal.EditorAssetLibrary.does_asset_exist(full):
+        anim = load_asset(full)
+        if not isinstance(anim, unreal.AnimSequence):
+            raise RuntimeError("%s exists but is not an AnimSequence (%s); rename or delete it"
+                               % (full, type(anim).__name__))
+        cur_skel = None
+        try:
+            cur_skel = anim.get_skeleton()
+        except Exception:
+            try:
+                cur_skel = anim.get_editor_property("skeleton")
+            except Exception:
+                cur_skel = None
+        if cur_skel is None or cur_skel == skeleton:
+            return anim
+        unreal.EditorAssetLibrary.delete_asset(full)
+    factory = unreal.AnimSequenceFactory()
+    factory.set_editor_property("target_skeleton", skeleton)
+    try:
+        factory.set_editor_property("preview_skeletal_mesh", skeletal_mesh)
+    except Exception:
+        pass
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    anim = tools.create_asset(name, content_path, unreal.AnimSequence, factory)
+    if anim is None:
+        raise RuntimeError("could not create AnimSequence %s" % full)
+    return anim
+
+
+def add_mannequin(seq, manifest, content_path, prefix, folder, n, mannequin_path=None):
+    """(7) Optional UE5 Mannequin: bake retargeted AnimSequence + bind SkeletalMeshActor.
+
+    Actor sits at a static anchor ``anchor_ue`` (world XY of frame-0 pelvis, ground-aligned
+    Z) with identity rotation; all per-frame pelvis motion (``pelvis_ue - anchor_ue``) and
+    bone rotations are baked into ``AS_BulletTime_<take>`` so there is zero double-counting.
+    Returns ``(actor, anim_sequence_path)`` or ``(None, None)`` when skipped.
+    """
+    bodies = manifest.get("bodies") or {}
+    retarget = bodies.get("retarget") or {}
+    rframes = retarget.get("frames") or {}
+    if not rframes:
+        return None, None
+
+    skeletal_mesh, resolved_path = _resolve_mannequin_mesh(mannequin_path)
+    if skeletal_mesh is None:
+        return None, None
+
+    for req_cls in ("SkeletonModifier", "AnimSequence", "AnimSequenceFactory",
+                    "SkeletalMeshActor", "MovieSceneSkeletalAnimationTrack", "Quat"):
+        if not hasattr(unreal, req_cls):
+            _log("unreal.%s unavailable; skipping mannequin retarget" % req_cls)
+            return None, None
+
+    retarget_mod = _load_body_retarget()
+    if retarget_mod is None:
+        _warn("could not locate bt/body_retarget.py; skipping mannequin retarget")
+        return None, None
+
+    rest_pose = read_rest_pose(skeletal_mesh)
+    cache = retarget_mod.prepare_rest_cache(rest_pose)
+    if "pelvis" not in cache["bone_map"]:
+        _warn("target skeleton %s has no recognizable pelvis bone; skipping mannequin" % resolved_path)
+        return None, None
+
+    plan = manifest["plan"]
+    ordered_keys = sorted(rframes.keys(), key=lambda k: int(k))
+    fallback_rf = rframes[ordered_keys[0]]
+    plan_rframes = []
+    last_rf = fallback_rf
+    for p in plan:
+        cf = str(p["capture_frame"])
+        rf = rframes.get(cf)
+        if rf is not None:
+            last_rf = rf
+        plan_rframes.append(last_rf)
+
+    anchor_ue = retarget_mod.compute_anchor_ue(plan_rframes[0]["pelvis_ue"], rest_pose, rest_cache=cache)
+
+    # Solve every plan frame with continuous quaternion hemispheres
+    per_frame_solved = []
+    prev_quats = {}
+    for rf in plan_rframes:
+        solved = retarget_mod.solve_bone_rotations(
+            rf, rest_pose, anchor_ue=anchor_ue, prev_quats=prev_quats, rest_cache=cache
+        )
+        per_frame_solved.append(solved)
+        for bn, tr in solved.items():
+            prev_quats[bn] = tr["q"]
+
+    if not per_frame_solved or not per_frame_solved[0]:
+        return None, None
+
+    track_bones = [b for b in cache["order"] if b in per_frame_solved[0]]
+    pos_keys = {b: [] for b in track_bones}
+    rot_keys = {b: [] for b in track_bones}
+    scl_keys = {b: [] for b in track_bones}
+    unit_scale = _vec((1.0, 1.0, 1.0))
+
+    # Append a closing key duplicating frame n-1 so n display-rate frame intervals have n+1 keys
+    key_frames = list(per_frame_solved) + [per_frame_solved[-1]]
+    for solved in key_frames:
+        for b in track_bones:
+            tr = solved[b]
+            pos_keys[b].append(_vec(tr["t"]))
+            rot_keys[b].append(_quat(tr["q"]))
+            scl_keys[b].append(unit_scale)
+
+    anim_name = "AS_BulletTime_%s" % manifest["take"]
+    anim = create_or_load_anim_sequence(anim_name, content_path, skeletal_mesh)
+    # verified (UE 5.8.4): AnimSequence.controller -> AnimDataController
+    # open_bracket / remove_all_bone_tracks / set_frame_rate / set_number_of_frames /
+    # add_bone_curve / set_bone_track_keys / close_bracket
+    ctrl = _first(lambda: anim.controller, lambda: anim.get_editor_property("controller"))
+    ctrl.open_bracket("Bake BulletTime Retarget", False)
+    try:
+        ctrl.remove_all_bone_tracks(False)
+        ctrl.set_frame_rate(frame_rate(manifest["fps"]), False)
+        ctrl.set_number_of_frames(unreal.FrameNumber(max(1, int(n))), False)
+        for b in track_bones:
+            _first(lambda bn=b: ctrl.add_bone_curve(bn, False),
+                   lambda bn=b: ctrl.add_bone_track(bn, False))
+            ctrl.set_bone_track_keys(b, pos_keys[b], rot_keys[b], scl_keys[b], False)
+    finally:
+        ctrl.close_bracket(False)
+
+    unreal.EditorAssetLibrary.save_loaded_asset(anim, False)
+    anim_path = "%s/%s" % (content_path, anim_name)
+
+    actor = spawn_from_class(unreal.SkeletalMeshActor, _vec(anchor_ue), _rot())
+    label_actor(actor, prefix + "Mannequin", folder)
+    comp = _first(lambda: actor.skeletal_mesh_component,
+                  lambda: actor.get_editor_property("skeletal_mesh_component"))
+    _first(lambda: comp.set_skeletal_mesh_asset(skeletal_mesh),
+           lambda: comp.set_skeletal_mesh(skeletal_mesh))
+    try:
+        comp.set_bounds_scale(2.0)
+    except Exception:
+        pass
+
+    binding = seq.add_possessable(actor)
+    track = binding.add_track(unreal.MovieSceneSkeletalAnimationTrack)
+    section = new_section(track, 0, n)
+    # verified (UE 5.8.4): MovieSceneSkeletalAnimationSection.params (MovieSceneSkeletalAnimationParams)
+    params = section.get_editor_property("params")
+    params.set_editor_property("animation", anim)
+    try:
+        params.set_editor_property("force_custom_mode", True)
+    except Exception:
+        pass
+    section.set_editor_property("params", params)
+    _log("retargeted mannequin %s -> %s (%d bones, %d frames)" % (resolved_path, anim_path, len(track_bones), n))
+    return actor, anim_path
+
+
 def save_level_if_named():
     try:
         world = _first(lambda: unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world(),
@@ -467,7 +721,7 @@ def save_level_if_named():
 
 
 # ------------------------------------------------------------------ main
-def build(manifest_path):
+def build(manifest_path, mannequin_path=None):
     manifest_path = os.path.abspath(manifest_path)
     if os.path.isdir(manifest_path):
         manifest_path = os.path.join(manifest_path, "manifest.json")
@@ -515,6 +769,7 @@ def build(manifest_path):
         add_visibility(seq, frame_actors[cf], cf, shown, n)
     cam, _ = setup_camera(seq, m, prefix, folder, n)
     joints = add_skeleton(seq, m, prefix, folder, n)
+    mannequin, anim_seq = add_mannequin(seq, m, content, prefix, folder, n, mannequin_path=mannequin_path)
 
     unreal.EditorAssetLibrary.save_loaded_asset(seq, False)
     save_level_if_named()
@@ -523,12 +778,15 @@ def build(manifest_path):
     except Exception as exc:
         _warn("open the sequence manually (%s): %s" % (exc, seq.get_path_name()))
     summary = {"sequence": "%s/%s" % (content, seq_name), "frames": len(frame_actors), "plan_frames": n,
-               "fps": m["fps"], "joints": len(joints), "removed_actors": removed, "camera": cam.get_actor_label()}
+               "fps": m["fps"], "joints": len(joints), "removed_actors": removed, "camera": cam.get_actor_label(),
+               "mannequin": mannequin.get_actor_label() if mannequin is not None else None,
+               "anim_sequence": anim_seq}
     res = m["camera"].get("resolution") or [1920, 1080]
-    _log("done: %s | %d frame meshes, %d output frames @ %s fps, %d skeleton joints, camera %s "
+    mq_note = (", mannequin %s (%s)" % (summary["mannequin"], anim_seq)) if anim_seq else ""
+    _log("done: %s | %d frame meshes, %d output frames @ %s fps, %d skeleton joints%s, camera %s "
          "(removed %d old actors). Render with Movie Render Queue at %dx%d (or same aspect)."
-         % (summary["sequence"], summary["frames"], n, m["fps"], summary["joints"], summary["camera"], removed,
-            res[0], res[1]))
+         % (summary["sequence"], summary["frames"], n, m["fps"], summary["joints"], mq_note, summary["camera"],
+            removed, res[0], res[1]))
     return summary
 
 

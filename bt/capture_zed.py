@@ -5,14 +5,19 @@
     python -m bt capture --out captures/svo01 --svo rec.svo2 --start-frame 120 --frames 90
     python -m bt capture --out captures/replays --replay-buffer 5     # Enter = save the last 5 s
     python -m bt capture --out captures/ring --serials 111,222,333 --calib zed360.json
+    python -m bt capture --out captures/ring --svo c0.svo2,c1.svo2 --calib zed360.json
+    python -m bt capture --out captures/long --seconds 60 --stream-save --matte auto-fixed
 
 Notes
   * ``pyzed`` is imported lazily in ``main`` so the rest of ``bt`` works without the SDK.
-  * Frames stay in memory (RGB uint8 + depth uint16 mm) during capture and are written
-    to PNG afterwards, so PNG encoding never throttles the camera's 30/60 fps.
-  * Multi-camera: every unit is grabbed once per tick, sequentially. ZED 2i units are
-    NOT hardware-synchronised, so cameras line up only to within ~1 frame; the per-tick
-    timestamp skew is recorded in take.json ``extra.capture.sync_skew_ms``.
+  * By default, frames stay in memory (RGB uint8 + depth uint16 mm) during capture and are
+    written to PNG afterwards so PNG encoding never throttles 30/60 fps; ``--stream-save``
+    encodes and writes frames concurrently through a bounded queue to keep RAM bounded on
+    long multi-camera captures.
+  * Multi-camera: all cameras are grabbed and retrieved concurrently on per-camera worker
+    threads. ZED 2i units are NOT hardware-synchronised, so cameras line up only to within
+    ~1 frame; the per-tick timestamp skew is recorded in ``extra.capture.sync_skew_ms``.
+    Multi-SVO playback aligns lagging streams to within half a frame on startup.
   * Coordinates: the SDK runs in RIGHT_HANDED_Y_UP / metres and reports 3D data in the
     CAMERA frame (x right, y up, z back = OpenGL). Body keypoints become world points via
     ``world_from_cam_cv @ CV_TO_GL @ kp_gl``. ``MEASURE.DEPTH`` is a positive Z distance.
@@ -81,6 +86,11 @@ then pass it with --calib zed360_config.json"""
 # but these two come without a usable image, so the tick is dropped.
 NO_FRAME_WARNINGS = ("CORRUPTED_FRAME", "CAMERA_REBOOTING")
 NO_DEPTH_MODES = ("NONE", "CUSTOM", "LAST")
+USB2_FALLBACK_ERRORS = ("CAMERA_FAILED_TO_SETUP", "CAMERA_STREAM_FAILED_TO_START")
+USB2_FALLBACK_HINT = (
+    "  * USB 2.0 cable/port fallback causes HD720+ to fail: retry with --resolution VGA --fps 15 "
+    "(or pass --usb2-fallback), or swap to a USB 3.0 data cable"
+)
 
 
 class CaptureError(Exception):
@@ -169,12 +179,12 @@ def enum_member(enum_cls, name: str, what: str):
 
 def parse_matte(text: str) -> Tuple[str, Optional[float], Optional[float]]:
     s = str(text).strip().lower()
-    if s in ("auto", "none"):
+    if s in ("auto", "auto-fixed", "none"):
         return s, None, None
     try:
         near, far = [float(v) for v in s.split(",")]
     except ValueError:
-        raise CaptureError("--matte must be auto, none or near,far in metres (got %r)" % text)
+        raise CaptureError("--matte must be auto, auto-fixed, none or near,far in metres (got %r)" % text)
     if not 0.0 <= near < far:
         raise CaptureError("--matte near,far needs 0 <= near < far (got %r)" % text)
     return "band", near, far
@@ -206,6 +216,16 @@ def parse_serials(text: Optional[str]):
     if len(set(serials)) != len(serials):
         raise CaptureError("--serials lists a camera twice")
     return serials
+
+
+def parse_svos(text: Optional[str]) -> Optional[List[str]]:
+    """None -> None; 'a.svo2' -> ['a.svo2']; 'a.svo2,b.svo2' -> ['a.svo2', 'b.svo2']."""
+    if text is None or not str(text).strip():
+        return None
+    paths = [p.strip() for p in str(text).split(",") if p.strip()]
+    if not paths:
+        raise CaptureError("--svo must list at least one SVO file path (got %r)" % text)
+    return paths
 
 
 def command_for_line(line: str) -> str:
@@ -493,11 +513,17 @@ def write_take(root, ticks: List[Tick], cameras: List[CameraInfo], name: Optiona
     if body_info:
         take.set_body_info(*body_info)
     mode, near, far = matte
+    fixed_bands: Optional[List[Tuple[float, float]]] = None
+    if mode == "auto-fixed":
+        mid_tick = ticks[len(ticks) // 2]
+        fixed_bands = [auto_subject_band(decode_depth(d, take.depth_scale_mm)) for d in mid_tick.depth_mm]
 
     def depths_masks(tick: Tick):
         depths = [decode_depth(d, take.depth_scale_mm) for d in tick.depth_mm]
         if mode == "none":
             return depths, [None] * len(depths)
+        if fixed_bands is not None:
+            return depths, [subject_matte(d, b[0], b[1]) for d, b in zip(depths, fixed_bands)]
         return depths, [subject_matte(d, near, far) for d in depths]
 
     def write_one(i: int) -> None:
@@ -534,6 +560,278 @@ def write_take(root, ticks: List[Tick], cameras: List[CameraInfo], name: Optiona
     _log("wrote %d frame(s) x %d camera(s) to %s in %.1f s (pivot %s)"
          % (take.frame_count, len(cameras), root, time.time() - t0, ["%.2f" % v for v in take.pivot]))
     return take
+
+
+class _StreamTakeWriter(object):
+    """Streaming take writer: encodes & writes frames on worker threads with bounded RAM.
+
+    Creates the ``Take`` up front (calling ``clear_take_frames`` if ``force`` and
+    ``take.json`` already exists), queues incoming ``Tick``s through a bounded
+    ``queue.Queue`` for backpressure, keeps at most one reference frame's depth/mask for
+    pivot estimation, and persists final ``take.json`` on ``close()``.
+    """
+
+    def __init__(
+        self,
+        root,
+        cameras: List[CameraInfo],
+        name: Optional[str] = None,
+        source: str = "zed2i",
+        fps: float = 30.0,
+        matte: Tuple[str, Optional[float], Optional[float]] = ("auto", None, None),
+        pivot: Optional[List[float]] = None,
+        body_info=None,
+        extra: Optional[Dict[str, Any]] = None,
+        workers: Optional[int] = None,
+        queue_size: Optional[int] = None,
+        force: bool = False,
+        planned_frames: Optional[int] = None,
+    ):
+        self.root = Path(root)
+        self.cameras = list(cameras)
+        self.fps = float(fps)
+        self._matte_mode, self._matte_near, self._matte_far = matte
+        self._pivot = [float(v) for v in pivot] if pivot is not None else None
+        self._n_workers = int(workers) if workers is not None else min(8, os.cpu_count() or 2)
+        if self._n_workers < 1:
+            raise ValueError("workers must be >= 1")
+        qsize = int(queue_size) if queue_size is not None else max(4, self._n_workers * 2)
+        if qsize < 1:
+            raise ValueError("queue_size must be >= 1")
+
+        if force and (self.root / META_NAME).exists():
+            _log("--force: removed %d file(s) of the previous take" % clear_take_frames(self.root))
+        self.take = Take.create(
+            self.root, name or self.root.name, source, self.fps, self.cameras, extra=dict(extra or {})
+        )
+        if body_info:
+            self.take.set_body_info(*body_info)
+
+        self._q: "queue.Queue" = queue.Queue(maxsize=qsize)
+        self._finish = threading.Event()
+        self._abort = threading.Event()
+        self._err_lock = threading.Lock()
+        self._error: Optional[BaseException] = None
+        self._ref_lock = threading.Lock()
+        self._ref_pivot: Optional[Tuple[List[np.ndarray], List[Optional[np.ndarray]]]] = None
+        self._ref_has_depth = False
+        self._ref_is_mid = False
+        self._mid_target: Optional[int] = (
+            int(planned_frames) // 2 if (planned_frames is not None and int(planned_frames) > 0) else None
+        )
+        self._fixed_bands: Optional[List[Optional[Tuple[float, float]]]] = (
+            [None] * len(self.cameras) if self._matte_mode == "auto-fixed" else None
+        )
+        self._count = 0
+        self._ts0: List[float] = []
+        self._skews: List[float] = []
+        self._closed = False
+        self._t0 = time.time()
+
+        self._pool = ThreadPoolExecutor(max_workers=self._n_workers, thread_name_prefix="bt-stream-write")
+        self._workers = [self._pool.submit(self._worker_loop) for _ in range(self._n_workers)]
+
+    @property
+    def frame_count(self) -> int:
+        return self._count
+
+    @property
+    def fixed_bands(self) -> Optional[List[Optional[Tuple[float, float]]]]:
+        return list(self._fixed_bands) if self._fixed_bands is not None else None
+
+    def update_capture_extra(self, **kwargs) -> None:
+        cap = dict(self.take.extra.get("capture", {}))
+        cap.update(kwargs)
+        self.take.extra["capture"] = cap
+
+    def _raise_if_error(self) -> None:
+        with self._err_lock:
+            err = self._error
+        if err is None:
+            return
+        if isinstance(err, (CaptureError, OSError, KeyboardInterrupt)):
+            raise err
+        raise CaptureError("streaming write failed: %s" % err) from err
+
+    def _drain_queue(self) -> None:
+        while True:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                return
+
+    def _wake_workers(self) -> None:
+        for _ in range(self._n_workers):
+            try:
+                self._q.put_nowait(None)
+            except queue.Full:
+                break
+
+    def _write_tick(self, index: int, tick: Tick,
+                    bands: Optional[Tuple[Optional[Tuple[float, float]], ...]]) -> None:
+        depths = [decode_depth(d, self.take.depth_scale_mm) for d in tick.depth_mm]
+        if self._matte_mode == "none":
+            masks: List[Optional[np.ndarray]] = [None] * len(depths)
+        elif bands is not None:
+            masks = [
+                subject_matte(d, b[0], b[1]) if b is not None else np.zeros(d.shape, dtype=bool)
+                for d, b in zip(depths, bands)
+            ]
+        else:
+            masks = [subject_matte(d, self._matte_near, self._matte_far) for d in depths]
+
+        for cam, rgb, d, m in zip(self.cameras, tick.rgb, depths, masks):
+            self.take.write_frame(cam.id, index, rgb, d, m)
+        if tick.bodies is not None:
+            self.take.write_bodies(index, tick.bodies)
+
+        if self._pivot is None:
+            is_mid = self._mid_target is not None and index == self._mid_target
+            if is_mid:
+                with self._ref_lock:
+                    self._ref_pivot = (depths, masks)
+                    self._ref_has_depth = True
+                    self._ref_is_mid = True
+            elif index == 0:
+                has_depth = any(bool(np.any(d > 0)) for d in depths)
+                with self._ref_lock:
+                    if self._ref_pivot is None:
+                        self._ref_pivot = (depths, masks)
+                        self._ref_has_depth = has_depth
+            elif not self._ref_has_depth:
+                if any(bool(np.any(d > 0)) for d in depths):
+                    with self._ref_lock:
+                        if not self._ref_is_mid and not self._ref_has_depth:
+                            self._ref_pivot = (depths, masks)
+                            self._ref_has_depth = True
+
+    def _worker_loop(self) -> None:
+        while not self._abort.is_set():
+            if self._finish.is_set():
+                try:
+                    item = self._q.get_nowait()
+                except queue.Empty:
+                    return
+            else:
+                try:
+                    item = self._q.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+            if item is None:
+                return
+            index, tick, bands = item
+            try:
+                self._write_tick(index, tick, bands)
+            except BaseException as exc:
+                with self._err_lock:
+                    if self._error is None:
+                        self._error = exc
+                self._abort.set()
+                return
+
+    def submit(self, tick: Tick) -> int:
+        if self._closed:
+            raise CaptureError("cannot submit frames to a closed take writer")
+        self._raise_if_error()
+
+        bands: Optional[Tuple[Optional[Tuple[float, float]], ...]] = None
+        if self._fixed_bands is not None:
+            for ci, d_u16 in enumerate(tick.depth_mm):
+                if self._fixed_bands[ci] is None and bool(np.any(d_u16 > 0)):
+                    d_m = decode_depth(d_u16, self.take.depth_scale_mm)
+                    self._fixed_bands[ci] = auto_subject_band(d_m)
+            bands = tuple(self._fixed_bands)
+
+        index = self._count
+        item = (index, tick, bands)
+        while True:
+            self._raise_if_error()
+            try:
+                self._q.put(item, timeout=0.05)
+                break
+            except queue.Full:
+                continue
+        self._count += 1
+        self._ts0.append(float(tick.ts_ms[0]))
+        if len(self.cameras) > 1:
+            self._skews.append(float(max(tick.ts_ms) - min(tick.ts_ms)))
+        return index
+
+    def abort(self) -> None:
+        """Stop workers immediately, drop queued frames, and shut down the thread pool."""
+        if self._closed:
+            return
+        self._closed = True
+        self._abort.set()
+        self._drain_queue()
+        self._wake_workers()
+        try:
+            for f in self._workers:
+                try:
+                    f.result()
+                except BaseException:
+                    pass
+        finally:
+            self._pool.shutdown(wait=True)
+            self._ref_pivot = None
+
+    def close(self) -> Take:
+        """Flush all queued frames, wait for workers, and write final ``take.json``."""
+        if self._closed:
+            return self.take
+        self._closed = True
+        self._finish.set()
+        self._wake_workers()
+        try:
+            for f in self._workers:
+                f.result()
+        except BaseException:
+            self._abort.set()
+            self._drain_queue()
+            self._wake_workers()
+            for f in self._workers:
+                try:
+                    f.result()
+                except BaseException:
+                    pass
+            raise
+        finally:
+            self._pool.shutdown(wait=True)
+
+        self._raise_if_error()
+        if self._count == 0:
+            raise CaptureError("no frames to write")
+
+        if len(self.cameras) > 1 and self._skews:
+            cap = dict(self.take.extra.get("capture", {}))
+            cap["sync_skew_ms"] = {
+                "mean": round(float(np.mean(self._skews)), 3),
+                "max": round(float(np.max(self._skews)), 3),
+            }
+            self.take.extra["capture"] = cap
+
+        self.take.frame_count = self._count
+        ts = list(self._ts0)
+        if any(not (v > 0) for v in ts):  # get_timestamp() is 0 for SVOs recorded without compression
+            _log("no image timestamps from the SDK; using frame index / %.0f fps" % self.fps)
+            ts = [i * 1000.0 / float(self.fps or 30.0) for i in range(self._count)]
+        self.take.timestamps_ms = ts
+
+        if self._pivot is None:
+            if self._ref_pivot is not None:
+                d, m = self._ref_pivot
+                pivot_val = estimate_pivot(self.cameras, d, m)
+            else:
+                pivot_val = [0.0, 0.0, -2.0]
+        else:
+            pivot_val = self._pivot
+        self._ref_pivot = None
+        self.take.pivot = [float(v) for v in pivot_val]
+        self.take.save_meta()
+        _log("streamed %d frame(s) x %d camera(s) to %s in %.1f s (pivot %s)"
+             % (self.take.frame_count, len(self.cameras), self.root, time.time() - self._t0,
+                ["%.2f" % v for v in self.take.pivot]))
+        return self.take
 
 
 # --------------------------------------------------------------- ZED access
@@ -627,6 +925,7 @@ class _Unit(object):
         self.depth_sign = 1.0
         self.svo_left: Optional[int] = None  # SVO frames from the start position to the end
         self.warned = set()  # grab() warning names already reported
+        self.usb2_fallback = False
         self._checked = False
         self._closed = False
 
@@ -705,42 +1004,200 @@ class _Unit(object):
             self.zed.close()
 
 
-def grab_tick(sl, units: List[_Unit], runtime) -> Tuple[str, Any]:
-    """Grab every camera once -> ('ok', Tick) | ('eof', None) | ('fail', error_code)."""
+def _grab_unit(sl, u: _Unit, runtime, eof) -> Tuple[str, Any]:
+    """Grab and retrieve one camera -> ('ok', (rgb, depth_mm, ts, bodies)) | ('eof', None) | ('fail', err)."""
+    err = u.zed.grab(runtime)
+    if eof is not None and err == eof:
+        return "eof", None
+    if not sdk_ok(sl, err) or _name(err) in NO_FRAME_WARNINGS:
+        return "fail", err
+    if err != sl.ERROR_CODE.SUCCESS:
+        u.warn_once(err)  # SDK 5.x warning: the frame is valid
+    got = u.retrieve()
+    if got is None:
+        return "fail", "retrieve failed"
+    rgb, dmm, ts = got
+    bodies = u.retrieve_bodies() if u.body_rt is not None else None
+    return "ok", (rgb, dmm, ts, bodies)
+
+
+def _grab_units_parallel(sl, units: List[_Unit], runtime, eof,
+                         executor: ThreadPoolExecutor) -> List[Tuple[str, Any]]:
+    """Grab and retrieve units concurrently, preserving deterministic ``units`` order.
+
+    Always waits for all submitted grabs to settle before re-raising so no worker thread
+    touches a camera after the caller begins cleanup.
+    """
+    futures = [executor.submit(_grab_unit, sl, u, runtime, eof) for u in units]
+    results: List[Tuple[str, Any]] = []
+    first_exc: Optional[BaseException] = None
+    for f in futures:
+        try:
+            results.append(f.result())
+        except BaseException as exc:
+            if first_exc is None:
+                first_exc = exc
+    if first_exc is not None:
+        raise first_exc
+    return results
+
+
+def grab_tick(sl, units: List[_Unit], runtime,
+              executor: Optional[ThreadPoolExecutor] = None) -> Tuple[str, Any]:
+    """Grab every camera once -> ('ok', Tick) | ('eof', None) | ('fail', error_code).
+
+    Single camera uses a direct zero-overhead path. Multi-camera grabs and retrieves
+    concurrently using ``executor`` (or a temporary pool when None) in ``units`` order.
+    """
+    if not units:
+        raise CaptureError("no cameras open")
     eof = getattr(sl.ERROR_CODE, "END_OF_SVOFILE_REACHED", None)
-    rgbs, depths, tss, bodies = [], [], [], None
-    for u in units:
-        err = u.zed.grab(runtime)
-        if eof is not None and err == eof:
+    if len(units) == 1:
+        status, payload = _grab_unit(sl, units[0], runtime, eof)
+        if status != "ok":
+            return status, payload
+        rgb, dmm, ts, bodies = payload
+        return "ok", Tick([rgb], [dmm], [ts], bodies)
+
+    if executor is not None:
+        results = _grab_units_parallel(sl, units, runtime, eof, executor)
+    else:
+        with ThreadPoolExecutor(max_workers=len(units), thread_name_prefix="bt-grab") as local_ex:
+            results = _grab_units_parallel(sl, units, runtime, eof, local_ex)
+
+    for status, _ in results:
+        if status == "eof":
             return "eof", None
-        if not sdk_ok(sl, err) or _name(err) in NO_FRAME_WARNINGS:
-            return "fail", err
-        if err != sl.ERROR_CODE.SUCCESS:
-            u.warn_once(err)  # SDK 5.x warning: the frame is valid
-        got = u.retrieve()
-        if got is None:
-            return "fail", "retrieve failed"
-        rgb, dmm, ts = got
+    for status, payload in results:
+        if status == "fail":
+            return "fail", payload
+    rgbs, depths, tss, bodies = [], [], [], None
+    for _, (rgb, dmm, ts, u_bodies) in results:
         rgbs.append(rgb)
         depths.append(dmm)
         tss.append(ts)
-        if u.body_rt is not None:
-            bodies = u.retrieve_bodies()
+        if u_bodies is not None:
+            bodies = u_bodies
+    return "ok", Tick(rgbs, depths, tss, bodies)
+
+
+def align_svo_units(sl, units: List[_Unit], runtime, fps: float,
+                    executor: Optional[ThreadPoolExecutor] = None,
+                    stop: Optional[threading.Event] = None) -> Tuple[str, Any]:
+    """Grab initial frames across multi-SVO units and advance lagging ones until aligned.
+
+    Any SVO unit lagging the newest timestamp by more than ``0.5 * (1000.0 / fps)`` ms
+    (when all timestamps are > 0) is advanced alone until aligned or EOF is reached.
+    Returns ``('ok', aligned_first_tick) | ('eof', None) | ('stop', None)``.
+    """
+    eof = getattr(sl.ERROR_CODE, "END_OF_SVOFILE_REACHED", None)
+    fails = 0
+    while True:
+        if stop is not None and stop.is_set():
+            return "stop", None
+        status, tick = grab_tick(sl, units, runtime, executor=executor)
+        if status == "eof":
+            return "eof", None
+        if status == "fail":
+            fails += 1
+            if fails >= MAX_CONSECUTIVE_FAILS:
+                raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(tick), SVO_HINTS))
+            continue
+        break
+
+    rgbs = list(tick.rgb)
+    depths = list(tick.depth_mm)
+    tss = list(tick.ts_ms)
+    bodies = tick.bodies
+    if len(units) <= 1 or any(not (t > 0) for t in tss):
+        return "ok", tick
+
+    threshold_ms = 0.5 * (1000.0 / float(fps or 30.0))
+    skipped = [0] * len(units)
+    stalled = 0
+    fails = 0
+    while True:
+        if stop is not None and stop.is_set():
+            return "stop", None
+        newest = max(tss)
+        lagging = [i for i, t in enumerate(tss) if (newest - t) > threshold_ms]
+        if not lagging:
+            break
+        if len(lagging) > 1:
+            sub_units = [units[i] for i in lagging]
+            if executor is not None:
+                results = _grab_units_parallel(sl, sub_units, runtime, eof, executor)
+            else:
+                with ThreadPoolExecutor(max_workers=len(lagging), thread_name_prefix="bt-grab") as local_ex:
+                    results = _grab_units_parallel(sl, sub_units, runtime, eof, local_ex)
+        else:
+            results = [_grab_unit(sl, units[lagging[0]], runtime, eof)]
+
+        any_eof = False
+        fail_err = None
+        for status, payload in results:
+            if status == "eof":
+                any_eof = True
+                break
+            if status == "fail" and fail_err is None:
+                fail_err = payload
+        if any_eof:
+            _log("SVO timestamp alignment reached end of file before streams overlapped")
+            return "eof", None
+        if fail_err is not None:
+            fails += 1
+            if fails >= MAX_CONSECUTIVE_FAILS:
+                raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(fail_err), SVO_HINTS))
+            continue
+        fails = 0
+
+        advanced_ts = False
+        zero_ts = False
+        for idx, (_, (rgb, dmm, ts, u_bodies)) in zip(lagging, results):
+            prev_ts = tss[idx]
+            rgbs[idx] = rgb
+            depths[idx] = dmm
+            tss[idx] = ts
+            if u_bodies is not None:
+                bodies = u_bodies
+            skipped[idx] += 1
+            if not (ts > 0):
+                zero_ts = True
+            elif ts > prev_ts:
+                advanced_ts = True
+        if zero_ts:
+            break
+        if not advanced_ts:
+            stalled += 1
+            if stalled >= MAX_CONSECUTIVE_FAILS:
+                _log("warning: SVO timestamps did not advance during alignment; proceeding with current frames")
+                break
+        else:
+            stalled = 0
+
+    if any(skipped):
+        for u, sk in zip(units, skipped):
+            if u.svo_left is not None:
+                u.svo_left = max(0, u.svo_left - sk)
+        _log("aligned %d SVO streams (skipped %s frames; skew %.1f ms)"
+             % (len(units), skipped, max(tss) - min(tss)))
     return "ok", Tick(rgbs, depths, tss, bodies)
 
 
 def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resolution,
-               calib: Optional[Dict[int, np.ndarray]], multi: bool) -> _Unit:
+               calib: Optional[Dict[int, np.ndarray]], multi: bool,
+               svo_path: Optional[str] = None) -> _Unit:
     init = sl.InitParameters()
     init.depth_mode = depth_mode
     init.coordinate_units = sl.UNIT.METER
     init.coordinate_system = sl.COORDINATE_SYSTEM.RIGHT_HANDED_Y_UP
     init.depth_minimum_distance = float(args.min_depth)
     init.depth_maximum_distance = float(args.max_depth)
-    if args.svo:
-        init.set_from_svo_file(str(args.svo))
+    svo = svo_path if svo_path is not None else args.svo
+    if svo:
+        init.set_from_svo_file(str(svo))
         init.svo_real_time_mode = False  # process every recorded frame
-        what = "SVO file %s" % args.svo
+        what = "SVO file %s" % svo
     else:
         init.camera_resolution = resolution
         init.camera_fps = int(args.fps)
@@ -750,12 +1207,39 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
     zed = sl.Camera()
     _log("opening %s ..." % what)
     err = zed.open(init)
+    used_usb2_fallback = False
     if not sdk_ok(sl, err):
-        try:
-            zed.close()
-        except Exception:
-            pass
-        raise CaptureError("could not open %s: %s\n%s" % (what, _name(err), SVO_HINTS if args.svo else OPEN_HINTS))
+        err_name = _name(err)
+        vga_res = getattr(sl.RESOLUTION, "VGA", None)
+        can_fallback = (
+            not svo
+            and bool(getattr(args, "usb2_fallback", False))
+            and err_name in USB2_FALLBACK_ERRORS
+            and vga_res is not None
+            and resolution != vga_res
+        )
+        if can_fallback:
+            try:
+                zed.close()
+            except Exception:
+                pass
+            fb_fps = min(int(args.fps), 15)
+            _log("warning: %s failed with %s at %s @ %d fps; retrying VGA @ %d fps (--usb2-fallback)"
+                 % (what, err_name, _name(resolution), int(args.fps), fb_fps))
+            init.camera_resolution = vga_res
+            init.camera_fps = fb_fps
+            zed = sl.Camera()
+            err = zed.open(init)
+            used_usb2_fallback = sdk_ok(sl, err)
+        if not sdk_ok(sl, err):
+            try:
+                zed.close()
+            except Exception:
+                pass
+            hints = SVO_HINTS if svo else OPEN_HINTS
+            if not svo and _name(err) in USB2_FALLBACK_ERRORS and _name(resolution) != "VGA":
+                hints = hints + "\n" + USB2_FALLBACK_HINT
+            raise CaptureError("could not open %s: %s\n%s" % (what, _name(err), hints))
     if err != sl.ERROR_CODE.SUCCESS:  # e.g. CONFIGURATION_FALLBACK: opened, but not as requested
         _log("warning: %s opened with %s" % (what, _name(err)))
 
@@ -776,7 +1260,7 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
         fps = fps or float(args.fps)
 
         svo_left = None
-        if args.svo:
+        if svo:
             # verified: get_svo_number_of_frames() -> int (-1 if not an SVO), set_svo_position(int)
             # = frame read by the next grab(), grab() -> END_OF_SVOFILE_REACHED at the end (sl.pyx;
             # svo_export.py / svo_playback.py samples)
@@ -786,7 +1270,11 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
                     raise CaptureError("--start-frame %d is past the end of the SVO (%d frames)" % (args.start_frame, total))
                 zed.set_svo_position(int(args.start_frame))
             svo_left = total - int(args.start_frame) if total > 0 else None
-            _log("SVO: %d frames, %dx%d @ %.0f fps, starting at frame %d" % (total, w, h, fps, args.start_frame))
+            if multi:
+                _log("SVO cam%d (serial %s): %d frames, %dx%d @ %.0f fps, starting at frame %d"
+                     % (index, real_serial, total, w, h, fps, args.start_frame))
+            else:
+                _log("SVO: %d frames, %dx%d @ %.0f fps, starting at frame %d" % (total, w, h, fps, args.start_frame))
         else:
             _log("opened %s serial %s: %dx%d @ %.0f fps" % (model, real_serial, w, h, fps))
 
@@ -807,6 +1295,7 @@ def _open_unit(sl, index: int, serial: Optional[int], args, depth_mode, resoluti
             _log("recording SVO to %s" % path)
         unit = _Unit(sl, zed, cam, fps, recording)
         unit.svo_left = svo_left
+        unit.usb2_fallback = used_usb2_fallback
         return unit
     except BaseException:
         zed.close()
@@ -844,14 +1333,19 @@ def _enable_body(sl, unit: _Unit, args):
 
 
 def capture_ticks(sl, units: List[_Unit], runtime, n_frames: int, stop: threading.Event,
-                  fps: float = 30.0) -> List[Tick]:
+                  fps: float = 30.0, executor: Optional[ThreadPoolExecutor] = None,
+                  initial_tick: Optional[Tick] = None) -> List[Tick]:
     """Grab ticks into memory until ``n_frames`` (0 = unlimited), end of SVO or ``stop``."""
     ticks: List[Tick] = []
     fails = 0
     every = max(1, int(round(fps)))
+    if initial_tick is not None:
+        ticks.append(initial_tick)
+        if len(ticks) % every == 0:
+            _log("  %d frame(s)" % len(ticks) + ("/%d" % n_frames if n_frames > 0 else ""))
     while (n_frames <= 0 or len(ticks) < n_frames) and not stop.is_set():
         try:
-            status, tick = grab_tick(sl, units, runtime)
+            status, tick = grab_tick(sl, units, runtime, executor=executor)
         except MemoryError:  # frames live in RAM until the end: keep what fits
             _log("warning: out of memory after %d frame(s); stopping and writing those "
                  "(use --frames/--seconds or a lower --resolution)" % len(ticks))
@@ -872,24 +1366,42 @@ def capture_ticks(sl, units: List[_Unit], runtime, n_frames: int, stop: threadin
 
 
 # --------------------------------------------------------------------- runs
-def _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra) -> int:
+def _planned_frames(units: List[_Unit], n: int) -> Optional[int]:
+    svo_lefts = [u.svo_left for u in units if u.svo_left is not None]
+    svo_left = min(svo_lefts) if svo_lefts else None
+    planned = n if n > 0 else svo_left
+    if planned is not None and svo_left is not None:
+        planned = min(planned, svo_left)
+    return planned
+
+
+def _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
+                 executor: Optional[ThreadPoolExecutor] = None,
+                 multi_svo: bool = False) -> int:
     fps = units[0].fps
     if args.frames is not None:
         n = int(args.frames)
     else:  # at least one frame: 0 would mean "unlimited"
         n = max(1, int(round((args.seconds if args.seconds is not None else DEFAULT_SECONDS) * fps)))
     per_tick = sum(u.cam.width * u.cam.height * 5 for u in units)  # RGB 3 B + depth 2 B per pixel
-    planned = n if n > 0 else units[0].svo_left  # None: live until Ctrl+C
-    if planned is not None and units[0].svo_left is not None:
-        planned = min(planned, units[0].svo_left)
+    planned = _planned_frames(units, n)
     _log("capturing %s from %d camera(s) at %.0f fps (~%.0f MB RAM per second%s; Ctrl+C stops early)"
          % ("%d frames" % n if n > 0 else "until Ctrl+C / end of file", len(units), fps, per_tick * fps / 1e6,
             ", ~%.1f GB in total" % (per_tick * planned / 1e9) if planned else ""))
     with _SigintStop() as stop:
-        ticks = capture_ticks(sl, units, runtime, n, stop, fps)
+        initial_tick = None
+        if multi_svo:
+            status, initial_tick = align_svo_units(sl, units, runtime, fps, executor=executor, stop=stop)
+            if status != "ok":
+                initial_tick = None
+        if not multi_svo or initial_tick is not None:
+            ticks = capture_ticks(sl, units, runtime, n, stop, fps, executor=executor, initial_tick=initial_tick)
+        else:
+            ticks = []
         if stop.is_set():
             _log("stopped after %d frame(s)" % len(ticks))
-    if not args.svo:
+    is_svo = bool(parse_svos(args.svo))
+    if not is_svo:
         extra["dropped_frames"] = sum(u.dropped() for u in units)
         if extra["dropped_frames"]:
             _log("warning: the SDK dropped %d frame(s) (USB bandwidth / CPU / GPU load)" % extra["dropped_frames"])
@@ -900,18 +1412,111 @@ def _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra) -> in
         raise CaptureError("no frames were captured")
     if (Path(args.out) / META_NAME).exists():  # --force: old frame files must not leak into the new take
         _log("--force: removed %d file(s) of the previous take" % clear_take_frames(args.out))
-    write_take(args.out, ticks, cams, source="svo" if args.svo else "zed2i", fps=fps, matte=matte,
+    write_take(args.out, ticks, cams, source="svo" if is_svo else "zed2i", fps=fps, matte=matte,
                pivot=pivot, body_info=body_info, extra={"capture": extra})
     _log("inspect with: python -m bt info %s" % args.out)
     return 0
 
 
-def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=None) -> int:
+def _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
+                        executor: Optional[ThreadPoolExecutor] = None,
+                        multi_svo: bool = False) -> int:
+    fps = units[0].fps
+    if args.frames is not None:
+        n = int(args.frames)
+    else:  # at least one frame: 0 would mean "unlimited"
+        n = max(1, int(round((args.seconds if args.seconds is not None else DEFAULT_SECONDS) * fps)))
+    is_svo = bool(parse_svos(args.svo))
+    source = "svo" if is_svo else "zed2i"
+    writer: Optional[_StreamTakeWriter] = None
+    captured = 0
+    fails = 0
+    every = max(1, int(round(fps)))
+
+    def _start_writer() -> _StreamTakeWriter:
+        return _StreamTakeWriter(
+            args.out,
+            [u.cam for u in units],
+            source=source,
+            fps=fps,
+            matte=matte,
+            pivot=pivot,
+            body_info=body_info,
+            extra={"capture": dict(extra)},
+            force=bool(args.force),
+            planned_frames=_planned_frames(units, n),
+        )
+
+    _log("streaming %s from %d camera(s) at %.0f fps -> %s (Ctrl+C stops early)"
+         % ("%d frames" % n if n > 0 else "until Ctrl+C / end of file", len(units), fps, args.out))
+    try:
+        with _SigintStop() as stop:
+            initial_tick = None
+            if multi_svo:
+                status, initial_tick = align_svo_units(sl, units, runtime, fps, executor=executor, stop=stop)
+                if status != "ok":
+                    initial_tick = None
+            if initial_tick is not None:
+                writer = _start_writer()
+                writer.submit(initial_tick)
+                captured += 1
+                if captured % every == 0:
+                    _log("  %d frame(s)" % captured + ("/%d" % n if n > 0 else ""))
+
+            if not multi_svo or initial_tick is not None:
+                while (n <= 0 or captured < n) and not stop.is_set():
+                    try:
+                        status, tick = grab_tick(sl, units, runtime, executor=executor)
+                    except MemoryError:
+                        _log("warning: out of memory after %d frame(s); stopping and flushing those" % captured)
+                        break
+                    if status == "eof":
+                        _log("end of SVO file reached")
+                        break
+                    if status == "fail":
+                        fails += 1
+                        if fails >= MAX_CONSECUTIVE_FAILS:
+                            raise CaptureError("grab failed %d times in a row (%s)\n%s"
+                                               % (fails, _name(tick), OPEN_HINTS))
+                        continue
+                    fails = 0
+                    if writer is None:
+                        writer = _start_writer()
+                    writer.submit(tick)
+                    captured += 1
+                    if captured % every == 0:
+                        _log("  %d frame(s)" % captured + ("/%d" % n if n > 0 else ""))
+            if stop.is_set():
+                _log("stopped after %d frame(s)" % captured)
+
+        if not is_svo:
+            extra["dropped_frames"] = sum(u.dropped() for u in units)
+            if extra["dropped_frames"]:
+                _log("warning: the SDK dropped %d frame(s) (USB bandwidth / CPU / GPU load)" % extra["dropped_frames"])
+        for u in units:  # finish SVO recording and free the GPU while final PNGs flush
+            u.close()
+        if writer is None or captured == 0:
+            raise CaptureError("no frames were captured")
+        if not is_svo:
+            writer.update_capture_extra(dropped_frames=extra["dropped_frames"])
+        writer.close()
+    except BaseException:
+        if writer is not None:
+            writer.abort()
+        raise
+    _log("inspect with: python -m bt info %s" % args.out)
+    return 0
+
+
+def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=None,
+                executor: Optional[ThreadPoolExecutor] = None,
+                multi_svo: bool = False) -> int:
     fps = units[0].fps
     ring = RingBuffer.for_seconds(args.replay_buffer, fps)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    source = "svo" if args.svo else "zed2i"
+    is_svo = bool(parse_svos(args.svo))
+    source = "svo" if is_svo else "zed2i"
 
     def save(root: Path, ticks: list) -> None:
         write_take(root, ticks, [u.cam for u in units], source=source, fps=fps, matte=matte,
@@ -926,17 +1531,27 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     fails = 0
     try:
         with _SigintStop() as stop:
+            pending_tick: Optional[Tick] = None
+            if multi_svo:
+                status, pending_tick = align_svo_units(sl, units, runtime, fps, executor=executor, stop=stop)
+                if status != "ok":
+                    pending_tick = None
             while not stop.is_set():
-                status, tick = grab_tick(sl, units, runtime)
-                if status == "eof":
-                    _log("end of SVO file reached")
-                    break
-                if status == "fail":
-                    fails += 1
-                    if fails >= MAX_CONSECUTIVE_FAILS:
-                        raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(tick), OPEN_HINTS))
-                    continue
-                fails = 0
+                if pending_tick is not None:
+                    tick, pending_tick = pending_tick, None
+                else:
+                    if multi_svo and len(ring) == 0:
+                        break
+                    status, tick = grab_tick(sl, units, runtime, executor=executor)
+                    if status == "eof":
+                        _log("end of SVO file reached")
+                        break
+                    if status == "fail":
+                        fails += 1
+                        if fails >= MAX_CONSECUTIVE_FAILS:
+                            raise CaptureError("grab failed %d times in a row (%s)\n%s" % (fails, _name(tick), OPEN_HINTS))
+                        continue
+                    fails = 0
                 ring.push(tick)
                 cmd = poll() if not stop.is_set() else None
                 if cmd == "save":
@@ -972,14 +1587,21 @@ def run(args, sl, poll: Optional[Callable[[], Optional[str]]] = None) -> int:
 
 
 def _check_args(args) -> None:
-    if args.start_frame and not args.svo:
+    svos = parse_svos(args.svo)
+    if args.start_frame and not svos:
         raise CaptureError("--start-frame needs --svo")
-    if args.svo and args.serials:
+    if svos and args.serials:
         raise CaptureError("--svo and --serials are exclusive (the SVO file defines the camera)")
-    if args.svo and args.record_svo:
+    if svos and args.record_svo:
         raise CaptureError("--record-svo cannot be combined with --svo playback")
-    if args.svo and not os.path.isfile(args.svo):
-        raise CaptureError("SVO file not found: %s" % args.svo)
+    if getattr(args, "stream_save", False) and args.replay_buffer is not None:
+        raise CaptureError("--stream-save cannot be combined with --replay-buffer")
+    if svos:
+        if len(svos) > 1 and not args.calib:
+            raise CaptureError(MULTI_NEEDS_CALIB)
+        for p in svos:
+            if not os.path.isfile(p):
+                raise CaptureError("SVO file not found: %s" % p)
     if os.path.exists(args.out) and not os.path.isdir(args.out):
         raise CaptureError("--out %s is a file; give a folder" % args.out)
     if args.frames is not None and args.frames < 0:
@@ -1010,15 +1632,20 @@ def _run(args, sl, poll) -> int:
         raise CaptureError("--depth-mode %s computes no depth; a take needs depth (try NEURAL, "
                            "NEURAL_LIGHT for speed or NEURAL_PLUS for quality)" % _name(depth_mode))
     resolution = enum_member(sl.RESOLUTION, args.resolution, "resolution")
-    serials = parse_serials(args.serials)
-    if serials == "all":
-        # verified: static Camera.get_device_list() -> list[DeviceProperties] with .serial_number (sl.pyx)
-        serials = [int(d.serial_number) for d in sl.Camera.get_device_list()]
-        if not serials:
-            raise CaptureError("no ZED camera detected\n" + OPEN_HINTS)
-        _log("cameras found: %s" % ", ".join(str(s) for s in serials))
-    serials = serials or [None]
-    multi = len(serials) > 1
+    svos = parse_svos(args.svo)
+    if svos:
+        multi = len(svos) > 1
+        serials = None
+    else:
+        serials = parse_serials(args.serials)
+        if serials == "all":
+            # verified: static Camera.get_device_list() -> list[DeviceProperties] with .serial_number (sl.pyx)
+            serials = [int(d.serial_number) for d in sl.Camera.get_device_list()]
+            if not serials:
+                raise CaptureError("no ZED camera detected\n" + OPEN_HINTS)
+            _log("cameras found: %s" % ", ".join(str(s) for s in serials))
+        serials = serials or [None]
+        multi = len(serials) > 1
     if multi and not args.calib:
         raise CaptureError(MULTI_NEEDS_CALIB)
     calib = load_calibration(sl, args.calib) if args.calib else None
@@ -1026,9 +1653,16 @@ def _run(args, sl, poll) -> int:
         raise CaptureError("%s already holds a take; pass --force to overwrite or choose another --out" % args.out)
 
     units: List[_Unit] = []
+    grab_executor: Optional[ThreadPoolExecutor] = None
+    multi_svo = bool(svos and len(svos) > 1)
+    stream_save = bool(getattr(args, "stream_save", False))
     try:
-        for i, s in enumerate(serials):
-            units.append(_open_unit(sl, i, s, args, depth_mode, resolution, calib, multi))
+        if svos:
+            for i, svo_path in enumerate(svos):
+                units.append(_open_unit(sl, i, None, args, depth_mode, resolution, calib, multi, svo_path=svo_path))
+        else:
+            for i, s in enumerate(serials):
+                units.append(_open_unit(sl, i, s, args, depth_mode, resolution, calib, multi))
         runtime = sl.RuntimeParameters()
         runtime.confidence_threshold = int(args.confidence)
         # 3D outputs (incl. body keypoints) in each camera's own frame. verified: BodyData.keypoint
@@ -1036,24 +1670,40 @@ def _run(args, sl, poll) -> int:
         # RuntimeParameters.measure3D_reference_frame"; undetected keypoints are non-finite (sl.pyx)
         runtime.measure3D_reference_frame = sl.REFERENCE_FRAME.CAMERA
         body_info = _enable_body(sl, units[0], args) if args.body != "none" else None
+        if multi:
+            grab_executor = ThreadPoolExecutor(max_workers=len(units), thread_name_prefix="bt-grab")
         sdk = getattr(sl.Camera, "get_sdk_version", None)  # verified: static, returns str (sl.pyx)
+        used_fb = any(u.usb2_fallback for u in units)
         extra = {
             "sdk": str(sdk()) if callable(sdk) else None,
-            "resolution": args.resolution if not args.svo else "svo",
+            "resolution": "svo" if svos else ("VGA" if used_fb else args.resolution),
             "depth_mode": _name(depth_mode),
             "depth_range_m": [float(args.min_depth), float(args.max_depth)],
             "confidence_threshold": int(args.confidence),
             "serials": [u.cam.serial for u in units],
-            "svo": str(args.svo) if args.svo else None,
+            "svo": (svos[0] if len(svos) == 1 else list(svos)) if svos else None,
             "start_frame": int(args.start_frame),
             "record_svo": str(args.record_svo) if args.record_svo else None,
             "matte": args.matte,
             "sync": SYNC_NOTE if multi else None,
         }
+        if used_fb:
+            extra["usb2_fallback"] = True
+        if multi:
+            extra["parallel_grab"] = True
+        if stream_save:
+            extra["stream_save"] = True
         if args.replay_buffer:
-            return _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll)
-        return _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra)
+            return _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll,
+                               executor=grab_executor, multi_svo=multi_svo)
+        if stream_save:
+            return _run_stream_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
+                                       executor=grab_executor, multi_svo=multi_svo)
+        return _run_capture(sl, args, units, runtime, matte, pivot, body_info, extra,
+                            executor=grab_executor, multi_svo=multi_svo)
     finally:
+        if grab_executor is not None:
+            grab_executor.shutdown(wait=True)
         for u in units:
             u.close()
 
@@ -1065,7 +1715,8 @@ def register(subparsers) -> None:
     p.add_argument("--out", required=True, help="take folder (with --replay-buffer: parent folder of saved takes)")
     src = p.add_argument_group("source")
     src.add_argument("--serials", default=None, help="comma-separated camera serials, or 'all' (default: first camera)")
-    src.add_argument("--svo", default=None, help=".svo/.svo2 file to play back instead of a live camera")
+    src.add_argument("--svo", default=None,
+                     help=".svo/.svo2 file(s) to play back instead of a live camera (comma-separated for multi-camera)")
     src.add_argument("--start-frame", type=int, default=0, help="first SVO frame")
     src.add_argument("--calib", default=None, help="ZED360 fusion configuration JSON (required for several cameras)")
     cam = p.add_argument_group("camera")
@@ -1076,15 +1727,20 @@ def register(subparsers) -> None:
     cam.add_argument("--min-depth", type=float, default=0.3, help="metres")
     cam.add_argument("--max-depth", type=float, default=10.0, help="metres")
     cam.add_argument("--confidence", type=int, default=95, help="RuntimeParameters.confidence_threshold (1-100)")
+    cam.add_argument("--usb2-fallback", action="store_true",
+                     help="if live HD720+ fails with CAMERA_FAILED_TO_SETUP (USB 2.0 cable/port), retry VGA @ 15fps")
     length = p.add_mutually_exclusive_group()
     length.add_argument("--frames", type=int, default=None, help="frames to capture (0 = until Ctrl+C / end of SVO)")
     length.add_argument("--seconds", type=float, default=None, help="seconds to capture (default %.0f)" % DEFAULT_SECONDS)
     p.add_argument("--record-svo", default=None, metavar="PATH", help="also record an H264 SVO while capturing")
     p.add_argument("--replay-buffer", type=float, default=None, metavar="SECONDS",
                    help="instant replay: keep the last SECONDS in RAM, Enter saves them as a new take")
+    p.add_argument("--stream-save", action="store_true",
+                   help="encode and write frames to disk while capturing (bounded RAM for long captures)")
     p.add_argument("--body", choices=BODY_FORMATS, default="none", help="ZED body tracking format (cam0)")
     p.add_argument("--body-model", choices=BODY_MODELS, default="FAST", help="HUMAN_BODY_<model>")
-    p.add_argument("--matte", default="auto", help="auto | none | near,far (metres) depth-band subject matte")
+    p.add_argument("--matte", default="auto",
+                   help="auto | auto-fixed | none | near,far (metres) depth-band subject matte")
     p.add_argument("--pivot", default="auto", help="auto | x,y,z orbit pivot in world metres")
     p.add_argument("--force", action="store_true", help="overwrite an existing take in --out")
     p.set_defaults(func=main)

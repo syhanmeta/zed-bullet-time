@@ -1,0 +1,250 @@
+{
+  "1": {
+    "class_type": "ImageOnlyCheckpointLoader",
+    "inputs": {
+      "ckpt_name": "hunyuan3d-dit-v2-mv-turbo_fp16.safetensors"
+    },
+    "_meta": {
+      "title": "Load Hunyuan3D 2.0 MV Turbo"
+    }
+  },
+  "2": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "shift": 1.0
+    },
+    "_meta": {
+      "title": "AuraFlow sampling"
+    }
+  },
+  "3": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "bt_front.png"
+    },
+    "_meta": {
+      "title": "View front"
+    }
+  },
+  "4": {
+    "class_type": "CLIPVisionEncode",
+    "inputs": {
+      "clip_vision": [
+        "1",
+        1
+      ],
+      "image": [
+        "3",
+        0
+      ],
+      "crop": "none"
+    },
+    "_meta": {
+      "title": "Encode front"
+    }
+  },
+  "5": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "bt_left.png"
+    },
+    "_meta": {
+      "title": "View left"
+    }
+  },
+  "6": {
+    "class_type": "CLIPVisionEncode",
+    "inputs": {
+      "clip_vision": [
+        "1",
+        1
+      ],
+      "image": [
+        "5",
+        0
+      ],
+      "crop": "none"
+    },
+    "_meta": {
+      "title": "Encode left"
+    }
+  },
+  "7": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "bt_back.png"
+    },
+    "_meta": {
+      "title": "View back"
+    }
+  },
+  "8": {
+    "class_type": "CLIPVisionEncode",
+    "inputs": {
+      "clip_vision": [
+        "1",
+        1
+      ],
+      "image": [
+        "7",
+        0
+      ],
+      "crop": "none"
+    },
+    "_meta": {
+      "title": "Encode back"
+    }
+  },
+  "9": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "bt_right.png"
+    },
+    "_meta": {
+      "title": "View right"
+    }
+  },
+  "10": {
+    "class_type": "CLIPVisionEncode",
+    "inputs": {
+      "clip_vision": [
+        "1",
+        1
+      ],
+      "image": [
+        "9",
+        0
+      ],
+      "crop": "none"
+    },
+    "_meta": {
+      "title": "Encode right"
+    }
+  },
+  "20": {
+    "class_type": "Hunyuan3Dv2ConditioningMultiView",
+    "inputs": {
+      "front": [
+        "4",
+        0
+      ],
+      "left": [
+        "6",
+        0
+      ],
+      "back": [
+        "8",
+        0
+      ],
+      "right": [
+        "10",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Multi-view conditioning"
+    }
+  },
+  "21": {
+    "class_type": "FluxGuidance",
+    "inputs": {
+      "conditioning": [
+        "20",
+        0
+      ],
+      "guidance": 3.5
+    },
+    "_meta": {
+      "title": "Hunyuan3D guidance"
+    }
+  },
+  "22": {
+    "class_type": "EmptyLatentHunyuan3Dv2",
+    "inputs": {
+      "resolution": 3072,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "Empty 3D latent"
+    }
+  },
+  "23": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "seed": 1234,
+      "steps": 20,
+      "cfg": 4.0,
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "positive": [
+        "21",
+        0
+      ],
+      "negative": [
+        "20",
+        1
+      ],
+      "latent_image": [
+        "22",
+        0
+      ],
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "Sample 3D shape"
+    }
+  },
+  "24": {
+    "class_type": "VAEDecodeHunyuan3D",
+    "inputs": {
+      "samples": [
+        "23",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ],
+      "num_chunks": 8000,
+      "octree_resolution": 256
+    },
+    "_meta": {
+      "title": "Decode 3D voxels"
+    }
+  },
+  "25": {
+    "class_type": "VoxelToMesh",
+    "inputs": {
+      "voxel": [
+        "24",
+        0
+      ],
+      "algorithm": "surface net",
+      "threshold": 0.6
+    },
+    "_meta": {
+      "title": "Voxels to mesh"
+    }
+  },
+  "26": {
+    "class_type": "SaveGLB",
+    "inputs": {
+      "mesh": [
+        "25",
+        0
+      ],
+      "filename_prefix": "bt_hunyuan3d_mv"
+    },
+    "_meta": {
+      "title": "Save 3D GLB"
+    }
+  }
+}

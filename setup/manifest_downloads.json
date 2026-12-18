@@ -1,0 +1,117 @@
+{
+  "target_platform": "Windows 11 x64 (ThinkStation P8: Threadripper PRO 7985WX + RTX 6000 Ada 48GB, or any NVIDIA CC >= 7.5 GPU)",
+  "updated": "2026-12-18",
+  "github_release_tag": "p8-setup-v1",
+  "github_repo": "syhanmeta/zed-bullet-time",
+  "installers": [
+    {
+      "id": "cuda_13_0_2",
+      "filename": "cuda_13.0.2_windows_network.exe",
+      "url": "https://developer.download.nvidia.com/compute/cuda/13.0.2/network_installers/cuda_13.0.2_windows_network.exe",
+      "release_asset": "cuda_13.0.2_windows_network.exe",
+      "bytes": 10286976,
+      "sha256": "00C03DCC82007BC1C323C50D64BC2C25BDCFFB1846A187889A3B86F6A3050841",
+      "requires_admin": true,
+      "notes": "Install FIRST before ZED SDK 5.6.1. Does not overwrite existing NVIDIA display drivers."
+    },
+    {
+      "id": "zed_sdk_5_6_1",
+      "filename": "ZED_SDK_Windows_cuda13.0_tensorrt10.13_v5.6.1.exe",
+      "url": "https://download.stereolabs.com/zedsdk/5.6/cu13_trt10/win",
+      "release_asset": "ZED_SDK_Windows_cuda13.0_tensorrt10.13_v5.6.1.exe",
+      "bytes": 1317376912,
+      "sha256": "8EB66535638185ACACD00706D164F4C79BEFCE79113F5CEEFB57FC1A5FF4DEA4",
+      "requires_admin": true,
+      "notes": "Requires CUDA 13.0 + NVIDIA driver supporting CUDA 13.0+. Reboot Windows after install."
+    },
+    {
+      "id": "pyzed_5_6_cp315",
+      "filename": "pyzed-5.6-cp315-cp315-win_amd64.whl",
+      "url": "https://download.stereolabs.com/zedsdk/5.6/whl/win_amd64/pyzed-5.6-cp315-cp315-win_amd64.whl",
+      "release_asset": "pyzed-5.6-cp315-cp315-win_amd64.whl",
+      "bytes": 1464160,
+      "sha256": "1753CCCEE9A46E41202395E74C6D71D6CD2C3CB438E1BA00D40D1B46608FC0FF",
+      "requires_admin": false,
+      "notes": "Offline fallback wheel for Python 3.15 x64; get_python_api.py auto-selects wheels for Python 3.8-3.15."
+    }
+  ],
+  "comfyui": {
+    "recommended_version": "0.46.0+",
+    "custom_nodes": [
+      {
+        "name": "ComfyUI-Inpaint-CropAndStitch",
+        "repo": "https://github.com/lquesada/ComfyUI-Inpaint-CropAndStitch.git",
+        "tested_commit": "6005efc"
+      },
+      {
+        "name": "comfyui-inpaint-nodes",
+        "repo": "https://github.com/Acly/comfyui-inpaint-nodes.git",
+        "tested_commit": "c080194",
+        "extra_pip": ["opencv-python-headless"]
+      }
+    ],
+    "ungated_models": [
+      {
+        "name": "LaMa (big-lama.pt)",
+        "url": "https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt",
+        "target_subpath": "models/inpaint/big-lama.pt",
+        "notes": "Apache-2.0, fast non-hallucinating background continuation."
+      },
+      {
+        "name": "SD 1.5 Inpainting (8GB fallback)",
+        "url": "https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-inpainting/resolve/main/sd-v1-5-inpainting.ckpt",
+        "target_subpath": "models/checkpoints/sd-v1-5-inpainting.ckpt",
+        "notes": "4.27 GB, default checkpoint for bt comfy inpaint."
+      }
+    ],
+    "gated_models_manual": [
+      {
+        "name": "Stable Video 3D (sv3d_u / sv3d_p)",
+        "repo_url": "https://huggingface.co/stabilityai/sv3d",
+        "target_dir": "models/checkpoints/",
+        "files": ["sv3d_u.safetensors", "sv3d_p.safetensors"]
+      },
+      {
+        "name": "FLUX.1 Fill [dev] (Recommended for ThinkStation P8 48GB)",
+        "repo_url": "https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev",
+        "target_dir": "models/diffusion_models/",
+        "files": ["flux1-fill-dev.safetensors"],
+        "companions": [
+          "models/vae/ae.safetensors",
+          "models/text_encoders/clip_l.safetensors",
+          "models/text_encoders/t5xxl_fp16.safetensors"
+        ]
+      }
+    ]
+  },
+  "unreal": {
+    "tested_version": "5.8.4",
+    "builtin_plugins": [
+      "PythonScriptPlugin",
+      "EditorScriptingUtilities",
+      "SequencerScripting",
+      "Interchange",
+      "MovieRenderPipeline",
+      "LiveLink",
+      "LiveLinkCamera",
+      "LidarPointCloud"
+    ],
+    "stereolabs_plugins": [
+      {
+        "name": "ZEDLiveLink",
+        "repo": "https://github.com/stereolabs/zed-livelink.git",
+        "uplugin_rel": "ZEDLiveLink/ZEDLiveLink.uplugin",
+        "patch": "setup/ue58_zed_livelink_iwyu.patch",
+        "requires_zed_sdk_at_build": false
+      },
+      {
+        "name": "Stereolabs",
+        "repo": "https://github.com/stereolabs/zed-UE5.git",
+        "uplugin_rel": "Plugins/Stereolabs/Stereolabs.uplugin",
+        "patch": null,
+        "requires_zed_sdk_at_build": true,
+        "notes": "Requires ZED SDK 5.6.x (ZED_SDK_ROOT_DIR) + CUDA_PATH + Visual Studio C++ build tools."
+      }
+    ]
+  }
+}
