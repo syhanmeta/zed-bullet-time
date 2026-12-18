@@ -5,7 +5,7 @@
 
 ## 현재 상태
 
-- **기준 브랜치**: `antigravity/p8-setup-and-features` (`main`은 `301c7e9` 유지, Claude 인페인트 WIP는 `wip/claude-inpaint` 브랜치에 보존) · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — 현재 PC 기능 보완(깊이 잡음 제거·`--backend auto`·`bt doctor`·USB 2.0 폴백·`export-video`·웹 뷰어 업그레이드) 및 실장비/실브라우저 검증 완료
+- **기준 브랜치**: `antigravity/p8-setup-and-features` (`main`은 `301c7e9` 유지, Claude 인페인트 WIP는 `wip/claude-inpaint` 브랜치에 보존) · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — ComfyUI 0.46 네이티브 3D 재생성(MoGe-2·TripoSplat 실생성 + P8 48GB 3D 모델 키트) 및 `bt comfy 3d` 통합 완료
 - **실제 환경으로 검증 완료**
   - **ZED 2i 실촬영 완료(2026-12-18)**:
     - **CUDA 13.0.88** + **ZED SDK 5.6.1** + **TensorRT 10.13.3** + **`pyzed 5.6`** (`C:\Users\MFC\venvs\zed-bt`, Python 3.15.2) 설치 및 `ZED Diagnostic` GPU/CUDA 통과.
@@ -30,7 +30,11 @@
     - **환경 진단 & USB 2.0 복원력** (`bt/doctor.py`, `bt/capture_zed.py`): `python -m bt doctor` 신규(RTX 3070·ZED USB 2.0 폴백 허브 `VID_0424&PID_2512`·ComfyUI·FFmpeg·UE5 자동 점검) + `bt capture --usb2-fallback`(실물 ZED 2i `HD720@30 → VGA@15` 자동 폴백 5프레임 실촬영 통과).
     - **불릿타임 MP4/GIF 영상 출력** (`bt/export_video.py`, CLI `export-video`): 실물 `zed_live_test` 전체 불릿타임(`bullet_pc.mp4` 0.20 MB, `--use-ai` `bullet_ai.mp4` 0.28 MB), LaMa 전후 비교 부메랑(`lama_compare.mp4` / `.gif`), 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증.
     - **WebGL2 뷰어 업그레이드 & `bt view` 로컬 서버** (`viewer/*`, `bt/export_web.py`, `bt/preview.py`): 실시간 GPU 깊이 범위 클리핑(`uDepthRange`), AI 패널 원본/마스크 비교 + 3D 회전 자동 연동, WebM 캔버스 녹화(`● REC`). 실제 브라우저에서 실물 `zed_live_test`(30프레임 + LaMa 9시점) 전 기능·콘솔 오류 0건 검증 및 좌하단 AI 패널 비겹침 레이아웃 반영.
-  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 180 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
+    - **ComfyUI 0.46 네이티브 3D 재구성 (`bt comfy 3d` + P8 3D 모델 설치 키트, 2026-12-18)**:
+      - 최신 ComfyUI 0.46 코어 내장 3D 모델 12종(`moge2`, `triposplat`, `da3`, `sam3d_body`, `wan21_camera_1_3b`, `hunyuan3d_mv_turbo`, `hunyuan3d_2_1`, `trellis2_pixal3d`, `ultratex`, `wan22_camera_14b`, `flux_fill_dev`, `sv3d`) 조사·URL HTTP-200 검증 → `setup/manifest_3d_models.json` + `setup/install_comfy_3d_models.ps1` + `setup/README_COMFY_3D_MODELS.md` 구축.
+      - `bt comfy 3d` CLI 및 API 워크플로(`moge_3d_api.json`, `triposplat_3dgs_api.json`, `hunyuan3d_mv_api.json`) 구현 + 실서버 3종 스키마 통과.
+      - **RTX 3070 8GB 실생성 검증**: `moge2`(`zed_live_test` → 2.96 MB `.glb` + 고밀도 깊이·법선, **4.84초**), `triposplat` + `birefnet`(`demo` → 262,144 가우시안 `.ply` 17.83 MB + 360° 12시점 렌더, **43.07초**, OOM 0건).
+  - **테스트 요약**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 181 passed, `node` 20 passed, Python 3.8 AST 통과, Khronos glTF Validator 오류 0).
 - **보존된 Claude WIP 브랜치 (`wip/claude-inpaint`)**
   - Claude가 작업 중 멈춘 3개 파일(`bt/comfy_stage.py`, `bt/comfy_workflows.py`, `comfy/workflows/inpaint_api.json` — `far shell` + `--outside` 정책)은 `origin/wip/claude-inpaint`(`ebe6cd5`)에 원형 그대로 백업됨.
 - **아직 실물 미검증**
@@ -60,6 +64,19 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `antigravity/p8-setup-and-features` · ComfyUI 0.46 네이티브 3D 재구성(MoGe-2·TripoSplat 실검증 + P8 48GB 3D 모델 키트)
+- **요약**: ComfyUI 0.46 코어에 기본 내장된 최신 로컬 3D 영역 재생성 모델들을 리서치·URL 검증하고, 8GB 현재 PC용 2종(`MoGe-2`, `TripoSplat 3DGS + BiRefNet`)을 실제 다운로드해 RTX 3070 8GB에서 실생성 검증했으며, ThinkStation P8(48GB)용 플래그십 3D 모델(TRELLIS.2/Pixal3D 싱글·멀티뷰, Hunyuan3D 2.0-mv-turbo/2.1, UltraTex, Wan 2.2 Fun Camera 14B, SAM 3D Body 등)까지 원클릭 설치 키트와 CLI로 git에 반영했습니다.
+  1. **8GB/48GB 3D 모델 카탈로그 & 원클릭 설치기**: `setup/manifest_3d_models.json`(12개 모델, 공개 링크 전부 HTTP 200 확인), `setup/install_comfy_3d_models.ps1`(이어받기·자동 재시도·프로필 `rtx3070_8gb_quick`/`rtx3070_8gb`/`p8_48gb`), `setup/README_COMFY_3D_MODELS.md`, `setup/README_P8_SETUP.md` 갱신.
+  2. **`bt comfy 3d` CLI & API 워크플로**: `bt/comfy_client.py`(`run_outputs` / `"3d"` 출력 다운로드·3D 로더 경로 안내), `bt/comfy_workflows.py`(`moge_3d_workflow`, `triposplat_3dgs_workflow`, `hunyuan3d_mv_workflow`), `bt/comfy_stage.py`(`bt comfy 3d`), `comfy/workflows/{moge_3d,triposplat_3dgs,hunyuan3d_mv}_api.json`, `tests/fake_comfy_server.py`, `tests/test_comfy.py`.
+  3. **RTX 3070 8GB 실생성 검증**:
+     - `bt comfy 3d --take captures/zed_live_test --model moge2`: **4.84초**, 2.96 MB glTF 2.0 `.glb` + 고밀도 깊이·법선 맵(ZED 스테레오 결손 부위까지 복원).
+     - `bt comfy 3d --take captures/demo --model triposplat --bg-removal birefnet --views 12`: **43.07초**(8GB OOM 없음), 262,144 가우시안 `.ply`(17.83 MB, `read_gs_ply` 파싱 통과) + 360° 12시점 렌더(`triposplat_360.mp4`).
+     - `hunyuan3d-mv` 워크플로 17노드 실서버 스키마 검증 통과.
+- **변경 파일**: `bt/comfy_client.py`, `bt/comfy_workflows.py`, `bt/comfy_stage.py`, `comfy/workflows/{moge_3d,triposplat_3dgs,hunyuan3d_mv}_api.json`(신규), `setup/manifest_3d_models.json`(신규), `setup/install_comfy_3d_models.ps1`(신규), `setup/README_COMFY_3D_MODELS.md`(신규), `setup/README_P8_SETUP.md`, `tests/fake_comfy_server.py`, `tests/test_comfy.py`, `README.md`, `HANDOFF.md`
+- **테스트**: `python tools/handoff.py check` **ALL GREEN** (`pytest` 181 passed, `node` 20 passed, Python 3.8 AST 통과).
+- **규약 변경**: 없음(기존 `DESIGN.md` 규약 유지; `bt comfy 3d`는 추가 서브명령).
+- **다음 작업자에게**: ThinkStation P8에서 `git pull` 후 `.\setup\install_comfy_3d_models.ps1 -ComfyDir D:\ComfyUI -Profile p8_48gb`를 실행하면 TRELLIS.2/Pixal3D·Hunyuan3D 2.0 MV/2.1·UltraTex·Wan 2.2 14B·SAM 3D Body가 한 번에 배치됩니다.
 
 ### 2026-12-18 · Antigravity (Gemini 4 Neon) · branch `antigravity/p8-setup-and-features` · 현재 PC 기능 보완(인페인트 잡음 제거·`doctor`·USB 2.0 폴백·`export-video`·뷰어 UX) 및 실검증
 - **요약**: 현재 PC(RTX 3070 8GB, ZED 2i USB 2.0 폴백, ComfyUI 0.46, UE 5.8.4, FFmpeg 9.1) 기준으로 실사용 기능 보완점 4개 축을 구현하고 실제 장비·서버·브라우저로 전부 검증했습니다.

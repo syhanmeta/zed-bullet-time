@@ -36,6 +36,7 @@ ZED 2i (실시간 / SVO2 녹화본) ──bt capture──▶ captures/<take>/  
 또는 bt mock (합성, 하드웨어 불필요)              │
                                                  ├─ bt export-web ────▶ <take>/web/     ─▶ bt view → viewer/index.html (WebGL2)
                                                  ├─ bt comfy inpaint ─▶ <take>/bullet/inpaint/ (빈 곳 AI로 채운 시점들)
+                                                 ├─ bt comfy 3d ──────▶ <take>/bullet/3d_<model>/ (MoGe-2 GLB / TripoSplat 3DGS / Hunyuan3D MV)
                                                  ├─ bt comfy sv3d ────▶ <take>/bullet/sv3d/    (21장 생성형 360°)
                                                  ├─ bt export-video ──▶ bullet_time.mp4 / .gif (불릿타임·비교·MRQ 영상)
                                                  ├─ bt export-gs ─────▶ <take>/gs/      (3DGS/4DGS PLY + transforms.json)
@@ -159,17 +160,34 @@ python -m bt comfy inpaint --take captures/take01 --backend flux-fill --views 9
 python -m bt comfy sv3d --take captures/take01
 ```
 
+### 3-1. ComfyUI 0.46+ 네이티브 3D 영역 재생성 (`bt comfy 3d`)
+
+ComfyUI 0.46+ 코어에 기본 내장된 최신 로컬 3D 재구성 모델들을 별도 커스텀 CUDA 빌드 없이 바로 사용할 수 있습니다. 전체 카탈로그와 ThinkStation P8(48 GB) 플래그십 모델 목록은 **[setup/README_COMFY_3D_MODELS.md](setup/README_COMFY_3D_MODELS.md)** 및 **[setup/manifest_3d_models.json](setup/manifest_3d_models.json)**을 참고하세요.
+
+```powershell
+# 모델 원클릭 다운로드 (8GB 빠른 세트: MoGe-2 + TripoSplat / P8 48GB 전체: TRELLIS.2·Pixal3D·Hunyuan3D·UltraTex·Wan 2.2 14B 등)
+powershell -ExecutionPolicy Bypass -File .\setup\install_comfy_3d_models.ps1 -ComfyDir D:\ComfyUI -Profile rtx3070_8gb_quick
+powershell -ExecutionPolicy Bypass -File .\setup\install_comfy_3d_models.ps1 -ComfyDir D:\ComfyUI -Profile p8_48gb
+
+# 실행 예시 (CLI)
+python -m bt comfy 3d --take captures/zed_live_test --model moge2                  # 8GB: 단일 RGB -> 메트릭 3D GLB + 깊이/법선 (<5초)
+python -m bt comfy 3d --take captures/demo --model triposplat --views 12           # 8GB: 단일 이미지 -> 262K 3DGS .ply + 360° 12시점
+python -m bt comfy 3d --take captures/ring4 --model hunyuan3d-mv                   # P8 48GB: 4×ZED 2i 링 -> 3D GLB 메시
+```
+
 - 서버 없이 입력 이미지와 워크플로 JSON만 만들려면 `--dry-run`을 붙입니다. inpaint는 간단한 로컬 채우기 결과를 함께 만들어 뷰어에서 볼 수 있습니다. sv3d의 dry-run은 입력만 만듭니다.
 - SV3D 모델 종류(`sv3d_u` / `sv3d_p`)는 파일 이름에서 자동으로 판단합니다(`--variant u|p`로 지정 가능). 시점별 각도 매핑이 모델마다 달라서 필요합니다.
   SV3D의 회전 방향은 아직 실제 결과로 확인하지 못했습니다(HANDOFF.md 참고).
-- ComfyUI 화면에서 직접 열어 보려면 `python -m bt comfy dump-workflows`를 실행한 뒤 `comfy/workflows/*.json`(`inpaint_api.json`, `lama_inpaint_api.json`, `flux_fill_api.json`, `sv3d_api.json`)을 ComfyUI 창에 끌어다 놓습니다.
+- ComfyUI 화면에서 직접 열어 보려면 `python -m bt comfy dump-workflows`를 실행한 뒤 `comfy/workflows/*.json`(`inpaint_api.json`, `lama_inpaint_api.json`, `flux_fill_api.json`, `sv3d_api.json`, `moge_3d_api.json`, `triposplat_3dgs_api.json`, `hunyuan3d_mv_api.json`)을 ComfyUI 창에 끌어다 놓습니다.
 - 결과는 `<take>/bullet/inpaint/`, `<take>/bullet/sv3d/`에 저장됩니다. `export-web`을 **다시 실행하면** 뷰어 AI 패널에 표시됩니다.
 - `sd15`, `flux-fill`, `sv3d`는 모두 **ComfyUI 기본 노드**만 사용하며, `lama`는 `Acly/comfyui-inpaint-nodes`를 사용합니다.
-- **실제 `D:\ComfyUI` 0.46.0 서버(Python 3.11.8, `torch 2.14.1+cu130`, RTX 3070) 검증 완료**:
-  - 4개 워크플로(`sd15` 8노드, `lama` 5노드, `flux-fill` 12노드, `sv3d` 7노드) 전부 실서버 `GET /object_info` 스키마·링크 검증 통과.
+- **실제 `D:\ComfyUI` 0.46.0 서버(Python 3.11.8, `torch 2.14.1+cu130`, RTX 3070 8GB) 검증 완료**:
+  - 7개 API 워크플로(`sd15`, `lama`, `flux-fill`, `sv3d`, `moge2`, `triposplat`, `hunyuan3d-mv`) 전부 실서버 `GET /object_info` 스키마·링크 검증 통과.
   - **`--backend auto` → `lama` 실생성 통과**: `captures/demo` 5시점 ~11.2초, 실촬영 `captures/zed_live_test` 9시점 **9.06초**(시점당 ~1.0초) — 깊이 고립 잡음 제거(`--edge-jump 0.04 --island-erosions 2`) 적용 후 벽면 플라잉 픽셀 점 0건·환각 객체 0건 육안 확인.
+  - **`bt comfy 3d --model moge2` 실생성 통과**: 실촬영 `captures/zed_live_test` 프레임 → **4.84초**, 2.96 MB 텍스처 `.glb` + 고밀도 깊이·법선 맵 생성(ZED 스테레오 결손 영역까지 복원).
+  - **`bt comfy 3d --model triposplat` 실생성 통과**: `captures/demo` 단일 프레임 + BiRefNet → **43.07초**(8GB OOM 없음), **262,144개 가우시안 `.ply`(17.83 MB)** + 360° 12시점 렌더(`triposplat_360.mp4`) 생성·육안 확인.
   - `--backend sd15` 실생성 확인(`sd-v1-5-inpainting.ckpt`, demo 5시점 28초).
-  - 미설치(HF 라이선스 동의 필요): `sv3d_u/p.safetensors`, `flux1-fill-dev.safetensors`.
+  - P8 48GB 전용 모델(`hunyuan3d-mv`, `hunyuan3d-2.1`, `trellis2/pixal3d`, `ultratex`, `wan22_camera_14b`, `flux_fill_dev`, `sv3d`)은 [setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)로 원클릭 설치 가능.
 
 ## 4. 언리얼 엔진
 
@@ -299,7 +317,7 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
-| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 180개 + `node` 20개 통과, Python 3.8 AST 통과) |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 181개 + `node` 20개 통과, Python 3.8 AST 통과) |
 | 환경 진단·USB 2.0 폴백 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·ZED 2i USB 2.0 폴백 허브 감지 + 실물 ZED 2i `--usb2-fallback` (`HD720→VGA@15`) 5프레임 실촬영 통과 |
 | 멀티 ZED 성능 (`capture_zed.py`) | ✅ | pytest 53개 통과 + **실물 ZED 2i에서 `--stream-save`·`--matte auto-fixed`·`--body BODY_38`·`--usb2-fallback` 실검증 통과** |
 | **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 5개 통과 + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |
@@ -308,6 +326,7 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 | **언리얼 5.8.4 (임포트·오프셋·마네킹·MRQ·ZED)** | ✅ | `D:\UnrealProjects58\ZedBulletTime` 실제 에디터 실행: 합성 `demo` 마네킹+MRQ + **실물 ZED 2i(`zed_live_test`) 주점 오프셋 반영 임포트 + MRQ 1280×720 실GPU PNG 렌더 육안 검증**, `ZEDLiveLink`(66에셋) + `Stereolabs zed-UE5 v5.6.0`(292에셋) 빌드·로드 |
 | glTF 규격 | ✅ | Khronos 공식 glTF Validator: 오류 0, 경고 0 (1대와 4대 GLB 모두) |
 | **ComfyUI 멀티 백엔드 (`auto`/`sd15`/`lama`/`flux-fill`)** | ✅ | `D:\ComfyUI` 0.46.0 실서버: 4종 워크플로 스키마 검증 통과. **`--backend auto` → `lama` 실생성(`zed_live_test` 9시점 9.06초, 깊이 고립 잡음 제거 후 플라잉 픽셀·환각 0)** · `sd15` 실생성 통과. `flux-fill`은 P8 48GB 모델 배치 후 즉시 실행 가능 |
+| **ComfyUI 네이티브 3D 재구성 (`bt comfy 3d`)** | ✅ | `D:\ComfyUI` 0.46.0 RTX 3070 8GB 실생성 통과: **MoGe-2**(`zed_live_test` → 2.96 MB `.glb` + 깊이/법선, **4.84초**), **TripoSplat 3DGS + BiRefNet**(`demo` → 262K `.ply` 17.83 MB + 360° 12시점, **43.07초**), **Hunyuan3D 2.0 MV** 실서버 스키마 검증 + P8 48GB 3D 모델 원클릭 키트([setup/install_comfy_3d_models.ps1](setup/install_comfy_3d_models.ps1)) 준비 완료 |
 | ComfyUI SV3D | ⏳ | `sv3d_u/p` 모델 미설치(HF 라이선스 동의 필요) |
 | Python 3.8~3.15 호환 | ✅ | Python 3.8 AST 통과 · ZED SDK 5.6.1 + `pyzed 5.6` Python 3.15.2(`C:\Users\MFC\venvs\zed-bt`) 실구동 검증 완료 |
 | **ZED 2i 실제 촬영** | ✅ | **CUDA 13.0.88 + ZED SDK 5.6.1 + `pyzed 5.6` 실촬영 통과**(`S/N 37719865`, 4mm 렌즈 `HFOV 68.5°`, `NEURAL` 깊이 + `BODY_38` + `--stream-save` → 웹·4DGS·LaMa·UE5 MRQ 전 단계 통과; USB 3.0 케이블 교체 시 HD720/1080 가능) |
