@@ -6,6 +6,8 @@ import os
 import signal
 import sys
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -564,3 +566,549 @@ def test_ctrl_c_while_writing_skips_queued_frames(sl, tmp_path, monkeypatch, cap
     assert cz.main(parse("--out", tmp_path / "t", "--frames", 40)) == 130
     assert calls["n"] < 40  # queued frames were cancelled instead of all being encoded
     assert "aborted by Ctrl+C" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------ parallel grab
+def test_parallel_grab_runs_cameras_concurrently(sl, monkeypatch):
+    sl.DEVICES = [111, 222, 333, 444]
+    units = []
+    args = parse("--out", "unused", "--serials", "111,222,333,444")
+    for i, s in enumerate(sl.DEVICES):
+        units.append(cz._open_unit(sl, i, s, args, sl.DEPTH_MODE.NEURAL, sl.RESOLUTION.HD720, None, True))
+    runtime = sl.RuntimeParameters()
+
+    orig_grab = sl.Camera.grab
+    barrier = threading.Barrier(4, timeout=2.0)
+    delay_s = 0.08
+
+    def slow_grab(self, rt=None):
+        barrier.wait()  # only succeeds if all 4 cameras are inside grab() simultaneously
+        time.sleep(delay_s)
+        return orig_grab(self, rt)
+
+    monkeypatch.setattr(sl.Camera, "grab", slow_grab)
+    try:
+        # 1) Backward-compatible 3-arg call (executor=None) still grabs concurrently
+        t0 = time.perf_counter()
+        status, tick0 = cz.grab_tick(sl, units, runtime)
+        dt0 = time.perf_counter() - t0
+        assert status == "ok" and dt0 < delay_s * 3.0
+        assert len(tick0.rgb) == 4
+        assert np.allclose(np.diff(tick0.ts_ms), sl.SKEW_MS, atol=1.01)
+        for ci in range(4):
+            assert np.array_equal(tick0.rgb[ci], render(sl, 0, cam_index=ci, count=4)[0])
+
+        # 2) Reusable executor passed explicitly
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            t1 = time.perf_counter()
+            status, tick1 = cz.grab_tick(sl, units, runtime, executor=ex)
+            dt1 = time.perf_counter() - t1
+        assert status == "ok" and dt1 < delay_s * 3.0
+        for ci in range(4):
+            assert np.array_equal(tick1.rgb[ci], render(sl, 1, cam_index=ci, count=4)[0])
+    finally:
+        for u in units:
+            u.close()
+
+
+def test_parallel_grab_single_direct_and_multi_metadata(sl, tmp_path, monkeypatch):
+    # Single camera: direct zero-overhead grab on main thread, no parallel_grab flag
+    threads_seen = []
+    orig_grab = sl.Camera.grab
+
+    def record_grab(self, rt=None):
+        threads_seen.append(threading.current_thread())
+        return orig_grab(self, rt)
+
+    monkeypatch.setattr(sl.Camera, "grab", record_grab)
+    out1 = tmp_path / "single"
+    assert cz.main(parse("--out", out1, "--frames", 2)) == 0
+    take1 = Take.load(out1)
+    assert all(t is threading.main_thread() for t in threads_seen)
+    assert "parallel_grab" not in take1.extra["capture"]
+
+    # Multi-camera: parallel worker threads + parallel_grab metadata True
+    threads_seen.clear()
+    sl.DEVICES = [111, 222]
+    calib = write_calib(tmp_path / "c.json", sl.DEVICES)
+    out2 = tmp_path / "multi"
+    assert cz.main(parse("--out", out2, "--serials", "111,222", "--calib", calib, "--frames", 2)) == 0
+    take2 = Take.load(out2)
+    assert take2.extra["capture"]["parallel_grab"] is True
+    assert all(t is not threading.main_thread() for t in threads_seen)
+
+
+def test_parallel_grab_eof_and_fail_handling(sl, monkeypatch):
+    sl.DEVICES = [111, 222]
+    args = parse("--out", "unused", "--serials", "111,222")
+    units = [cz._open_unit(sl, i, s, args, sl.DEPTH_MODE.NEURAL, sl.RESOLUTION.HD720, None, True)
+             for i, s in enumerate(sl.DEVICES)]
+    runtime = sl.RuntimeParameters()
+    orig_grab = sl.Camera.grab
+    try:
+        def eof_on_second(self, rt=None):
+            if self._serial == 222:
+                return sl.ERROR_CODE.END_OF_SVOFILE_REACHED
+            return orig_grab(self, rt)
+
+        monkeypatch.setattr(sl.Camera, "grab", eof_on_second)
+        assert cz.grab_tick(sl, units, runtime) == ("eof", None)
+
+        def fail_on_first(self, rt=None):
+            if self._serial == 111:
+                return sl.ERROR_CODE.CORRUPTED_FRAME
+            return orig_grab(self, rt)
+
+        monkeypatch.setattr(sl.Camera, "grab", fail_on_first)
+        status, err = cz.grab_tick(sl, units, runtime)
+        assert status == "fail" and err == sl.ERROR_CODE.CORRUPTED_FRAME
+    finally:
+        for u in units:
+            u.close()
+
+
+# ------------------------------------------------------------ stream-save
+def test_stream_save_matches_buffered_single_and_multi(sl, tmp_path):
+    # Single camera + body tracking
+    out_buf = tmp_path / "buf1"
+    out_str = tmp_path / "str1"
+    assert cz.main(parse("--out", out_buf, "--frames", 6, "--body", "BODY_18")) == 0
+    assert cz.main(parse("--out", out_str, "--frames", 6, "--body", "BODY_18", "--stream-save")) == 0
+    tb, ts = Take.load(out_buf), Take.load(out_str)
+    assert ts.frame_count == tb.frame_count == 6
+    assert ts.timestamps_ms == tb.timestamps_ms
+    assert np.allclose(ts.pivot, tb.pivot)
+    assert ts.body_info == tb.body_info
+    assert ts.extra["capture"]["stream_save"] is True
+    assert ts.extra["capture"]["dropped_frames"] == 0
+    for f in range(6):
+        assert np.array_equal(ts.read_rgb("cam0", f), tb.read_rgb("cam0", f))
+        assert np.array_equal(ts.read_depth_m("cam0", f), tb.read_depth_m("cam0", f))
+        assert np.array_equal(ts.read_mask("cam0", f), tb.read_mask("cam0", f))
+        assert ts.read_bodies(f) == tb.read_bodies(f)
+
+    # Multi-camera ring
+    sl.DEVICES = [111, 222, 333]
+    calib = write_calib(tmp_path / "c3.json", sl.DEVICES)
+    out_mb = tmp_path / "buf3"
+    out_ms = tmp_path / "str3"
+    assert cz.main(parse("--out", out_mb, "--serials", "111,222,333", "--calib", calib, "--frames", 5)) == 0
+    assert cz.main(parse("--out", out_ms, "--serials", "111,222,333", "--calib", calib, "--frames", 5,
+                         "--stream-save")) == 0
+    mb, ms = Take.load(out_mb), Take.load(out_ms)
+    assert ms.frame_count == mb.frame_count == 5
+    assert ms.timestamps_ms == mb.timestamps_ms
+    assert np.allclose(ms.pivot, mb.pivot)
+    assert ms.extra["capture"]["sync_skew_ms"] == mb.extra["capture"]["sync_skew_ms"]
+    assert ms.extra["capture"]["parallel_grab"] is True
+    assert ms.extra["capture"]["stream_save"] is True
+    for cam in mb.cameras:
+        for f in range(5):
+            assert np.array_equal(ms.read_rgb(cam.id, f), mb.read_rgb(cam.id, f))
+            assert np.array_equal(ms.read_depth_m(cam.id, f), mb.read_depth_m(cam.id, f))
+            assert np.array_equal(ms.read_mask(cam.id, f), mb.read_mask(cam.id, f))
+
+
+def test_stream_save_backpressure_force_and_conflicts(sl, tmp_path, capsys, monkeypatch):
+    # Conflict with --replay-buffer
+    assert cz.main(parse("--out", tmp_path / "bad", "--stream-save", "--replay-buffer", 0.2)) == 2
+    assert "replay-buffer" in capsys.readouterr().err
+
+    # --force clears stale masks & bodies while keeping derived folders
+    out = tmp_path / "forced"
+    (out / "web").mkdir(parents=True)
+    (out / "web" / "keep.txt").write_text("derived", encoding="utf-8")
+    assert cz.main(parse("--out", out, "--frames", 4, "--body", "BODY_18")) == 0
+    assert cz.main(parse("--out", out, "--frames", 2, "--matte", "none", "--stream-save")) == 2
+    assert cz.main(parse("--out", out, "--frames", 2, "--matte", "none", "--stream-save", "--force")) == 0
+    take = Take.load(out)
+    assert take.frame_count == 2 and take.body_info is None
+    assert take.read_mask("cam0", 1) is None
+    assert take.read_bodies(1) == [] and not (out / "bodies").exists()
+    assert not (out / "cam0" / "000003_rgb.png").exists()
+    assert (out / "web" / "keep.txt").exists()
+
+    # Backpressure: queue_size=2 + workers=1 blocks submit() once 1 is in-flight + 2 are queued
+    cams = mc.ring_cameras(1, 32, 24)
+    rgb = np.zeros((24, 32, 3), np.uint8)
+    dmm = np.full((24, 32), 2500, np.uint16)
+    gate = threading.Event()
+    first_started = threading.Event()
+    orig_write = Take.write_frame
+
+    def gated_write(self, cam_id, index, *a, **k):
+        if index == 0:
+            first_started.set()
+            gate.wait(timeout=5.0)
+        return orig_write(self, cam_id, index, *a, **k)
+
+    monkeypatch.setattr(Take, "write_frame", gated_write)
+    bp_out = tmp_path / "bp"
+    writer = cz._StreamTakeWriter(bp_out, cams, workers=1, queue_size=2, matte=("none", None, None),
+                                  pivot=[0.0, 0.0, -2.5])
+    try:
+        writer.submit(cz.Tick([rgb], [dmm], [1000.0]))
+        assert first_started.wait(timeout=2.0)  # worker took tick 0; queue is now empty
+        writer.submit(cz.Tick([rgb], [dmm], [1033.0]))  # fills slot 1
+        writer.submit(cz.Tick([rgb], [dmm], [1066.0]))  # fills slot 2 (queue full)
+
+        submitted3 = threading.Event()
+        err_box = []
+
+        def push_fourth():
+            try:
+                writer.submit(cz.Tick([rgb], [dmm], [1100.0]))
+                submitted3.set()
+            except BaseException as exc:
+                err_box.append(exc)
+
+        t = threading.Thread(target=push_fourth)
+        t.start()
+        assert not submitted3.wait(timeout=0.12)  # blocked by backpressure!
+        gate.set()
+        assert submitted3.wait(timeout=3.0)
+        t.join(timeout=2.0)
+        assert not err_box
+        final = writer.close()
+        assert final.frame_count == 4 and Take.load(bp_out).frame_count == 4
+    finally:
+        gate.set()
+        writer.abort()
+
+
+def test_stream_save_ctrl_c_graceful_flush(sl, tmp_path, monkeypatch):
+    orig = sl.Camera.grab
+
+    def grab(self, runtime=None):
+        if self._frame == 6:
+            signal.raise_signal(signal.SIGINT)
+        return orig(self, runtime)
+
+    monkeypatch.setattr(sl.Camera, "grab", grab)
+    before = signal.getsignal(signal.SIGINT)
+    out = tmp_path / "stream_sigint"
+    assert cz.main(parse("--out", out, "--frames", 0, "--stream-save")) == 0
+    assert signal.getsignal(signal.SIGINT) is before
+    take = Take.load(out)
+    assert take.frame_count in (7, 8)
+    assert len(take.timestamps_ms) == take.frame_count
+    assert np.linalg.norm(take.pivot_array - mc.PIVOT) < 0.4
+    for f in range(take.frame_count):
+        assert take.read_rgb("cam0", f).shape == (90, 160, 3)
+
+
+def test_stream_save_worker_errors_and_zero_frames(sl, tmp_path, monkeypatch, capsys):
+    # OSError in worker -> exit code 2, clean file system error
+    orig_write = Take.write_frame
+
+    def disk_full(self, *a, **k):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(Take, "write_frame", disk_full)
+    assert cz.main(parse("--out", tmp_path / "err_os", "--frames", 5, "--stream-save")) == 2
+    assert "file system error" in capsys.readouterr().err
+
+    # Generic worker exception -> wrapped in CaptureError -> exit code 2
+    def boom(self, *a, **k):
+        raise RuntimeError("encoder crash")
+
+    monkeypatch.setattr(Take, "write_frame", boom)
+    assert cz.main(parse("--out", tmp_path / "err_rt", "--frames", 5, "--stream-save")) == 2
+    assert "streaming write failed" in capsys.readouterr().err
+
+    # KeyboardInterrupt in worker -> exit code 130, skips remaining queued frames
+    calls = {"n": 0}
+
+    def kb_interrupt(self, *a, **k):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise KeyboardInterrupt
+        return orig_write(self, *a, **k)
+
+    monkeypatch.setattr(Take, "write_frame", kb_interrupt)
+    assert cz.main(parse("--out", tmp_path / "err_kb", "--frames", 30, "--stream-save")) == 130
+    assert calls["n"] < 30
+    assert "aborted by Ctrl+C" in capsys.readouterr().err
+
+    # Zero frames captured (corrupted frames) -> no take.json created
+    monkeypatch.setattr(Take, "write_frame", orig_write)
+    sl.GRAB_WARNING = sl.ERROR_CODE.CORRUPTED_FRAME
+    assert cz.main(parse("--out", tmp_path / "zero", "--frames", 3, "--stream-save")) == 2
+    assert not (tmp_path / "zero" / "take.json").exists()
+
+
+def test_stream_save_lossless_svo_zero_timestamps(sl, tmp_path):
+    svo = tmp_path / "lossless.svo"
+    with open(str(svo), "w", encoding="utf-8") as f:
+        json.dump({"fake_svo": 1, "serial": sl.DEVICES[0], "resolution": "HD720", "fps": 30.0,
+                   "frames": 4, "first_frame": 0, "compression": "LOSSLESS"}, f)
+    out = tmp_path / "stream_ll"
+    assert cz.main(parse("--out", out, "--svo", svo, "--frames", 0, "--stream-save")) == 0
+    take = Take.load(out)
+    assert take.frame_count == 4
+    assert np.allclose(take.timestamps_ms, [0.0, 1000 / 30.0, 2000 / 30.0, 3000 / 30.0])
+
+
+# ------------------------------------------------------------ auto-fixed matte
+def test_parse_matte_auto_fixed():
+    assert cz.parse_matte("auto-fixed") == ("auto-fixed", None, None)
+    assert cz.parse_matte(" AUTO-FIXED ") == ("auto-fixed", None, None)
+
+
+def _synth_depth_mm(z_m, h=30, w=40):
+    d = np.zeros((h, w), np.uint16)
+    if z_m > 0:
+        d[5:25, 10:30] = int(round(z_m * 1000.0))
+    return d
+
+
+def test_matte_auto_fixed_buffered_uses_middle_tick_once_per_camera(tmp_path, monkeypatch):
+    cams = mc.ring_cameras(2, 40, 30)
+    rgb = np.full((30, 40, 3), 120, np.uint8)
+    # Depth shifts widely per frame; middle tick (index 2) is cam0=3.0m, cam1=2.2m
+    c0_depths = [1.4, 2.0, 3.0, 4.6, 5.2]
+    c1_depths = [5.0, 4.0, 2.2, 1.2, 1.0]
+    ticks = [
+        cz.Tick([rgb, rgb], [_synth_depth_mm(z0), _synth_depth_mm(z1)], [1000.0 + i * 33.3, 1003.0 + i * 33.3])
+        for i, (z0, z1) in enumerate(zip(c0_depths, c1_depths))
+    ]
+    band_calls = []
+    orig_band = cz.auto_subject_band
+
+    def spy_band(d, *a, **k):
+        res = orig_band(d, *a, **k)
+        band_calls.append(res)
+        return res
+
+    monkeypatch.setattr(cz, "auto_subject_band", spy_band)
+    out = tmp_path / "fixed_buf"
+    cz.write_take(out, ticks, cams, matte=("auto-fixed", None, None))
+    assert len(band_calls) == 2  # computed ONCE per camera
+    assert band_calls[0] == pytest.approx((2.4, 3.6), abs=0.02)
+    assert band_calls[1] == pytest.approx((1.6, 2.8), abs=0.02)
+
+    take = Take.load(out)
+    # cam0: only middle frame (3.0m) falls inside fixed 2.4..3.6m; frame 0 (1.4m) & frame 3 (4.6m) are excluded
+    assert take.read_mask("cam0", 2).sum() > 100
+    assert take.read_mask("cam0", 0).sum() == 0
+    assert take.read_mask("cam0", 3).sum() == 0
+    # cam1: only middle frame (2.2m) falls inside fixed 1.6..2.8m; frame 0 (5.0m) & frame 3 (1.2m) are excluded
+    assert take.read_mask("cam1", 2).sum() > 100
+    assert take.read_mask("cam1", 0).sum() == 0
+    assert take.read_mask("cam1", 3).sum() == 0
+
+
+def test_matte_auto_fixed_stream_computes_once_on_first_valid_depth(tmp_path, monkeypatch):
+    cams = mc.ring_cameras(2, 40, 30)
+    rgb = np.full((30, 40, 3), 120, np.uint8)
+    # Tick 0: cam0 has NO valid depth (0), cam1 has 2.4m -> cam1 locks on tick 0, cam0 locks on tick 1 (3.2m)
+    c0_depths = [0.0, 3.2, 5.0, 3.2]
+    c1_depths = [2.4, 4.8, 2.4, 4.8]
+    ticks = [
+        cz.Tick([rgb, rgb], [_synth_depth_mm(z0), _synth_depth_mm(z1)], [1000.0 + i * 33.3, 1003.0 + i * 33.3])
+        for i, (z0, z1) in enumerate(zip(c0_depths, c1_depths))
+    ]
+    band_calls = []
+    orig_band = cz.auto_subject_band
+
+    def spy_band(d, *a, **k):
+        res = orig_band(d, *a, **k)
+        band_calls.append(res)
+        return res
+
+    monkeypatch.setattr(cz, "auto_subject_band", spy_band)
+    out = tmp_path / "fixed_str"
+    writer = cz._StreamTakeWriter(out, cams, matte=("auto-fixed", None, None), workers=2, planned_frames=4)
+    for t in ticks:
+        writer.submit(t)
+    writer.close()
+
+    assert len(band_calls) == 2  # ONCE per camera total (skipping all-zero tick 0 for cam0)
+    assert writer.fixed_bands[0] == pytest.approx((2.6, 3.8), abs=0.02)
+    assert writer.fixed_bands[1] == pytest.approx((1.8, 3.0), abs=0.02)
+
+    take = Take.load(out)
+    assert take.read_mask("cam0", 0).sum() == 0  # all-zero depth
+    assert take.read_mask("cam0", 1).sum() > 100  # 3.2m in fixed band
+    assert take.read_mask("cam0", 2).sum() == 0  # 5.0m outside fixed band
+    assert take.read_mask("cam0", 3).sum() > 100  # 3.2m in fixed band
+    assert take.read_mask("cam1", 0).sum() > 100  # 2.4m in fixed band
+    assert take.read_mask("cam1", 1).sum() == 0  # 4.8m outside fixed band
+    assert take.read_mask("cam1", 2).sum() > 100  # 2.4m in fixed band
+    assert take.read_mask("cam1", 3).sum() == 0  # 4.8m outside fixed band
+
+
+def test_matte_auto_fixed_cli_buffered_and_stream(sl, tmp_path):
+    out_b = tmp_path / "af_buf"
+    out_s = tmp_path / "af_str"
+    assert cz.main(parse("--out", out_b, "--frames", 4, "--matte", "auto-fixed")) == 0
+    assert cz.main(parse("--out", out_s, "--frames", 4, "--matte", "auto-fixed", "--stream-save")) == 0
+    for out in (out_b, out_s):
+        take = Take.load(out)
+        assert take.extra["capture"]["matte"] == "auto-fixed"
+        for f in range(4):
+            assert take.read_mask("cam0", f).sum() > 50
+
+
+# ------------------------------------------------------------ multi-SVO
+def test_parse_svos():
+    assert cz.parse_svos(None) is None
+    assert cz.parse_svos("   ") is None
+    assert cz.parse_svos("a.svo2") == ["a.svo2"]
+    assert cz.parse_svos("dir name/a.svo2, dir name/b.svo2 ") == ["dir name/a.svo2", "dir name/b.svo2"]
+    with pytest.raises(cz.CaptureError):
+        cz.parse_svos(" , ")
+
+
+def test_multi_svo_validation_errors(sl, tmp_path, capsys):
+    sl.DEVICES = [111, 222]
+    s0 = write_svo(tmp_path / "c0.svo2", sl, frames=6, serial=111)
+    s1 = write_svo(tmp_path / "c1.svo2", sl, frames=6, serial=222)
+    calib = write_calib(tmp_path / "c.json", sl.DEVICES)
+
+    # Multi-SVO requires --calib
+    assert cz.main(parse("--out", tmp_path / "no_cal", "--svo", "%s,%s" % (s0, s1))) == 2
+    assert "ZED360" in capsys.readouterr().err
+
+    # Missing path in list gives clean error
+    missing = tmp_path / "missing.svo2"
+    assert cz.main(parse("--out", tmp_path / "miss", "--svo", "%s,%s" % (s0, missing), "--calib", calib)) == 2
+    assert "SVO file not found" in capsys.readouterr().err
+
+    # Conflicts with --serials and --record-svo
+    assert cz.main(parse("--out", tmp_path / "conf1", "--svo", "%s,%s" % (s0, s1), "--calib", calib,
+                         "--serials", "111,222")) == 2
+    assert cz.main(parse("--out", tmp_path / "conf2", "--svo", "%s,%s" % (s0, s1), "--calib", calib,
+                         "--record-svo", tmp_path / "r.svo2")) == 2
+
+
+def test_multi_svo_timestamp_alignment_out_of_phase(sl, tmp_path):
+    sl.DEVICES = [111, 222, 333]
+    calib = write_calib(tmp_path / "zed360.json", sl.DEVICES)
+    # Recordings started out of phase: cam0 at rec 0, cam1 at rec 3, cam2 at rec 1
+    s0 = write_svo(tmp_path / "c0.svo2", sl, frames=10, serial=111, first_frame=0)
+    s1 = write_svo(tmp_path / "c1.svo2", sl, frames=10, serial=222, first_frame=3)
+    s2 = write_svo(tmp_path / "c2.svo2", sl, frames=10, serial=333, first_frame=1)
+
+    out = tmp_path / "msvo"
+    assert cz.main(parse("--out", out, "--svo", "%s,%s,%s" % (s0, s1, s2), "--calib", calib, "--frames", 0)) == 0
+    take = Take.load(out)
+    assert take.source == "svo"
+    assert [c.serial for c in take.cameras] == [111, 222, 333]
+    # cam0 skipped 3 frames (0,1,2) so remaining frames are rec 3..9 = 7 aligned frames
+    assert take.frame_count == 7
+    ring = mc.ring_cameras(3, 160, 90)
+    for ci, (cam, gt) in enumerate(zip(take.cameras, ring)):
+        assert np.allclose(cam.pose, gt.pose, atol=1e-9)
+        assert np.array_equal(take.read_rgb(cam.id, 0), render(sl, 3, cam_index=ci, count=3)[0])
+        assert np.array_equal(take.read_rgb(cam.id, 6), render(sl, 9, cam_index=ci, count=3)[0])
+    cap = take.extra["capture"]
+    assert cap["parallel_grab"] is True
+    assert cap["svo"] == [str(s0), str(s1), str(s2)]
+    assert cap["sync_skew_ms"]["max"] <= 0.5 * (1000.0 / 30.0)
+    assert cap["sync_skew_ms"]["max"] == pytest.approx(2 * sl.SKEW_MS, abs=1.01)
+
+
+def test_multi_svo_threshold_boundary_eof_and_lossless(sl, tmp_path, monkeypatch):
+    sl.DEVICES = [111, 222]
+    calib = write_calib(tmp_path / "c2.json", sl.DEVICES)
+
+    def write_custom_svo(path, serial, frames, first_frame=0, ts_offset_ms=0.0, compression="H264"):
+        with open(str(path), "w", encoding="utf-8") as f:
+            json.dump({"fake_svo": 1, "serial": serial, "resolution": "HD720", "fps": 30.0,
+                       "frames": frames, "first_frame": first_frame,
+                       "ts_offset_ms": ts_offset_ms, "compression": compression}, f)
+        return path
+
+    monkeypatch.setattr(sl, "SKEW_MS", 0.0)
+    # 1) Lag <= 0.5 * (1000/30) = 16.67 ms -> no advancement, all 5 frames kept
+    a0 = write_custom_svo(tmp_path / "a0.svo2", 111, frames=5, ts_offset_ms=0.0)
+    a1 = write_custom_svo(tmp_path / "a1.svo2", 222, frames=5, ts_offset_ms=14.0)
+    assert cz.main(parse("--out", tmp_path / "within", "--svo", "%s,%s" % (a0, a1), "--calib", calib,
+                         "--frames", 0)) == 0
+    t_within = Take.load(tmp_path / "within")
+    assert t_within.frame_count == 5
+    assert t_within.extra["capture"]["sync_skew_ms"]["max"] == pytest.approx(14.0, abs=1.01)
+
+    # 2) Lag > 16.67 ms (22 ms) -> cam0 advances by 1 frame (33.33 ms vs 22 ms -> skew ~11.3 ms), 4 frames kept
+    b0 = write_custom_svo(tmp_path / "b0.svo2", 111, frames=5, ts_offset_ms=0.0)
+    b1 = write_custom_svo(tmp_path / "b1.svo2", 222, frames=5, ts_offset_ms=22.0)
+    assert cz.main(parse("--out", tmp_path / "over", "--svo", "%s,%s" % (b0, b1), "--calib", calib,
+                         "--frames", 0)) == 0
+    t_over = Take.load(tmp_path / "over")
+    assert t_over.frame_count == 4
+    assert t_over.extra["capture"]["sync_skew_ms"]["max"] == pytest.approx(1000.0 / 30.0 - 22.0, abs=1.01)
+
+    # 3) Non-overlapping SVOs hit EOF during alignment -> clean error, no take written
+    n0 = write_custom_svo(tmp_path / "n0.svo2", 111, frames=3, first_frame=0)
+    n1 = write_custom_svo(tmp_path / "n1.svo2", 222, frames=3, first_frame=10)
+    assert cz.main(parse("--out", tmp_path / "no_overlap", "--svo", "%s,%s" % (n0, n1), "--calib", calib,
+                         "--frames", 0)) == 2
+    assert not (tmp_path / "no_overlap" / "take.json").exists()
+
+    # 4) Lossless SVOs (timestamps == 0) skip alignment cleanly and fall back to index timestamps
+    l0 = write_custom_svo(tmp_path / "l0.svo2", 111, frames=4, compression="LOSSLESS")
+    l1 = write_custom_svo(tmp_path / "l1.svo2", 222, frames=4, compression="LOSSLESS")
+    assert cz.main(parse("--out", tmp_path / "lossless", "--svo", "%s,%s" % (l0, l1), "--calib", calib,
+                         "--frames", 0)) == 0
+    t_ll = Take.load(tmp_path / "lossless")
+    assert t_ll.frame_count == 4
+    assert np.allclose(t_ll.timestamps_ms, [0.0, 1000 / 30.0, 2000 / 30.0, 3000 / 30.0])
+
+
+def test_multi_svo_stream_save_auto_fixed_and_body_combined(sl, tmp_path):
+    sl.DEVICES = [111, 222, 333]
+    calib = write_calib(tmp_path / "zed360.json", sl.DEVICES)
+    s0 = write_svo(tmp_path / "s0.svo2", sl, frames=8, serial=111, first_frame=0)
+    s1 = write_svo(tmp_path / "s1.svo2", sl, frames=8, serial=222, first_frame=2)
+    s2 = write_svo(tmp_path / "s2.svo2", sl, frames=8, serial=333, first_frame=1)
+
+    out = tmp_path / "all_four"
+    assert cz.main(parse(
+        "--out", out,
+        "--svo", "%s,%s,%s" % (s0, s1, s2),
+        "--calib", calib,
+        "--frames", 0,
+        "--stream-save",
+        "--matte", "auto-fixed",
+        "--body", "BODY_18",
+    )) == 0
+    take = Take.load(out)
+    assert take.source == "svo" and take.frame_count == 6  # rec frames 2..7
+    assert take.extra["capture"]["parallel_grab"] is True
+    assert take.extra["capture"]["stream_save"] is True
+    assert take.extra["capture"]["matte"] == "auto-fixed"
+    assert take.extra["capture"]["sync_skew_ms"]["max"] <= 0.5 * (1000.0 / 30.0)
+    assert np.linalg.norm(take.pivot_array - mc.PIVOT) < 0.3
+    for ci in range(3):
+        assert np.array_equal(take.read_rgb("cam%d" % ci, 0), render(sl, 2, cam_index=ci, count=3)[0])
+        assert take.read_mask("cam%d" % ci, 0).sum() > 50
+    # Body keypoints on frame 0 match aligned recording frame 2
+    kp0 = take.read_bodies(0)[0]["keypoints"]
+    gt2 = mc.skeleton((2 / 30.0) % sl.DURATION, sl.DURATION)
+    assert np.allclose(kp0[0], gt2[mc.SKELETON_NAMES.index("head")], atol=1e-3)
+
+    # Fixed frame count (--frames 1 and --frames 3) with multi-SVO respects exact count
+    out1 = tmp_path / "msvo_one"
+    assert cz.main(parse("--out", out1, "--svo", "%s,%s,%s" % (s0, s1, s2), "--calib", calib, "--frames", 1)) == 0
+    t1 = Take.load(out1)
+    assert t1.frame_count == 1
+    assert np.array_equal(t1.read_rgb("cam0", 0), render(sl, 2, cam_index=0, count=3)[0])
+
+    # Multi-camera replay buffer uses parallel grab and records parallel_grab metadata
+    calls = {"n": 0}
+
+    def poll():
+        calls["n"] += 1
+        return {4: "save", 5: "quit"}.get(calls["n"])
+
+    rep_out = tmp_path / "msvo_replay"
+    args = parse("--out", rep_out, "--svo", "%s,%s,%s" % (s0, s1, s2), "--calib", calib, "--replay-buffer", 0.1)
+    assert cz.run(args, sl, poll=poll) == 0
+    saved = sorted(p for p in rep_out.iterdir() if p.is_dir())
+    assert len(saved) == 1
+    rt = Take.load(saved[0])
+    assert rt.frame_count == 3 and rt.extra["capture"]["parallel_grab"] is True
+    assert rt.extra["capture"]["sync_skew_ms"]["max"] <= 0.5 * (1000.0 / 30.0)
+    # 4 ticks pushed (rec frames 2,3,4,5) into capacity-3 ring -> saved rec frames 3,4,5
+    assert np.array_equal(rt.read_rgb("cam0", 0), render(sl, 3, cam_index=0, count=3)[0])

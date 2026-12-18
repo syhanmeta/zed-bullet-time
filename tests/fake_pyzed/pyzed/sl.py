@@ -495,7 +495,8 @@ class Camera(object):
     def get_timestamp(self, time_reference):
         if self._svo is not None and self._svo.get("compression") == "LOSSLESS":
             return Timestamp(0)  # real SDK: 0 if not available (SVO file without compression)
-        ms = BASE_MS + self._frame * 1000.0 / self._fps + SKEW_MS * self._idx
+        offset = float(self._svo.get("ts_offset_ms", 0.0)) if self._svo is not None else 0.0
+        ms = BASE_MS + self._frame * 1000.0 / self._fps + SKEW_MS * self._idx + offset
         return Timestamp(int(round(ms * 1e6)))
 
     def retrieve_image(self, mat, view=VIEW.LEFT, type=None, resolution=None):
