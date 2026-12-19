@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/live-director`에 감지·후보 승인·자동 저장·리플레이 출력 및 선택 송출을 연결했습니다. 시작은 README의 LIVE DIRECTOR 절을 따르세요. BT_DIRECTOR_PYTHON 별도 환경을 사용합니다.
+
 - `codex/object-layers`에서 Orbit Studio 객체 분리 β, SlimSAM 프롬프트, 실측 보호, UE 개별 액터를 추가했습니다. 기본 결과는 유지합니다. README의 객체 분리 절을 참조하세요.
 
 - `codex/rig-quality`에서 새 AI 리그의 선택적 보정과 저장된 리그용 `refine-rig`를 추가했습니다. README의 품질 보정 절을 확인하세요.
@@ -70,6 +72,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- 농구 실제 경기에서 덩크·일반 점프·레이업·득점 실패를 라벨링하고 검출률, 오탐, 정점 시간 오차를 측정하세요. BODY_18 선수가 있는 실촬영, NDI/Spout 외부 수신, 실제 동기화 멀티캠 회전은 추가 검증이 필요합니다.
+
 - 객체 분리는 실제 옆면 대조 촬영 후 배경 평면과 모니터 뒷판 위치를 교정하세요. 기존 색상 검사 한도를 유지하고 선택 영역 안팎의 잔차를 별도로 측정하세요.
 
 - 실물 다중 ZED의 동기화·보정 오차와 융합 결과를 검증하고 실측 다중 시점으로 360° 렌더 테스트를 진행합니다.
@@ -102,6 +106,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/live-director · LIVE DIRECTOR
+- bt/director.py의 규칙과 bt/director_ui.py의 운영 패널, tools/director_vision.py의 로컬 SSDLite 검출, tools/director_send.py의 선택 송출을 추가했습니다. 입력 mark의 seq는 1부터 시작하는 ring.pushed이고 테이크 event_frame은 0부터 시작합니다. 별도 프로세스에서 느린 분석은 건너뜁니다. bt/highlight.py가 출력 실행, bt/editor_pool.py와 unreal/render_fusion.py가 전용 UE를 관리합니다.
+- 실PC 결과는 ~/BulletTime/DirectorQA_02. live 폴더는 실제 ZED 2i VGA에서 화면 분석과 F8 저장 버튼을 호출해 47프레임을 저장했고 MP4 91프레임과 재생 요청을 확인했습니다. rig는 기존 orbitA01 22번의 UE 및 ComfyUI 12뷰 비교에서 69.54% → 92.65%로 MRQ 알파 커버리지가 증가했습니다. 45프레임 UE 회전, 최종 92프레임. 최종 UE 맵 폴더는 Fusion_f0dc68b16b입니다.
+- ring3는 합성 ring4, pose는 합성 MOCK_16으로 각 169프레임이며 UE 맵 폴더는 각각 Fusion_d65c2d2467, Fusion_c21d5d450f입니다. 90개 회전 프레임 평균 채움률은 기본 32.47%, 간격 조정 58.47%, 배경 추가 73.54%입니다. 측면 구멍과 질감 단절이 남습니다. 테스트용 전용 UE 1개로 8개 작업을 처리했고 유휴 종료도 확인했습니다. ComfyUI 테스트 서버를 종료했습니다.
+- Python 262개, Node 21개 통과. 덩크와 점프 분류 및 자동 저장은 검출 상자 시퀀스로 검증했습니다. 실제 영상에 선수가 없어서 실제 검출 성능은 미확인입니다. 네트워크로 보내지 않고 NDI 전송 함수를 대체해 BGRA 169프레임을 검사했습니다. 로컬 Spout은 합성 169프레임 송신 호출 성공, 수신은 미확인입니다.
 
 ### Codex · codex/object-layers · 객체 분리와 UE 개별 액터
 - `bt/object_layers.py`, `bt/object_picker.py`, `tools/slimsam_boxes.py` 추가. 앱에서 드래그한 상자 좌표를 명령으로 전달하는 것까지 확인했습니다. 실제 생성은 CLI로 실행했습니다. ComfyUI 테스트 서버를 종료했습니다.

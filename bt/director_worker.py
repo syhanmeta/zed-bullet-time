@@ -1,0 +1,57 @@
+"""Bounded async bridge to the optional detector environment."""
+import json
+import os
+from pathlib import Path
+import queue
+import subprocess
+import threading
+
+TOOLS = Path(__file__).resolve().parents[1]/"tools"
+
+
+def worker(script,*args,**kwargs):
+    env = dict(os.environ)
+    env.pop("PYTHONPATH",None)
+    python = env.get("BT_DIRECTOR_PYTHON","D:/ComfyUI/venv/Scripts/python.exe")
+    return subprocess.Popen([python,"-u",str(TOOLS/script),*args],env=env,
+                            creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),**kwargs)
+
+
+class Detector:
+    def __init__(self):
+        self.pending = queue.Queue(1)
+        self.results = queue.Queue(2)
+        self.closed = False
+        self.proc = worker("director_vision.py",stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        threading.Thread(target=self.run,daemon=True).start()
+
+    def submit(self,packet):
+        if not self.closed and not self.pending.full():
+            self.pending.put_nowait((packet["seq"],packet["clock"],packet["views"][0]["image"]))
+
+    def run(self):
+        try:
+            while not self.closed:
+                work = self.pending.get()
+                if work is None:
+                    break
+                seq,clock,image = work
+                self.proc.stdin.write(image+"\n")
+                self.proc.stdin.flush()
+                row = json.loads(self.proc.stdout.readline())
+                if not self.results.full():
+                    self.results.put_nowait((seq,clock,row))
+        except (OSError,ValueError):
+            if not self.closed:
+                self.results.put(None)
+        finally:
+            self.proc.stdin.close()
+            self.proc.stdout.close()
+            self.proc.wait()
+
+    def close(self):
+        self.closed = True
+        if not self.pending.full():
+            self.pending.put_nowait(None)
+        if self.proc.poll() is None:
+            self.proc.terminate()

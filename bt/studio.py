@@ -134,6 +134,7 @@ class Studio:
         app.resolution = tk.StringVar(value="HD720")
         app.calib = tk.StringVar()
         app.rig = tk.BooleanVar()
+        app.track_body = tk.BooleanVar()
         app.freeze = tk.StringVar()
         app.ai = tk.BooleanVar()
         app.front_depth = tk.BooleanVar()
@@ -150,7 +151,7 @@ class Studio:
         self.action(rail,"합성 장면으로 연습",lambda:app.capture("mock"),"#2b3038").pack(fill="x",pady=(6,12))
         frame(rail,LINE,height=1).pack(fill="x")
         label(rail,"인스턴트 리플레이",11,True).pack(fill="x",pady=(10,5))
-        self.action(rail,"LIVE · 리플레이 시작",lambda:app.capture("replay"),"#2b3038").pack(fill="x")
+        self.action(rail,"LIVE DIRECTOR · 시작",lambda:app.capture("replay"),"#2b3038").pack(fill="x")
         self.capture_buttons = app.buttons[first_capture:]
         self.auto = tk.BooleanVar(value=True)
         tk.Checkbutton(rail,text="저장 후 자동 불릿타임",variable=self.auto,bg=WHITE,fg=INK,
@@ -387,6 +388,7 @@ class Studio:
         label(panel,"ZED 해상도",9,color=MUTED).pack(fill="x",pady=(8,2))
         ttk.Combobox(panel,textvariable=a.resolution,values=("VGA","HD720","HD1080","HD2K"),state="readonly").pack(fill="x")
         tk.Checkbutton(panel,text="멀티 ZED 리그",variable=a.rig,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w",pady=6)
+        tk.Checkbutton(panel,text="LIVE · 관절 추적 360° (BODY_18)",variable=a.track_body,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         label(panel,"리그 캘리브레이션 (ZED360 JSON)",9,color=MUTED).pack(fill="x")
         row=frame(panel)
         row.pack(fill="x")

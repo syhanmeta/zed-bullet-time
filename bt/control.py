@@ -34,6 +34,8 @@ class Console:
         self.live_proc = self.monitor = None
         self.latest = None
         self.auto_queue = deque()
+        self.pool = self.library/"renders"/("session_"+uuid.uuid4().hex)
+        self.sender = self.last_clip = None
         self.replay = False
         self.ui = Studio(self)
         root.bind("<F8>", lambda e: self.save_button.invoke())
@@ -101,6 +103,9 @@ class Console:
                 args += ["--serials","all","--calib",self.calib.get()]
             args += ["--replay-buffer",str(seconds)] if mode == "replay" else ["--stream-save","--seconds",str(seconds)]
         if mode == "replay":
+            self.live_body = self.track_body.get()
+            if self.live_body:
+                args += ["--body","BODY_18"]
             self.live_path = path
             args += ["--live-monitor", "--max-skew-ms", "15"]
         def selected():
@@ -187,8 +192,15 @@ class Console:
         self.append("저장 완료 · " + name)
         if self.monitor:
             self.monitor.message.configure(text="저장 완료 · " + path.name)
-        if self.ui.auto.get():
-            self.auto_queue.append((path, take.extra["capture"]["event_frame"]))
+        capture = take.extra["capture"]
+        output = capture.get("director",{}).get("output","web" if self.ui.auto.get() else "save")
+        if output != "save":
+            if len(self.auto_queue) >= 8:
+                self.append("렌더 대기 8건 초과 · 원본만 저장 " + name)
+                if self.monitor:
+                    self.monitor.message.configure(text="렌더 대기 초과 · 원본만 저장")
+                return
+            self.auto_queue.append((path, capture["event_frame"],output))
 
     def preview(self, path, autoplay=False):
         from .preview import start_server
@@ -216,10 +228,13 @@ class Console:
             return
         self.ui.pause()
         self.append("> bt " + subprocess.list2cmdline(args))
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        if args[0]=="highlight":
+            env["BT_DIRECTOR_POOL"] = str(self.pool)
         try:
             proc = subprocess.Popen([sys.executable,"-u","-m","bt"]+args, cwd=str(ROOT),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                encoding="utf-8", errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+                encoding="utf-8", errors="replace", env=env,
                 creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         except OSError as exc:
             self.status.set(str(exc))
@@ -234,6 +249,7 @@ class Console:
         self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
                          "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
+                         "highlight":"하이라이트 렌더링 중",
                          "object-layers":"객체 분리 및 배경 복원 중",
                          "virtual-rig":"가상 카메라 12대 · AI 복원 실험 중",
                          "refine-rig":"저장된 리그 · 품질 검사 및 보정 중",
@@ -247,6 +263,8 @@ class Console:
                 for line in proc.stdout:
                     if replay and line.startswith("@live "):
                         self.latest = line[6:]
+                    elif replay and line.strip() == "@expired":
+                        self.events.put(("busy","버퍼 만료 · 새 후보를 선택하세요"))
                     elif replay and line.strip() == "@busy":
                         self.events.put(("busy", "저장 대기 3건 · 새 요청 거절됨"))
                     elif replay and line.startswith("[capture] error: saving"):
@@ -269,10 +287,12 @@ class Console:
 
     def signal(self, command):
         if self.live_proc and self.replay:
+            if command=="\n":
+                return self.monitor.director.mark()
             try:
                 self.live_proc.stdin.write(command)
                 self.live_proc.stdin.flush()
-                self.monitor.message.configure(text="저장 중…" if command.strip() == "" else "종료 중…")
+                self.monitor.message.configure(text="저장 중…" if command.startswith("mark ") else "종료 중…")
                 if command.startswith("q"):
                     self.replay = False
                     self.controls()
@@ -297,6 +317,8 @@ class Console:
             if kind == "log":
                 self.append(value)
             elif kind == "busy":
+                if self.monitor.director.requested:
+                    self.monitor.director.requested.pop()
                 self.monitor.message.configure(text=value)
             elif kind == "saved":
                 try:
@@ -306,6 +328,7 @@ class Console:
             elif kind == "live_end":
                 self.live_proc.stdin.close()
                 self.live_proc = self.latest = None
+                self.monitor.director.close()
                 self.monitor.window.destroy()
                 self.monitor = None
                 self.replay = False
@@ -323,9 +346,44 @@ class Console:
                     except Exception as exc:
                         self.status.set(str(exc))
         if not self.proc and self.auto_queue:
-            path, index = self.auto_queue.popleft()
-            self.start(["export-web","--take",str(path),"--freeze",str(index)],
-                       lambda: self.preview(path, autoplay=True))
+            path,index,output = self.auto_queue.popleft()
+            if output=="web":
+                self.start(["export-web","--take",str(path),"--freeze",str(index)],
+                           lambda: self.preview(path, autoplay=True))
+            else:
+                out = path/("Director_"+uuid.uuid4().hex[:8])
+                self.start(["highlight","--take",str(path),"--freeze",str(index),"--mode",output,
+                            "--out",str(out)],lambda:self.finished_clip(out/"Highlight.mp4"))
+
+    def finished_clip(self,path):
+        self.last_clip = path
+        if self.monitor:
+            self.monitor.director.last_clip.configure(state="normal")
+        webbrowser.open(path.resolve().as_uri())
+
+    def broadcast(self,protocol):
+        from tkinter import filedialog
+        from .director_worker import worker
+        if self.sender and self.sender.poll() is None:
+            self.monitor.message.configure(text="송출 중입니다.")
+            return
+        path = filedialog.askopenfilename(title=protocol+"로 한 번 송출할 영상 선택",
+                initialdir=str(self.library),filetypes=[("MP4","*.mp4")])
+        if path and self.monitor:
+            try:
+                self.sender = worker("director_send.py",protocol,path)
+                self.status.set(protocol+" 송출 중")
+                self.root.after(300,self.check_sender)
+            except OSError as exc:
+                self.status.set(str(exc))
+
+    def check_sender(self):
+        result = self.sender.poll()
+        if result is None:
+            self.root.after(300,self.check_sender)
+        else:
+            self.status.set("송출 완료" if result==0 else "송출 실패 · 드라이버 및 모듈 확인")
+
 
     def close(self):
         if self.proc or self.live_proc or self.auto_queue:
@@ -336,6 +394,13 @@ class Console:
         for server in self.servers.values():
             server.shutdown()
             server.server_close()
+        if self.sender and self.sender.poll() is None:
+            self.sender.terminate()
+        link = self.pool/"session"
+        if link.exists():
+            name = link.read_text(encoding="ascii")
+            if len(name)==32 and name.isalnum():
+                (self.pool/name/"stop").touch()
         self.root.destroy()
 
 

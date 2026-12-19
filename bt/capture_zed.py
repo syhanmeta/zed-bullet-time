@@ -260,6 +260,9 @@ def command_for_line(line: str) -> str:
     s = line.strip().lower()
     if s in ("", "s", "save"):
         return "save"
+    if s.startswith("mark "):
+        from .director import parse_mark
+        return s if parse_mark(s) else "help"
     if s in ("q", "quit", "exit"):
         return "quit"
     return "help"
@@ -1903,13 +1906,20 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     body_tracks: Dict[int, np.ndarray] = {}
 
     def save(root: Path, event) -> None:
-        index, ticks = event
+        index, ticks, mark = event
         cap_meta = dict(extra, replay_buffer_s=args.replay_buffer)
         cap_meta.update(guard.extra_fields())
         cap_meta["event_frame"] = index
+        event_pivot = pivot
+        if mark:
+            cap_meta["director"] = mark
+            if mark.get("box") and pivot is None:
+                from .director import focus
+                event_pivot = focus(units[0].cam,ticks[index].depth_mm[0],mark["box"])
+                mark["athlete_pivot"] = event_pivot
         cap_meta["camera_timestamps_ms"] = [[float(ts) for ts in tick.ts_ms] for tick in ticks]
         write_take(root, ticks, [u.cam for u in units], source=source, fps=fps, matte=matte,
-                   pivot=pivot, body_info=body_info,
+                   pivot=event_pivot, body_info=body_info,
                    extra={"capture": cap_meta},
                    workers=getattr(args, "workers", None))
 
@@ -1928,13 +1938,13 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     def flush_events(final=False):
         nonlocal submitted
         while pending_events:
-            index, frames = pending_events[0]
+            index, frames, mark = pending_events[0]
             if not final and len(frames) <= index + post_frames:
                 break
             pending_events.pop(0)
             root = new_take_dir(out)
             _log("saving the last %.1f s (%d frames) -> %s" % (len(frames) / fps, len(frames), root))
-            writer.submit(root, (index, frames))
+            writer.submit(root, (index, frames, mark))
             submitted += 1
 
     if poll is None:
@@ -1973,20 +1983,26 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                     fails = 0
                 if not guard.should_drop(tick):
                     ring.push(tick)
-                    for _, frames in pending_events:
+                    for _, frames, _ in pending_events:
                         frames.append(tick)
                     flush_events()
                     if feed:
                         feed.submit(tick, units, ring)
                 cmd = poll() if not stop.is_set() else None
-                if cmd == "save":
+                if cmd == "save" or (feed and cmd and cmd.startswith("mark ")):
+                    from .director import parse_mark, mark_index
+                    mark = parse_mark(cmd)
                     snap = ring.snapshot()
                     if not snap:
                         _log("replay buffer is empty; wait for frames before saving")
                     elif feed and submitted + len(pending_events) - len(writer.written) - len(writer.failed) >= 3:
                         print("@busy", flush=True)
                     else:
-                        pending_events.append((len(snap)-1, snap))
+                        index = mark_index(mark, ring.pushed, len(snap))
+                        if index is None:
+                            print("@expired",flush=True)
+                            continue
+                        pending_events.append((index, snap, mark))
                         flush_events()
                 elif cmd == "quit":
                     break

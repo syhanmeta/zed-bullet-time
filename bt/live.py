@@ -18,7 +18,7 @@ class LiveFeed:
 
     def submit(self, tick, units, ring):
         now = time.monotonic()
-        if now - self.last < 0.16 or self.pending.full():
+        if now - self.last < 0.08 or self.pending.full():
             return
         self.last = now
         self.pending.put_nowait((tick, [(u.cam.serial, u.dropped()) for u in units],
@@ -34,9 +34,9 @@ class LiveFeed:
             views = []
             try:
                 for i, (rgb, depth, ts) in enumerate(zip(tick.rgb, tick.depth_mm, tick.ts_ms)):
-                    stride = max(1, rgb.shape[0] // 200)
+                    stride = max(1, rgb.shape[0] // 360)
                     im = Image.fromarray(rgb[::stride, ::stride].copy())
-                    im.thumbnail((360, 202))
+                    im.thumbnail((640, 360))
                     data = io.BytesIO()
                     im.save(data, "JPEG", quality=75)
                     serial, drops = devices[i]
@@ -45,7 +45,7 @@ class LiveFeed:
                     views.append(dict(serial=str(serial), drops=drops, timestamp=float(ts), fps=round(rate, 1),
                                       valid=round(100 * (depth[::8, ::8] > 0).mean()),
                                       image=base64.b64encode(data.getvalue()).decode("ascii")))
-                record = dict(views=views, filled=count, capacity=capacity,
+                record = dict(seq=pushed, clock=now, views=views, filled=count, capacity=capacity,
                               fps=round((pushed - previous[0]) / (now - previous[1]), 1) if previous else 0)
                 previous = (pushed, now, tick.ts_ms)
                 print("@live " + json.dumps(record), flush=True)
@@ -63,9 +63,9 @@ class Monitor:
         from .studio import frame, label, button, DARK, INK, LIME, WHITE
         self.app = app
         self.window = tk.Toplevel(app.root)
-        self.window.title("Orbit Studio   /   LIVE")
-        self.window.geometry("850x600")
-        self.window.minsize(680, 480)
+        self.window.title("Orbit Studio   /   LIVE DIRECTOR")
+        self.window.geometry("1160x700")
+        self.window.minsize(920, 560)
         self.window.configure(bg=DARK)
         self.window.protocol("WM_DELETE_WINDOW", self.window.withdraw)
         self.header = label(self.window, "카메라 연결 중", 12, True, LIME)
@@ -78,6 +78,8 @@ class Monitor:
         self.message = label(bar, "", 9)
         self.message.pack(side="left")
         button(bar, "촬영 종료", lambda: app.signal("q\n"), WHITE, INK).pack(side="right")
+        from .director_ui import Director
+        self.director = Director(self)
         self.panel = frame(self.window)
         self.panel.pack(fill="both", expand=True)
         self.cells = []
@@ -129,3 +131,5 @@ class Monitor:
             picture.photo = ImageTk.PhotoImage(im.resize((max(1,int(im.width*scale)), max(1,int(im.height*scale)))))
             picture.delete("all")
             picture.create_image(w/2,h/2,image=picture.photo)
+            if i == 0:
+                self.director.show(packet, picture)

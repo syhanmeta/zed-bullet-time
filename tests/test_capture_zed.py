@@ -1343,3 +1343,20 @@ def test_skew_guard_drop_persistent_and_arg_validation(sl, tmp_path, monkeypatch
     monkeypatch.setattr(cam, "set_camera_settings", lambda setting, val=-1: sl.ERROR_CODE.FAILURE)
     applied = cz._apply_camera_settings(sl, cam, parse("--out", tmp_path / "z", "--exposure", 40, "--whitebalance", 5000), "cam0")
     assert applied == {}
+
+
+def test_live_director_expiry_and_exact_peak(sl,tmp_path,capsys):
+    calls = iter(range(1,81))
+    def poll():
+        return {12:"mark 6 ue jump basketball",13:"mark 10 video dunk basketball",
+                49:"quit"}.get(next(calls))
+    out = tmp_path/"events"
+    args = parse("--out",out,"--replay-buffer",.2,"--live-monitor")
+    assert cz.run(args,sl,poll=poll)==0
+    assert "@expired" in capsys.readouterr().out
+    [root] = list(out.glob("take_*"))
+    t = Take.load(root)
+    capture = t.extra["capture"]
+    assert capture["director"]["seq"]==10 and capture["director"]["output"]=="video"
+    assert capture["event_frame"]==2 and t.frame_count==33
+    assert np.array_equal(t.read_rgb("cam0",2),render(sl,9)[0])

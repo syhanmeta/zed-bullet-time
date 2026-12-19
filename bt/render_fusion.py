@@ -32,7 +32,7 @@ def prepare(root, mesh, out, seconds=3, degrees=None):
     faces = accessor_array(doc, data, primitive["indices"]).reshape(-1, 3)
     if (len(xyz), len(faces)) != (info["vertices"], info["triangles"]):
         raise ValueError("fusion geometry and report disagree")
-    mode = "sweep" if len(take.cameras) == 1 else "orbit"
+    mode = "sweep" if len(take.cameras) == 1 and not info.get("pose_replay") else "orbit"
     if degrees is None:
         degrees = 18 if mode == "sweep" else 360
     cam = take.cameras[0]
@@ -40,7 +40,7 @@ def prepare(root, mesh, out, seconds=3, degrees=None):
     for shot in bullet_time_plan(take.frame_count, frame, mode=mode, orbit_deg=degrees,
                                  fps=take.fps, orbit_seconds=seconds,
                                  include_pre=False, include_post=False):
-        pose = orbit_from_reference(cam.pose, take.pivot, shot.yaw_deg, shot.pitch_deg)
+        pose = orbit_from_reference(cam.pose, info.get("pose_pivot",take.pivot), shot.yaw_deg, shot.pitch_deg)
         key = camera_to_ue(pose)
         if plan:
             for axis in ("yaw", "roll"):
@@ -128,7 +128,12 @@ def launch(args, out, m):
            "-ExecCmds=py __import__('runpy').run_path(__import__('os').environ['BT_FUSION_DIR']+'/render_fusion.py')",
            "-unattended", "-nosplash", "-nop4", "-NoSound", "-windowed",
            "-abslog=" + str(out / "editor.log")]
-    result = subprocess.run(cmd, env=env, timeout=1800)
+    if env.get("BT_DIRECTOR_POOL"):
+        from .editor_pool import submit
+        submit(env["BT_DIRECTOR_POOL"], out, cmd, env)
+        result = subprocess.CompletedProcess(cmd,0)
+    else:
+        result = subprocess.run(cmd, env=env, timeout=1800)
     report = out / "render.json"
     if result.returncode or not report.exists():
         raise RuntimeError("UE failed; inspect " + str(out / "editor.log"))

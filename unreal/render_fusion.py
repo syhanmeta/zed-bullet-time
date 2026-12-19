@@ -10,7 +10,7 @@ root = os.environ["BT_FUSION_DIR"]
 sys.path.insert(0, root)
 
 
-def run():
+def run(root=root, quit_after=True):
     import import_bullet_time as importer
     import render_bullet_time as mrq
     path = os.path.join(root, "manifest.json")
@@ -87,11 +87,64 @@ def run():
         json.dump(result, f, indent=2)
     mrq.render(path, out_dir=os.path.join(root, "png"), resolution="1280x720",
                level_path=level, warmup_frames=12, file_name_format="Fusion.{frame_number}",
-               quit_on_finish=True, report_path=os.path.join(root, "render.json"))
+               quit_on_finish=quit_after, report_path=os.path.join(root, "render.json"))
+
+
+
+def serve(folder):
+    import time
+    from pathlib import Path
+    import render_bullet_time as mrq
+    pool = Path(folder)
+    ready = pool/"ready"
+    active = None
+    last = time.monotonic()
+
+    def tick(delta):
+        nonlocal active, last
+        now = time.monotonic()
+        if active == "starting":
+            return
+        if active is not None:
+            if mrq._ACTIVE_EXECUTOR is not None:
+                return
+            job, error = active
+            temp = job.with_suffix(".tmp")
+            temp.write_text(json.dumps(dict(error=error,pid=os.getpid())),encoding="utf8")
+            ready.touch()
+            temp.replace(job.with_suffix(".done"))
+            job.unlink()
+            last = now
+            active = None
+        if now-last>120 or (pool/"stop").exists():
+            ready.unlink(missing_ok=True)
+            (pool/"stopped").touch()
+            unreal.unregister_slate_post_tick_callback(handle)
+            unreal.SystemLibrary.quit_editor()
+            return
+        if now-last < 1:
+            return
+        if not ready.exists() or time.time()-ready.stat().st_mtime>1:
+            ready.touch()
+        for job in pool.glob("*.job"):
+            ready.unlink(missing_ok=True)
+            active = "starting"
+            try:
+                run(job.read_text(encoding="utf8"),False)
+                active = job,None
+            except Exception:
+                active = job,traceback.format_exc()
+                unreal.log_error(active[1])
+            break
+    handle = unreal.register_slate_post_tick_callback(tick)
+    return tick
 
 
 try:
-    run()
+    if os.environ.get("BT_POOL_DIR"):
+        _tick = serve(os.environ["BT_POOL_DIR"])
+    else:
+        run()
 except Exception:
     unreal.log_error(traceback.format_exc())
     unreal.SystemLibrary.quit_editor()
