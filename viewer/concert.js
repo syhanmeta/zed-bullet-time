@@ -17,8 +17,9 @@ async function main(){
  $("title").textContent=stage.title;
  document.title=stage.title+" · Orbit Concert";
  $("room").textContent="●  관람방 연결됨";
- $("mode").textContent=stage.demo?"가상 무대 데모":"3D 리플레이";
- $("help").textContent=(stage.surround?"360° 자유 회전":"정면 기준 좌우 25° · 후면 스캔 부족")+"  /  반복 재생";
+ const live=stage.live;
+ $("mode").textContent=live?(stage.source==="zed"?"● LIVE · ZED":"● 리허설") :stage.demo?"가상 무대 데모":"3D 리플레이";
+ $("help").textContent=(stage.surround?"360° 자유 회전":"정면 기준 좌우 25° · 후면 스캔 부족")+(live?"  /  실시간 3D":"  /  반복 재생");
  const names=stage.demo?["Luna","Nova","Iris"]:Object.keys(stage.tracks);
  names.forEach((name,i)=>select.add(new Option(stage.demo?name:"멤버 "+name,String(i))));
  if(!names.length){
@@ -135,8 +136,62 @@ async function main(){
   radar.strokeStyle=radar.fillStyle="#ff6399";radar.beginPath();radar.moveTo(150,93);
   radar.lineTo(x,y);radar.stroke();radar.beginPath();radar.arc(x,y,10,0,7);radar.fill();
  }
+ let incoming=null,received=now(),activeTracks={},heights={},lastSeq=0;
+ async function receive(){
+  while(!closed){
+   try{
+    const raw=await (await get("live/"+lastSeq)).arrayBuffer();
+    if(!raw.byteLength)continue;
+    const n=new DataView(raw).getUint32(0);
+    if(n>32768||(raw.byteLength-4-n)%10)throw Error("Invalid data");
+    const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(raw,4,n)));
+    lastSeq=meta.seq;
+    incoming={meta,points:new Uint8Array(raw,4+n)};
+    received=now();
+   }catch{
+    if(!closed)msg.textContent="송출 연결 확인 중…";
+    await new Promise(resolve=>setTimeout(resolve,450));
+   }
+  }
+ }
+ function updateMembers(tracks){
+  const keys=Object.keys(tracks);
+  if(names.join(",")===keys.join(","))return;
+  const previous=names[select.selectedIndex];
+  names.splice(0,names.length,...keys);
+  select.replaceChildren();
+  names.forEach((name,i)=>select.add(new Option("멤버 "+name,String(i))));
+  select.disabled=shots[3].disabled=!names.length;
+  if(!names.length)select.add(new Option("추적 대기"));
+  if(names.includes(previous))select.selectedIndex=names.indexOf(previous);
+  else {
+   focus=null;
+   if(index===3)set(1);
+  }
+ }
+ if(live){
+  $("bar").hidden=true;
+  receive();
+ }
  const cache=new Map(),pending=new Set();
  let shown=-1,thumbs=false;
+ if(!demo){
+  $("venue").hidden=false;
+  const compose=$("compose"),range=$("range"),slider=$("radius");
+  function venue(){
+   display.venue(range.hidden?0:+slider.value);
+   $("meters").textContent=Number(slider.value).toFixed(1)+" m";
+   thumbs=false;
+  }
+  compose.onclick=()=>{
+   range.hidden=!range.hidden;
+   compose.setAttribute("aria-pressed",String(!range.hidden));
+   compose.textContent=range.hidden?"가상 무대 합성":"원본 보기";
+   $("screen").classList.toggle("demo",!range.hidden);
+   venue();
+  };
+  slider.oninput=venue;
+ }
  function request(i){
   if(cache.has(i)||pending.has(i)||pending.size>=5)return;
   pending.add(i);
@@ -150,7 +205,24 @@ async function main(){
   if(closed)return;
   const t=(now()+offset)%stage.duration;
   let frame=demo?Math.floor(t*24):Math.min(stage.count-1,Math.floor(t*stage.fps));
-  if(!demo){
+  if(live){
+   if(incoming){
+    const {meta,points}=incoming;
+    incoming=null;
+    activeTracks=meta.tracks;heights=meta.heights||{};
+    updateMembers(activeTracks);
+    display.update(points);
+    shown=frame=meta.seq;
+    canvas.dataset.sequence=String(shown);
+    msg.textContent=points.length?"":"깊이 신호 대기 중";
+    $("room").textContent=meta.points.toLocaleString()+" points · "+Math.round(meta.ms)+" ms 변환";
+   }
+   if(now()-received>1.2){
+    if(shown>=0){display.update(new Uint8Array());display.draw({target:[0,0,0],r:base,a:stage.az,e:stage.el},canvas.width,canvas.height);shown=-1}
+    msg.textContent="3D 신호 대기 중…";
+    $("room").textContent="수신 대기";
+   }
+  }else if(!demo){
    for(let j=0;j<5;j++)request((frame+j)%stage.count);
    if(!cache.has(frame)&&cache.size){
     const available=[...cache.keys()].sort((a,b)=>((frame-a+stage.count)%stage.count)-((frame-b+stage.count)%stage.count));
@@ -158,7 +230,7 @@ async function main(){
     else msg.textContent="다음 프레임을 기다리는 중…";
    }
   }
-  if(frame!==shown&&(demo||cache.has(frame))){
+  if(!live&&frame!==shown&&(demo||cache.has(frame))){
    display.update(demo?t:cache.get(frame));shown=frame;
    msg.textContent=!demo&&!cache.get(frame).byteLength?"이 시점에는 깊이가 없습니다.":"";
   }
@@ -167,8 +239,12 @@ async function main(){
   const w=Math.round(canvas.clientWidth*ratio),h=Math.round(canvas.clientHeight*ratio);
   if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
   const id=select.selectedIndex;
-  const point=demo?member(t,id):stage.tracks[names[id]]?.[shown];
-  if(point)focus=focus?focus.map((x,i)=>x+(point[i]-x)*.32):point;
+  const point=demo?member(t,id):live?activeTracks[names[id]]:stage.tracks[names[id]]?.[shown];
+  if(point)focus=focus?focus.map((x,i)=>x+(point[i]-x)*.52):point;
+  if(live&&index===3&&!manual&&heights[names[id]]){
+   const desired=Math.max(.7,heights[names[id]]*1.82/base);
+   radius=Math.max(radius*.95,desired);
+  }
   const at=focus||[0,0,0];
   function draw(a,e,r,i){
    display.draw({target:i===3?at:[0,0,0],r:base*r,a:stage.az+a,e},w,h);

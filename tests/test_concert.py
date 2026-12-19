@@ -37,9 +37,11 @@ def test_stage_projection_and_session(tmp_path,count,surround):
         for bad in ["3.bin","take.json","../take.json","cam0/000000_rgb.png","stage.py"]:
             with pytest.raises(error.HTTPError) as exc:
                 read(url+bad)
+            exc.value.close()
             assert exc.value.code==404
-        with pytest.raises(error.HTTPError):
+        with pytest.raises(error.HTTPError) as exc:
             read(url.replace(room.prefix,"/"))
+        exc.value.close()
     finally:
         room.close()
 

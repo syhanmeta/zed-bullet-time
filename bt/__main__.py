@@ -20,6 +20,7 @@ STAGES = [
     "object_layers",
     "control",
     "concert",
+    "concert_live",
     "concert_sound",
     "concert_ue",
     "highlight",

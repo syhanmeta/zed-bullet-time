@@ -42,3 +42,8 @@ footer{font-size:13px;margin-top:18px}
 #sound[aria-pressed=true]{background:#46233d;color:#ff92b9;border-color:#e86398}
 @media(max-width:520px){.tools{gap:5px}.tools h2{font-size:14px}#sound{padding:7px 9px;font-size:12px}select{margin-left:2px;padding:6px;max-width:98px}}
 @media(max-width:365px){.tools h2{display:none}}
+
+#venue:not([hidden]){display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px;font-size:13px}
+#compose{border-radius:20px;padding:7px 12px;background:#252336}
+#compose[aria-pressed=true]{color:#150e1a;background:var(--pink);font-weight:700}
+#radius{vertical-align:middle;accent-color:var(--pink);width:clamp(74px,14vw,165px)}

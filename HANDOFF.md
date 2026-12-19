@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/live-concert`에서 가상 콘서트의 별도 실시간 3D 송출 기능을 추가했습니다. ZED 1대 또는 저장 테이크 리허설을 선택하며, 스캔·음원·시퀀스 내보내기는 기존 모드를 사용합니다. 실시간 오디오와 인터넷 인증은 미구현입니다.
+
 - `codex/concert-audio`에 공연용 PCM 음원 준비, 관객별 소리 켜기와 공연 시계 동기화, 스캔 기반 UE 5.8 패키지 내보내기를 추가했습니다. README의 공연 음원과 UE 5.8 시퀀스 절 참고. 생중계, 티켓 인증, 브라우저 자유 카메라 녹화는 미구현입니다.
 
 - `codex/concert`의 Orbit Studio 상단에 3D 재생성과 가상 콘서트 작업 공간이 있습니다. README의 두 가지 작업 공간 절 참고. 촬영 후 3D 관람방과 독립 카메라까지 구현했으며 원격 실시간 공연 서비스는 미구현입니다.
@@ -120,6 +122,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/live-concert · 실시간 포인트 클라우드 송출
+- 전체 Python 305개, Node 21개 통과. 엄격한 검사에서 미정리된 HTTPError 및 테스트 파일을 확인해 명시적으로 닫도록 수정했고 최종 python -m pytest -W error 305개 통과. Start-Control.cmd가 선택하는 가상환경에서도 리허설을 확인했습니다. SDK 입력은 fake_pyzed를 사용했습니다.
+- bt/concert_live.py는 ZED SDK와 테이크 리허설을 처리합니다. bt/concert.py의 Room 안에서 live/마지막번호 요청에 최신 한 프레임만 응답합니다. 4바이트 big-endian JSON 길이, UTF-8 메타데이터, 점당 10바이트의 기존 RGB-D 포맷입니다. viewer/concert.js와 stage.js는 개별 카메라, 키 기반 추적 거리와 원기둥 범위의 합성을 지원합니다.
+- unreal/concert_cloud.py는 UE 5.8 LiDAR Point Cloud 플러그인과 임시 액터를 씁니다. ~/BulletTime/ConcertLive03/frames.json은 4대 합성 리허설에서 실제 UE가 받은 30개 프레임입니다. 147번에서 180번까지 약 2.08초, 4개 중간 번호를 건너뛰었습니다. 같은 폴더의 Concert.mp4는 웹 관객 화면, ~/BulletTime/ConcertLive02/preview.png는 데스크톱과 모바일 크기의 Chrome 화면입니다. 실기 카메라와 외부 기기는 미검증입니다.
 
 ### Codex · codex/concert-audio · 공연 음원 동기화와 UE 5.8
 - bt/concert_sound.py의 음원 변환은 48kHz 스테레오, 합성 데모는 24kHz 모노입니다. viewer/concert.js는 AudioContext로 방 시각에 맞춰 재생합니다. 데모와 서로 다른 두 브라우저 창의 소리 시작·음소거, 오프라인 HTML, 2초 스캔 반복, 운영자 설정 및 내보내기 버튼을 확인했습니다. 실제 스피커 출력 지연은 미측정입니다.

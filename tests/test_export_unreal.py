@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+from pathlib import Path
 import py_compile
 import runpy
 import struct
@@ -45,7 +46,7 @@ def validate_glb(path):
     enums, embedded PNG images, extension declarations, and that nothing is left unused.
     Returns (doc, bin).
     """
-    raw = open(path, "rb").read()
+    raw = Path(path).read_bytes()
     assert len(raw) >= 20 and len(raw) % 4 == 0
     magic, version, length = struct.unpack_from("<III", raw, 0)
     assert magic == 0x46546C67 and version == 2 and length == len(raw)
@@ -509,7 +510,7 @@ def test_export_every_and_cli(tmp_path, capsys):
 # --------------------------------------------------------- editor script
 def test_unreal_script_compiles(tmp_path):
     py_compile.compile(SCRIPT, cfile=str(tmp_path / "s.pyc"), doraise=True)
-    assert "import unreal" in open(SCRIPT, encoding="utf-8").read()
+    assert "import unreal" in Path(SCRIPT).read_text(encoding="utf-8")
 
 
 def _load_fake():

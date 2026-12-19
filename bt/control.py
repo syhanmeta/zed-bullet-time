@@ -289,6 +289,7 @@ class Console:
             self.proc = proc
         self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
+                         "concert-live":"3D 송출 중 · 가상 콘서트에서 종료",
                          "concert-audio":"공연 음원 맞추는 중", "concert-ue":"UE 공연 패키지 생성 중",
                          "concert":"3D 무대 스캔 중", "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
                          "highlight":"하이라이트 렌더링 중",
@@ -304,7 +305,9 @@ class Console:
         def reader():
             with proc.stdout:
                 for line in proc.stdout:
-                    if replay and line.startswith("@live "):
+                    if args[0]=="concert-live" and line.startswith("@concert "):
+                        self.events.put(("concert",json.loads(line[9:])))
+                    elif replay and line.startswith("@live "):
                         self.latest = line[6:]
                     elif replay and line.strip() == "@expired":
                         self.events.put(("busy","버퍼 만료 · 새 후보를 선택하세요"))
@@ -359,7 +362,9 @@ class Console:
                 kind, value = self.events.get_nowait()
             except queue.Empty:
                 break
-            if kind == "log":
+            if kind == "concert":
+                self.ui.concert.progress(value)
+            elif kind == "log":
                 self.append(value)
             elif kind == "busy":
                 if self.monitor.director.requested:
@@ -383,6 +388,8 @@ class Console:
                 code, done = value
                 self.proc.stdin.close()
                 self.proc = None
+                if self.ui.concert.broadcasting:
+                    self.ui.concert.finished()
                 self.controls()
                 self.status.set("완료" if code == 0 else "실패 · 작업 기록을 확인하세요")
                 if not code and done:
@@ -431,6 +438,10 @@ class Console:
 
 
     def close(self):
+        if self.ui.concert.broadcasting:
+            self.ui.concert.stop()
+            self.status.set("송출 종료 후 창을 닫아 주세요.")
+            return
         if self.proc or self.live_proc or self.auto_queue:
             if self.replay:
                 self.signal("q\n")

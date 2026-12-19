@@ -9,9 +9,11 @@ uniform float scale;
 uniform float height;
 uniform bool hideWall;
 uniform float pulse;
+uniform float cropRadius;
 out vec3 color;
 void main(){
  gl_Position=vp*vec4(p*scale,1.);
+ if(cropRadius>0. && (length(p.xz)*scale>cropRadius || p.y*scale<-.945 || p.y*scale>2.5)) gl_Position=vec4(2.,2.,2.,1.);
  if(hideWall && p.z < -2.78 && abs(p.x)<5.5 && p.y<3.2) gl_Position=vec4(2.,2.,2.,1.);
  gl_PointSize=clamp(height*diameter* (scale<.01?.002:1.)/max(.1,gl_Position.w),1.3,88.);
  color=rgb*(1.+pulse*float(p.z< -1.75));
@@ -43,7 +45,8 @@ export function renderer(canvas,demo) {
  gl.clearColor(.045,.032,.106,1);
  const loc=key=>gl.getUniformLocation(prog,key);
  const vp=loc("vp"), height=loc("height");
- gl.uniform1f(loc("scale"),demo?1:.001);
+ const unit=loc("scale"),crop=loc("cropRadius");
+ let venue=null,cutoff=0;
  function layer(raw){
   const buffer=gl.createBuffer(),vao=gl.createVertexArray();
   gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
@@ -65,6 +68,10 @@ export function renderer(canvas,demo) {
  if(demo)scene.upload(arena());
  const wall=loc("hideWall"),pulse=loc("pulse");
  return {
+  venue(radius){
+   cutoff=radius;
+   if(radius&&!venue){venue=layer(false);venue.upload(arena())}
+  },
   update(data){
    if(demo){
     gl.uniform1f(pulse,.24*Math.exp(-8*(data%.5)));
@@ -77,8 +84,16 @@ export function renderer(canvas,demo) {
    const view=viewFromPose(orbitPose(pose.target,pose.r,pose.a,pose.e));
    gl.uniformMatrix4fv(vp,false,toGL(mat4Mul(perspective(fovy,aspect),view)));
    gl.uniform1f(height,h/(2*Math.tan(fovy/2)));
-   gl.uniform1i(wall,demo && Math.cos(pose.a*Math.PI/180)<0?1:0);
+   gl.uniform1f(crop,0);
+   gl.uniform1f(unit,1);
+   gl.uniform1i(wall,Math.cos(pose.a*Math.PI/180)<0?1:0);
    gl.viewport(0,0,width,h);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+   if(!demo){
+    if(cutoff)venue.draw();
+    gl.uniform1i(wall,0);
+    gl.uniform1f(unit,.001);
+    gl.uniform1f(crop,cutoff);
+   }
    scene.draw(); if(demo)actors.draw();
   }
  };

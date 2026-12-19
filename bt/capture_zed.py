@@ -2255,6 +2255,8 @@ def _run(args, sl, poll) -> int:
                 extra["camera_settings"] = applied_merged
         if stream_save:
             extra["stream_save"] = True
+        if getattr(args,"concert_callback",None):
+            return args.concert_callback(sl,units,runtime,grab_executor)
         if args.replay_buffer:
             return _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll,
                                executor=grab_executor, multi_svo=multi_svo)

@@ -128,6 +128,8 @@ class ComfyClient:
                 body = e.read()
             except Exception:  # pragma: no cover - broken connection while reading the error
                 body = b""
+            finally:
+                e.close()
             raise _HTTPStatus(e.code, body)
         except urllib.error.URLError as e:
             reason = e.reason

@@ -231,7 +231,7 @@ class Studio:
     def switch(self,n):
         if n==self.mode:
             return
-        if self.app.live_proc:
+        if self.app.live_proc or self.concert.broadcasting:
             self.app.status.set("LIVE 종료 후 메뉴를 전환하세요.")
             return
         self.mode = n

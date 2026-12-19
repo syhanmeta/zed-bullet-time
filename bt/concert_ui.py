@@ -18,6 +18,7 @@ PINK = "#ff689e"
 class Concert:
     def __init__(self,app):
         self.app = app
+        self.broadcasting = self.stopping = False
         self.room = self.folder = self.workspace = self.music = None
         self.track_name = ""
         self.keys = []
@@ -26,7 +27,9 @@ class Concert:
         header.pack(fill="x",pady=(0,14))
         label(header,"가상 콘서트",20,True).pack(side="left")
         self.state = label(header,"공연 준비",11,True,PINK)
-        self.state.pack(side="right")
+        self.live = button(header,"실시간 3D 송출",self.live_options,PINK,DARK)
+        self.live.pack(side="right")
+        self.state.pack(side="right",padx=14)
         left = frame(self.page,WHITE,padx=20,pady=16)
         left.pack(side="left",fill="both",expand=True,padx=(0,14))
         right = frame(self.page,WHITE,padx=22,pady=16)
@@ -89,17 +92,26 @@ class Concert:
 
     def controls(self):
         busy = bool(self.app.proc or self.app.live_proc)
+        self.live.configure(text="UE 수신 명령 복사" if self.broadcasting else "실시간 3D 송출",
+                            state="normal" if (self.broadcasting and self.link.get() and not self.stopping)
+                            or (not busy and not self.room) else "disabled")
         for b in (self.pick,self.capture,self.sample,self.scan_button):
             b.configure(state="disabled" if busy or self.room else "normal")
         if self.source.current()<0:
             self.scan_button.configure(state="disabled")
         self.source.configure(state="disabled" if busy or self.room else "readonly")
-        self.host.configure(state="disabled" if self.room else "readonly")
-        self.entry.configure(state="disabled" if self.room else "normal")
+        self.host.configure(state="disabled" if self.room or self.broadcasting else "readonly")
+        self.entry.configure(state="disabled" if self.room or self.broadcasting else "normal")
         self.settings.configure(state="normal" if self.prepared and not busy and not self.room else "disabled")
         self.launch.configure(state="normal" if self.prepared and not busy and not self.room else "disabled")
-        for b in (self.enter,self.copy,self.end):
-            b.configure(state="normal" if self.room else "disabled")
+        for b in (self.enter,self.copy):
+            b.configure(state="normal" if self.link.get() and not self.stopping else "disabled")
+        self.end.configure(text="송출 종료" if self.broadcasting else "관람방 종료",
+                           state="normal" if (self.room or self.broadcasting) and not self.stopping else "disabled")
+        if self.broadcasting:
+            self.launch.configure(text="3D 송출 중")
+        else:
+            self.launch.configure(text="관람방 열기")
 
     def names(self,names):
         previous = self.selected()
@@ -273,6 +285,68 @@ class Concert:
             webbrowser.open(out.as_uri())
         self.app.start(args,done)
 
+    def live_options(self):
+        if self.broadcasting:
+            script = Path(__file__).resolve().parents[1]/"unreal/concert_cloud.py"
+            self.page.clipboard_clear()
+            self.page.clipboard_append(f'py "{script.as_posix()}" "{self.link.get()}"')
+            self.app.status.set("UE 5.8 출력 로그 콘솔에 붙여넣으세요. LiDAR Point Cloud 플러그인이 필요합니다.")
+            return
+        win = tk.Toplevel(self.page,bg=WHITE)
+        win.title("Orbit Concert · 실시간 3D 송출")
+        win.transient(self.app.root)
+        panel = frame(win,WHITE,padx=24,pady=18)
+        panel.pack()
+        label(panel,"실시간 3D 송출",15,True,PINK).pack(fill="x")
+        label(panel,"접속 범위   ·   "+self.host.get(),10,True).pack(fill="x",pady=8)
+        label(panel,"송출을 시작하면 관객에게 3D 무대가 전달됩니다.\n영상과 음성은 녹화하지 않습니다. 실시간 음향은 미지원입니다.",
+              10,color=MUTED).pack(fill="x")
+        track = tk.BooleanVar(value=False)
+        tk.Checkbutton(panel,text="ZED 신체 추적 · 멤버 팔로우",variable=track,
+                       bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w",pady=(14,5))
+        def begin(key):
+            follow = track.get()
+            win.destroy()
+            self.broadcast(key,follow)
+        button(panel,"ZED 2i 생중계 시작",lambda:begin(None),PINK,DARK).pack(fill="x")
+        key = self.selected()
+        label(panel,"리허설 입력   ·   "+(Path(key).name if key else "테이크를 선택하세요"),
+              10,True,wraplength=365).pack(fill="x",pady=(18,5))
+        trial = button(panel,"저장 테이크로 송출 리허설",lambda:begin(key),DARK,PINK)
+        trial.pack(fill="x")
+        if not key: trial.configure(state="disabled")
+        win.grab_set()
+
+    def broadcast(self,key,track=False):
+        if self.room or self.app.proc or self.app.live_proc: return
+        host = "127.0.0.1" if self.host.current()==0 else self.host.get()
+        args = ["concert-live","--host",host,"--title="+self.title.get()]
+        if key:
+            args += ["--take",str(self.app.library/key)]
+        elif track:
+            args += ["--track"]
+        self.broadcasting = True
+        self.state.configure(text="입력 준비 중")
+        self.app.start(args)
+        if not self.app.proc:
+            self.finished()
+
+    def progress(self,info):
+        if not self.broadcasting or self.stopping: return
+        if info["kind"]=="ready":
+            self.link.set(info["url"])
+            self.state.configure(text="●   "+("리허설" if info["source"]=="rehearsal" else "ZED LIVE"))
+            self.controls()
+            self.visit()
+        elif info["kind"]=="stats":
+            self.detail.configure(text="{fps} fps   ·   {points:,}점   ·   추적 {people}명   ·   변환 {ms} ms".format(**info))
+
+    def finished(self):
+        self.link.set("")
+        self.broadcasting = self.stopping = False
+        self.state.configure(text="공연 준비")
+        self.refresh()
+
     def open(self):
         if not self.prepared or self.room: return
         try:
@@ -287,15 +361,25 @@ class Concert:
         self.visit()
 
     def visit(self):
-        if self.room: webbrowser.open(self.room.url)
+        if self.link.get(): webbrowser.open(self.link.get())
 
     def invite(self):
-        if self.room:
+        if self.link.get():
             self.page.clipboard_clear()
-            self.page.clipboard_append(self.room.url)
+            self.page.clipboard_append(self.link.get())
             self.app.status.set("초대 링크를 복사했습니다.")
 
     def stop(self):
+        if self.broadcasting and self.app.proc:
+            self.stopping = True
+            self.state.configure(text="송출 종료 중")
+            self.controls()
+            try:
+                self.app.proc.stdin.write("q\n")
+                self.app.proc.stdin.flush()
+            except (OSError,ValueError):
+                pass
+            return
         if self.room:
             self.room.close()
             self.room = None
