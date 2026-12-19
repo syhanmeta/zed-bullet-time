@@ -22,9 +22,17 @@ def rig_plan(take, frame, arc):
     return plan
 
 
-def render(args, mesh, out):
+def render(args, mesh, out, angles=None):
     m = render_fusion.prepare(args.take, mesh, out)
     m["plan"] = rig_plan(Take.load(args.take), m["fusion"]["frame"], args.arc)
+    if angles is not None:
+        take = Take.load(args.take)
+        template = m["plan"][0]
+        m["plan"] = []
+        for i, yaw in enumerate(angles):
+            pose = orbit_from_reference(take.cameras[0].pose, take.pivot, yaw, 0)
+            m["plan"].append(dict(template, t=i, yaw_deg=yaw, world_from_cam=pose.tolist(),
+                                  camera=camera_to_ue(pose)))
     m["virtual_rig"] = True
     m["plan_meta"].update(mode="rig", orbit_deg=args.arc)
     (out/"manifest.json").write_text(json.dumps(m,indent=2), encoding="utf8")
@@ -42,6 +50,8 @@ def register(subparsers):
                    "Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe")
     p.add_argument("--arc", type=float, default=30)
     p.add_argument("--expand-to", type=float, help="repeat using the first rig mesh at a wider half-angle")
+    p.add_argument("--quality-passes", type=int, choices=range(4), default=0,
+                   help="adaptive correction passes on the final rig only")
     p.add_argument("--sweep", action="store_true", help="also render matched four-second sweeps")
     p.set_defaults(func=main)
 
@@ -76,6 +86,7 @@ def expand(args):
     first = copy(args)
     first.out = args.out/"inner"
     first.sweep = False
+    first.quality_passes = 0
     first.expand_to = None
     second = copy(args)
     second.mesh = run_round(first)
@@ -130,12 +141,27 @@ def run_round(args):
     mesh = reconstruct(args,m)
     render(args,mesh,args.out/"after")
     compare(args.out, "before", "after", "rig_qa")
+    if getattr(args, "quality_passes", 0):
+        from .rig_quality import refine
+        mesh = refine(args,args.out,args.out/"quality",args.quality_passes)
     if args.sweep:
-        for name, file in (("sweep_before",args.mesh),("sweep_after",mesh)):
+        jobs = [("sweep_before",args.mesh),("sweep_after",mesh)]
+        quality = getattr(args,"quality_passes",0)
+        if quality:
+            jobs.append(("sweep_unrefined",args.out/"rig.glb"))
+        for name, file in jobs:
             options = Namespace(**vars(args))
             options.mesh, options.out = file, args.out/name
             options.seconds, options.degrees = 4, args.arc
             render_fusion.main(options)
+        if quality:
+            from .rig_quality import validate_sweep
+            folder = args.out/"quality"
+            before, after = (args.out/"sweep_unrefined").resolve(), (args.out/"sweep_after").resolve()
+            report = compare(folder,before,after,"sweep")
+            if validate_sweep(args.out,folder,before,after,report):
+                after.rename(args.out/"sweep_rejected")
+                before.rename(after)
         compare(args.out, "sweep_before", "sweep_after", "sweep_qa")
     return mesh
 
@@ -198,7 +224,7 @@ def read_source(path):
                 indices=accessor_array(doc,data,prim["indices"]).reshape(-1,3))
 
 
-def geometry_pass(mesh, pose, cam):
+def geometry_pass(mesh, pose, cam, face_ids=False):
     """Rasterize GLB front faces with perspective-correct optical Z and world normals."""
     from .geometry import transform_points, invert_pose
     xyz = transform_points(invert_pose(pose), mesh["positions"])
@@ -207,6 +233,8 @@ def geometry_pass(mesh, pose, cam):
     faces = mesh["indices"]
     depth = np.full(height*width, np.inf)
     normal = np.zeros((height*width,3),np.float32)
+    if face_ids:
+        owner = np.full(height*width,-1,np.int32)
     start, batch = 0, 8192
     while start < len(faces):
         f = faces[start:start+batch]
@@ -240,10 +268,14 @@ def geometry_pass(mesh, pose, cam):
         pixel = y[ok]*width+x[ok]
         np.minimum.at(depth,pixel,z)
         visible = z == depth[pixel]
+        if face_ids:
+            owner[pixel[visible]] = start-len(f)+t[visible]
         p,q,r = mesh["positions"][f[t[visible]]].transpose(1,0,2)
         n = np.cross(q-p,r-p)
         normal[pixel[visible]] = n / np.linalg.norm(n,axis=1,keepdims=True).clip(1e-12)
     depth[~np.isfinite(depth)] = 0
+    if face_ids:
+        return depth.reshape(height,width).astype(np.float32), owner.reshape(height,width)
     return depth.reshape(height,width).astype(np.float32), normal.reshape(height,width,3)
 
 

@@ -118,11 +118,15 @@ class Console:
         except (ValueError, OSError, KeyError) as exc:
             self.status.set("테이크와 정지 프레임을 확인하세요. " + str(exc))
             return
-        if mode in ("render-fusion","virtual-rig"):
+        if mode in ("render-fusion","virtual-rig","refine-rig"):
             from tkinter import filedialog
-            mesh = filedialog.askopenfilename(
-                title="이 테이크의 통합 메시 선택 (같은 이름의 JSON 필요)",
-                initialdir=str(path / "fusion"), filetypes=[("Fusion GLB", "*.glb")])
+            if mode=="refine-rig":
+                mesh = filedialog.askdirectory(title="rig.glb와 before, after가 있는 AI 리그 폴더 선택",
+                                               initialdir=str(self.library/"renders"))
+            else:
+                mesh = filedialog.askopenfilename(
+                    title="이 테이크의 통합 메시 선택 (같은 이름의 JSON 필요)",
+                    initialdir=str(path / "fusion"), filetypes=[("Fusion GLB", "*.glb")])
             if not mesh:
                 return
             project = Path(os.environ.get("BT_UE_PROJECT",
@@ -133,14 +137,17 @@ class Console:
                 if not selected:
                     return
                 project = Path(selected)
-            prefix = "Rig_" if mode == "virtual-rig" else "Fusion_"
+            prefix = {"virtual-rig":"Rig_","render-fusion":"Fusion_","refine-rig":"Quality_"}[mode]
             out = self.library / "renders" / (prefix + uuid.uuid4().hex[:8])
             options = []
             if mode == "virtual-rig":
                 options.append("--sweep")
+                options.extend(["--quality-passes",self.quality_passes.get()])
                 if self.expand_rig.get():
                     options.extend(["--expand-to","45"])
-            self.start([mode, "--take", str(path), "--mesh", mesh,
+            if mode == "refine-rig":
+                options = ["--sweep","--passes",str(max(1,int(self.quality_passes.get())))]
+            self.start([mode, "--take", str(path), "--rig" if mode=="refine-rig" else "--mesh", mesh,
                         "--project", str(project), "--out", str(out)] + options,
                        lambda: webbrowser.open(out.resolve().as_uri()))
             return
@@ -220,6 +227,7 @@ class Console:
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
                          "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
                          "virtual-rig":"가상 카메라 12대 · AI 복원 실험 중",
+                         "refine-rig":"저장된 리그 · 품질 검사 및 보정 중",
                          "render-fusion":"Unreal 통합 메시 렌더링 중",
                          "export-unreal":"Unreal 에셋 생성 중"}.get(args[0], "처리 중"))
         if args[0] == "doctor":

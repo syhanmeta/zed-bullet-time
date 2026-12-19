@@ -136,6 +136,7 @@ class Studio:
         app.front_depth = tk.BooleanVar()
         app.temporal = tk.BooleanVar()
         app.expand_rig = tk.BooleanVar()
+        app.quality_passes = tk.StringVar(value="0")
         settings = frame(rail)
         settings.pack(fill="x",pady=(12,14))
         label(settings,"촬영 길이 (초)",9,color=MUTED).pack(side="left")
@@ -393,6 +394,15 @@ class Studio:
         ttk.Entry(panel,textvariable=a.freeze).pack(fill="x",pady=4)
         tk.Checkbutton(panel,text="고정 카메라 · 앞뒤 8프레임 깊이 통합",variable=a.temporal,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         tk.Checkbutton(panel,text="AI 리그 β · ±30° → ±45° 2단계 복원",variable=a.expand_rig,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
+        quality = frame(panel)
+        quality.pack(fill="x",pady=4)
+        label(quality,"AI 리그 보정 횟수 (0 = 끔)",9,color=MUTED).pack(side="left")
+        ttk.Combobox(quality,textvariable=a.quality_passes,values=("0","1","2","3"),
+                     width=4,state="readonly").pack(side="right")
+        def refine_saved():
+            win.destroy()
+            a.process("refine-rig")
+        button(panel,"저장된 리그만 보정 (최소 1회)",refine_saved,WHITE,INK).pack(fill="x")
         tk.Checkbutton(panel,text="3D 통합에 정면 MoGe 사용 (4 mm)",variable=a.front_depth,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         tk.Checkbutton(panel,text="MP4에 AI 결과 사용",variable=a.ai,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         button(panel,"완료",win.destroy,LIME,DARK).pack(fill="x",pady=(12,0))

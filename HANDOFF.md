@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/rig-quality`에서 새 AI 리그의 선택적 보정과 저장된 리그용 `refine-rig`를 추가했습니다. README의 품질 보정 절을 확인하세요.
+
 - `codex/rig-expansion`에서 2단계 확장과 동일 경로 3종 검증을 추가했습니다. README의 2단계 확장 실험 참조.
 
 - `codex/virtual-rig`에 AI 리그 β 실험을 추가했습니다. 기존 UE 경로와 분리된 명령이며 README의 AI 리그 절을 참조하세요.
@@ -96,6 +98,13 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/rig-quality · 품질 보정 2회
+- `bt/rig_quality.py`와 Studio 보정 횟수 및 저장된 리그 보정 버튼을 추가했습니다. 기존 실행은 보정 0회입니다. `tests/test_rig_quality.py`에 고립 면, 카메라 배치, 회귀 감지, 자동 복구, 색 변화와 면 ID 검사가 있습니다.
+- 실제 orbitA01/rig45와 기존 왕복 렌더를 재사용해 단계별로 두 번 보정했습니다. 결과는 orbitA01/quality01/best.glb, sweep.mp4, comparison.png, result/Fusion.mp4입니다. UE 맵은 /Game/BulletTime/Fusion_d0bb72e739입니다. 통합 버튼 인자와 자동 거부 로직은 별도 테스트했습니다. ComfyUI 테스트 프로세스는 종료했습니다.
+- 실측 대비 15mm 초과 앞쪽인 정면 픽셀은 전후 각 8개입니다. 전체 화면 손실 평균 0.081%p, 급격한 잔차 변화 1,237 / 37,155,632. 실측 측면은 없어 형상 정확도 검증은 남아 있습니다. 다음 실험은 실제 옆면 기준 영상으로 중복 표면과 모니터의 변형을 평가하는 것입니다.
+- 전체 Python 242개, Node 21개 통과. 입력 일치 검사 추가 후 관련 16개와 양쪽 보정의 재현성 확인 완료.
+
 
 ### Codex · codex/rig-expansion · 30°에서 45°로 확장
 - 실제 검증은 기존 orbitA01/rig01/rig.glb를 재사용해 rig45에 2차 리그를 실행하고 원본 스윕을 별도로 렌더했습니다. 자동 연결 경로는 모의 테스트로 확인했습니다. 기존 1차 결과가 있으면 그 파일로 `--arc 45 --sweep`만 실행하세요.
