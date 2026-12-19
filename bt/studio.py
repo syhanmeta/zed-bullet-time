@@ -134,6 +134,7 @@ class Studio:
         app.freeze = tk.StringVar()
         app.ai = tk.BooleanVar()
         app.front_depth = tk.BooleanVar()
+        app.temporal = tk.BooleanVar()
         settings = frame(rail)
         settings.pack(fill="x",pady=(12,14))
         label(settings,"촬영 길이 (초)",9,color=MUTED).pack(side="left")
@@ -207,6 +208,7 @@ class Studio:
         a.freeze.set("")
         a.ai.set(False)
         a.front_depth.set(False)
+        a.temporal.set(False)
         if a.take.get():
             a.combo.current(self.names.index(a.take.get()))
             try:
@@ -387,6 +389,7 @@ class Studio:
         label(panel,"출력 설정",14,True).pack(fill="x",pady=(14,4))
         label(panel,"정지 프레임 (비워 두면 중앙)",9,color=MUTED).pack(fill="x")
         ttk.Entry(panel,textvariable=a.freeze).pack(fill="x",pady=4)
+        tk.Checkbutton(panel,text="고정 카메라 · 앞뒤 8프레임 깊이 통합",variable=a.temporal,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         tk.Checkbutton(panel,text="3D 통합에 정면 MoGe 사용 (4 mm)",variable=a.front_depth,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         tk.Checkbutton(panel,text="MP4에 AI 결과 사용",variable=a.ai,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         button(panel,"완료",win.destroy,LIME,DARK).pack(fill="x",pady=(12,0))

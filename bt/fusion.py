@@ -179,6 +179,8 @@ def register(subparsers):
     p.add_argument("--frame", "--freeze", type=int)
     p.add_argument("--voxel", type=float, default=.015, help="grid spacing in metres")
     p.add_argument("--matte-only", action="store_true")
+    p.add_argument("--temporal", type=int, default=0, metavar="RADIUS",
+                   help="fixed-camera depth recovery from up to RADIUS frames each side (0 off, max 22)")
     p.add_argument("--front-moge", action="store_true", help="fill missing stereo depth using matching frontal MoGe and original RGB")
     p.add_argument("--moge", nargs=2, action="append", metavar=("VIEW_INDEX","GLB"))
     p.add_argument("--out", type=Path)
@@ -190,15 +192,24 @@ def main(args):
     frame = take.frame_count // 2 if args.frame is None else args.frame
     if not 0 <= frame < take.frame_count or not .001 <= args.voxel <= .25:
         raise ValueError("invalid frame or voxel size (0.001 to 0.25 m)")
-    views = []
+    views, temporal = [], []
+    recovered = None
     for c in take.cameras:
+        mask = None
+        rgb = take.read_rgb(c.id, frame)
         depth = take.read_depth_m(c.id, frame)
         if args.matte_only:
             mask = take.read_mask(c.id, frame)
             if mask is None:
                 raise ValueError("missing matte for " + c.id)
             depth = np.where(mask, depth, 0)
-        views.append((c, c.pose, depth, take.read_rgb(c.id, frame)))
+        if args.temporal:
+            from .temporal import recover
+            recovered, stats = recover(take, c.id, frame, rgb, depth, args.temporal, mask)
+            temporal.append(stats)
+            if not args.front_moge:
+                depth = recovered
+        views.append((c, c.pose, depth, rgb))
     n = len(views)
     ai = []
     if (args.front_moge or args.moge) and (n != 1 or args.matte_only):
@@ -206,6 +217,9 @@ def main(args):
     reference = views[0]
     if args.front_moge:
         front, info = front_view(args.take, take, frame, reference)
+        if recovered is not None:
+            from .temporal import anchor_front
+            temporal[0]["front_used"] = anchor_front(front[2], reference[2], recovered)
         ai.append(info)
         c, pose, measured, image = reference
         reference = (c, pose, np.where(measured > 0, measured, front[2]), image)
@@ -233,11 +247,12 @@ def main(args):
     if args.front_moge:
         from .depth_completion import add_front_layer
         ai[0]["triangles"] = add_front_layer(mesh, front)
-    report = dict(frame=frame, voxel_m=args.voxel, cameras=n, ai=ai,
+    report = dict(frame=frame, temporal=temporal, voxel_m=args.voxel, cameras=n, ai=ai,
                   shared_measured_nodes=int(((count >= 2) & blocked).sum()),
                   ai_influenced_quads=generated, vertices=len(mesh["positions"]),
                   triangles=len(mesh["indices"]))
-    out = args.out or args.take / "fusion" / ("%06d.glb" % frame)
+    suffix = "_t%d" % args.temporal if args.temporal else ""
+    out = args.out or args.take / "fusion" / ("%06d%s.glb" % (frame, suffix))
     if out.suffix.lower() != ".glb":
         raise ValueError("--out must be a .glb")
     out.parent.mkdir(exist_ok=True, parents=True)

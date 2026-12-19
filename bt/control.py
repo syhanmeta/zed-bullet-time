@@ -140,12 +140,18 @@ class Console:
             return
         args = {"fusion":["fuse"],"web":["export-web"],"ai":["comfy","inpaint","--backend","auto"],"ue":["export-unreal"],"video":["export-video"]}[mode]
         args += ["--take",str(path),"--freeze",str(frame)]
+        if mode == "fusion" and self.temporal.get():
+            if frame in (0, count-1):
+                self.status.set("시간축 통합에는 정지점 앞뒤의 프레임이 필요합니다.")
+                return
+            args += ["--temporal", "8"]
         if mode == "fusion" and self.front_depth.get():
             if not (path / "bullet/3d_moge2/mesh.glb").is_file():
                 self.status.set("먼저 선택한 프레임의 ComfyUI MoGe-2 결과를 준비하세요.")
                 return
+            suffix = "_front_t8" if self.temporal.get() else "_front"
             args += ["--front-moge", "--voxel", "0.004", "--out",
-                     str(path / "fusion" / ("%06d_front.glb" % frame))]
+                     str(path / "fusion" / ("%06d%s.glb" % (frame, suffix)))]
         if mode == "video":
             args += ["--out",str(path / ("replay_%s.mp4" % uuid.uuid4().hex[:8]))]
             if self.ai.get():

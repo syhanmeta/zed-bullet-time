@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/temporal-depth`에서 고정 카메라 시간축 보완과 정면 MoGe 혼합을 추가했습니다. README 시간축 깊이 통합 절 참조.
+
 - `codex/depth-quality`에서 선택적 정면 깊이 보완 및 UE 정점 색상 개선을 적용했습니다. README 정면 RGB 절 참조.
 
 - `codex/fusion-render`에서 Orbit Studio **UE 렌더**와 `bt render-fusion`을 연결했습니다. UE 5.8 실렌더 완료.
@@ -90,6 +92,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/temporal-depth · 정지점 결측 복원
+- `bt/temporal.py`, fuse --temporal, Studio 옵션, `tools/temporal_qa.py` 추가. 합성 ring4 4개 마스크 결측 93개 중 53개 복원. orbitA01은 정면 혼합 1,839픽셀입니다.
+- 최종 결과는 orbitA01/fusion/temporal_blend.glb, UEtemporal_blend/Fusion.mp4 및 qa_0/3/4.json, 레벨 /Game/BulletTime/Fusion_b5508724cf 입니다. UEtemporal8은 TSDF 직접 삽입 실험, UEtemporal_final은 중간 단계이며 최종본은 UEtemporal_blend입니다.
+- 그룹 0~2로 혼합 가중치를 조정하고 3~4로 확인했습니다. 단독 시간축 필터는 그룹 3에서 단순 중앙값보다 5% 초과 오차 픽셀이 늘었습니다(391→460). 정면 혼합은 두 그룹 모두 중앙·평균·90백분위 오차가 감소했습니다. 별도 촬영과 유사한 색의 이동 물체에서 추가 검증이 필요합니다.
+
 
 ### Codex · codex/depth-quality · 정면 깊이 보완 및 UE 비교
 - 단일 카메라에서 `--front-moge`로 원본 색상과 지역 스케일 보정 적용. UI는 정면만 처리하고 측면은 CLI로 지정합니다. 기존 실측과 측면 전용 경로 유지.
