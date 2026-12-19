@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/canon-hybrid`에 ZED 2i + CR-N300 선택 입력, XC 추적, 듀얼 리플레이 및 UE 회전 삽입을 구현했습니다. 실제 Canon 연결 정보가 없어 하드웨어 시험은 남아 있습니다. README의 Canon 절을 먼저 확인하세요.
+
 - `codex/live-director`에 감지·후보 승인·자동 저장·리플레이 출력 및 선택 송출을 연결했습니다. 시작은 README의 LIVE DIRECTOR 절을 따르세요. BT_DIRECTOR_PYTHON 별도 환경을 사용합니다.
 
 - `codex/object-layers`에서 Orbit Studio 객체 분리 β, SlimSAM 프롬프트, 실측 보호, UE 개별 액터를 추가했습니다. 기본 결과는 유지합니다. README의 객체 분리 절을 참조하세요.
@@ -72,6 +74,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- CR-N300 실기 RTSP 및 XC HTTP Digest 응답을 확인하고 공통 점멸로 지연을 측정하세요. 현장 좌표를 입력하고 좌우 예상각을 확인한 뒤에만 모터 추적을 켜세요. FreeD 텔레메트리와 후면 투영을 위한 내부·외부 보정은 다음 단계입니다.
+
 - 농구 실제 경기에서 덩크·일반 점프·레이업·득점 실패를 라벨링하고 검출률, 오탐, 정점 시간 오차를 측정하세요. BODY_18 선수가 있는 실촬영, NDI/Spout 외부 수신, 실제 동기화 멀티캠 회전은 추가 검증이 필요합니다.
 
 - 객체 분리는 실제 옆면 대조 촬영 후 배경 평면과 모니터 뒷판 위치를 교정하세요. 기존 색상 검사 한도를 유지하고 선택 영역 안팎의 잔차를 별도로 측정하세요.
@@ -106,6 +110,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/canon-hybrid · ZED + CR-N300
+- bt/canon.py, canon_ui.py, dual_replay.py, tools/canon_feed.py와 LIVE/DIRECTOR를 연결했습니다. ZED 원본과 후면은 별도 파일입니다. 제어 IP를 비워두면 각도만 미리 봅니다. 실제 후면 RGB로 3D를 생성하지 않습니다.
+- ~/BulletTime/CanonQA_01/live/replay_20261219_193030_53f16/take_20261219_193041은 실물 ZED VGA 15fps와 합성 영상 파일을 쓴 테스트입니다. 60/60 매칭, 절대 수신 시각 잔차 중앙값 6.13ms, 최대 18.05ms. 서로 다른 장면이므로 노출 시각 검증은 아닙니다. 저텍스처/가림으로 ZED 자체 보정 생략 경고가 발생했습니다. Director_d1d46fa9/Highlight.mp4는 79프레임입니다. ~/BulletTime/CanonQA_01/UE/Highlight.mp4는 UE 5.8 맵 Fusion_dacbfcb6ed에서 렌더한 45프레임을 삽입한 124프레임 결과입니다.
+- python -m tools.check_canon_rtsp로 로컬 H.264 RTSP 수신을 확인했습니다. 테스트에서는 로컬 HTTP XC 수신 및 명령 거부, 고정 설치 각도, 대상 소실, 창 숨김, 누락 프레임, 30/59.94fps 혼합 등을 확인했습니다. 전체 Python 274개, Node 21개 통과. 실제 Canon 카메라 모터, 펌웨어별 권한, 선수 추적 정밀도는 미확인입니다.
 
 ### Codex · codex/live-director · LIVE DIRECTOR
 - bt/director.py의 규칙과 bt/director_ui.py의 운영 패널, tools/director_vision.py의 로컬 SSDLite 검출, tools/director_send.py의 선택 송출을 추가했습니다. 입력 mark의 seq는 1부터 시작하는 ring.pushed이고 테이크 event_frame은 0부터 시작합니다. 별도 프로세스에서 느린 분석은 건너뜁니다. bt/highlight.py가 출력 실행, bt/editor_pool.py와 unreal/render_fusion.py가 전용 UE를 관리합니다.

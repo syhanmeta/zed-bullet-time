@@ -22,6 +22,7 @@ class Console:
         from .studio import Studio
 
         self.root = root
+        self.canon_config = None
         self.library = capture_dir or Path.home() / "BulletTime" / "captures"
         self.imported = set()
         self.library.mkdir(exist_ok=True, parents=True)
@@ -103,6 +104,9 @@ class Console:
                 args += ["--serials","all","--calib",self.calib.get()]
             args += ["--replay-buffer",str(seconds)] if mode == "replay" else ["--stream-save","--seconds",str(seconds)]
         if mode == "replay":
+            if self.canon_config and self.rig.get():
+                self.status.set("CR-N300 연결 시 멀티 ZED 리그를 꺼주세요.")
+                return
             self.live_body = self.track_body.get()
             if self.live_body:
                 args += ["--body","BODY_18"]
@@ -229,6 +233,8 @@ class Console:
         self.ui.pause()
         self.append("> bt " + subprocess.list2cmdline(args))
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        if replay and self.canon_config:
+            env["BT_HYBRID_SESSION"] = json.dumps(self.canon_config)
         if args[0]=="highlight":
             env["BT_DIRECTOR_POOL"] = str(self.pool)
         try:
@@ -292,6 +298,8 @@ class Console:
             try:
                 self.live_proc.stdin.write(command)
                 self.live_proc.stdin.flush()
+                if command.startswith(("aim ","ptz ")):
+                    return
                 self.monitor.message.configure(text="저장 중…" if command.startswith("mark ") else "종료 중…")
                 if command.startswith("q"):
                     self.replay = False

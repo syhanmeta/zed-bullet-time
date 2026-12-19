@@ -2,7 +2,7 @@
 import math
 from collections import deque
 
-OUTPUTS = ("web", "video", "ue", "rig", "orbit", "save", "pose")
+OUTPUTS = ("web", "video", "ue", "rig", "orbit", "save", "pose", "hybrid", "dual-ue")
 PRESETS = {"basketball": .12, "volleyball": .16, "dance": .10}
 
 

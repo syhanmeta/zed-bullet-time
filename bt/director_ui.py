@@ -45,9 +45,9 @@ class Director:
         button(panel,"선택한 순간 저장",self.approve,LIME,DARK).pack(fill="x",pady=4)
         label(panel,"03   저장할 때 실행",9,True,MUTED).pack(fill="x",pady=(10,4))
         self.output = combo(("웹 불릿타임","MP4  ·  불릿타임","UE  ·  제한 회전",
-                             "AI 리그  ·  ±30°","UE 360°  ·  멀티캠","원본만 저장","UE 360°  ·  관절 추적"))
+                             "AI 리그  ·  ±30°","UE 360°  ·  멀티캠","원본만 저장","UE 360°  ·  관절 추적","ZED + Canon  ·  듀얼 리플레이","ZED + Canon  ·  UE 회전 삽입"))
         self.output.unbind("<<ComboboxSelected>>")
-        self.output.current(0 if self.app.ui.auto.get() else 5)
+        self.output.current((7 if self.app.canon_config else 0) if self.app.ui.auto.get() else 5)
         self.jobs = label(panel,"대기 없음",9,color=MUTED,wraplength=235)
         self.jobs.pack(fill="x",pady=6)
         self.last_clip = button(panel,"최근 MP4 재생  ↗",self.play,LIME,DARK)
@@ -67,6 +67,8 @@ class Director:
             webbrowser.open(self.app.last_clip.resolve().as_uri())
 
     def reset(self,*args):
+        if getattr(self.monitor,"tracking",None):
+            self.monitor.tracking.clear()
         self.suggestions.clear()
         self.list.delete(0,"end")
         self.analyst = Analyst(tuple(PRESETS)[self.sport.current()],self.rim)
@@ -98,6 +100,9 @@ class Director:
             return
         p = self.packet
         output = OUTPUTS[self.output.current()]
+        if output in ("hybrid","dual-ue") and not self.app.canon_config:
+            self.monitor.message.configure(text="CR-N300 설정 후 LIVE를 시작하세요.")
+            return
         if output=="pose" and not self.app.live_body:
             self.monitor.message.configure(text="촬영 설정에서 관절 추적을 켜고 LIVE를 다시 시작하세요.")
             return
@@ -160,6 +165,7 @@ class Director:
                 if t<self.since or p["clock"]-t>.75:
                     continue
                 self.tracks,self.ball,event = self.analyst.update(seq,t,**row)
+                self.detected_seq = seq
                 self.updated = t
                 self.info.configure(text="사람 %d    공 %s    지연 %.0f ms"%(
                     len(self.tracks),"감지" if self.ball else "—",(time.monotonic()-t)*1000))

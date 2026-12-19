@@ -14,7 +14,7 @@ def register(subparsers):
     p.add_argument("--take",type=Path,required=True)
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--freeze",type=int)
-    p.add_argument("--mode",choices=("video","ue","rig","orbit","pose"),default="video")
+    p.add_argument("--mode",choices=("video","ue","rig","orbit","pose","hybrid","dual-ue"),default="video")
     p.add_argument("--project",type=Path,default=Path(os.environ.get("BT_UE_PROJECT",
         "D:/UnrealProjects58/ZedBulletTime/ZedBulletTime.uproject")))
     p.set_defaults(func=main)
@@ -101,7 +101,10 @@ def main(args):
         if stage([name]+base+list(options)):
             raise RuntimeError(name+" failed")
 
-    if args.mode=="video":
+    if args.mode=="hybrid":
+        from .dual_replay import render as dual_render
+        dual_render(take,frame,temp)
+    elif args.mode=="video":
         run("export-video",*freeze,"--out",str(temp),"--width","960")
     else:
         mesh = out/"scene.glb"
@@ -135,10 +138,14 @@ def main(args):
                 raise ValueError("AI rig rejected: "+reason)
             mesh = out/"rig/rig.glb"
         render = out/"render"
-        degrees = {"ue":"18","orbit":"360","rig":"30","pose":"360"}[args.mode]
+        degrees = {"ue":"18","orbit":"360","rig":"30","pose":"360","dual-ue":"18"}[args.mode]
         run("render-fusion",*project,"--mesh",str(mesh),"--out",str(render),
             "--seconds","3","--degrees",degrees)
-        compose(take,frame,render,temp)
+        if args.mode=="dual-ue":
+            from .dual_replay import render as dual_render
+            dual_render(take,frame,temp,render)
+        else:
+            compose(take,frame,render,temp)
     if not temp.is_file() or temp.stat().st_size<100:
         raise RuntimeError("missing highlight video")
     (out/"highlight.json").write_text(json.dumps(dict(frame=frame,mode=args.mode,

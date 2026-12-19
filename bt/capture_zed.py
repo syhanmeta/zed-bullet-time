@@ -260,6 +260,13 @@ def command_for_line(line: str) -> str:
     s = line.strip().lower()
     if s in ("", "s", "save"):
         return "save"
+    if s in ("ptz on","ptz off","ptz hold"):
+        return s
+    if s.startswith("aim "):
+        from .director import parse_mark
+        fields = s.split()
+        if len(fields)==6 and parse_mark("mark %s save manual basketball %s"%(fields[1]," ".join(fields[2:]))):
+            return s
     if s.startswith("mark "):
         from .director import parse_mark
         return s if parse_mark(s) else "help"
@@ -272,13 +279,14 @@ def command_for_line(line: str) -> str:
 class Tick(object):
     """One grab tick: per-camera RGB uint8 + depth uint16 mm + timestamps (+ world bodies)."""
 
-    __slots__ = ("rgb", "depth_mm", "ts_ms", "bodies")
+    __slots__ = ("rgb", "depth_mm", "ts_ms", "bodies", "received")
 
     def __init__(self, rgb: List[np.ndarray], depth_mm: List[np.ndarray], ts_ms: List[float],
                  bodies: Optional[List[Dict[str, Any]]] = None):
         self.rgb = rgb
         self.depth_mm = depth_mm
         self.ts_ms = ts_ms
+        self.received = time.monotonic()
         self.bodies = bodies
 
     @property
@@ -1906,7 +1914,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     body_tracks: Dict[int, np.ndarray] = {}
 
     def save(root: Path, event) -> None:
-        index, ticks, mark = event
+        index, ticks, mark, rear = event
         cap_meta = dict(extra, replay_buffer_s=args.replay_buffer)
         cap_meta.update(guard.extra_fields())
         cap_meta["event_frame"] = index
@@ -1923,13 +1931,31 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                    extra={"capture": cap_meta},
                    workers=getattr(args, "workers", None))
 
+        if hybrid:
+            from .canon import save_pair
+            try:
+                # Include positive transport lag without waiting on the ZED grab loop.
+                wait = ticks[-1].received+hybrid.cfg["delay"]/1000-time.monotonic()
+                if wait>0:
+                    time.sleep(wait)
+                rear.extend(row for row in hybrid.snapshot() if not rear or row[0]>rear[-1][0])
+                report = save_pair(root,ticks,index,rear,hybrid.cfg)
+                _log("CR-N300 matched %d/%d"%(report["matched"],len(ticks)))
+            except Exception as exc:
+                _log("CR-N300 save failed: "+type(exc).__name__)
         if feed:
             print("@saved " + root.name, flush=True)
 
+    hybrid = None
     feed = None
     if getattr(args, "live_monitor", False):
         from .live import LiveFeed
-        feed = LiveFeed()
+        config = os.environ.pop("BT_HYBRID_SESSION",None)
+        if config:
+            import json
+            from .canon import Hybrid
+            hybrid = Hybrid(json.loads(config),args.replay_buffer)
+        feed = LiveFeed(hybrid)
     writer = _TakeWriter(save)
     pending_events = []
     post_frames = round(fps) if feed else 0
@@ -1944,7 +1970,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
             pending_events.pop(0)
             root = new_take_dir(out)
             _log("saving the last %.1f s (%d frames) -> %s" % (len(frames) / fps, len(frames), root))
-            writer.submit(root, (index, frames, mark))
+            writer.submit(root, (index, frames, mark, hybrid.snapshot() if hybrid else []))
             submitted += 1
 
     if poll is None:
@@ -1989,7 +2015,21 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                     if feed:
                         feed.submit(tick, units, ring)
                 cmd = poll() if not stop.is_set() else None
-                if cmd == "save" or (feed and cmd and cmd.startswith("mark ")):
+                if hybrid and cmd and cmd.startswith("ptz "):
+                    if cmd=="ptz hold":
+                        hybrid.aim = None
+                    else:
+                        hybrid.armed = cmd=="ptz on" and bool(hybrid.cfg.get("host"))
+                        hybrid.aim = None
+                        hybrid.control = "hold" if hybrid.armed else "idle"
+                elif hybrid and cmd and cmd.startswith("aim "):
+                    _,seq,*box = cmd.split()
+                    back = ring.pushed-int(seq)
+                    if 0<=back<len(ring):
+                        chosen = ring.snapshot(back+1)[0]
+                        if time.monotonic()-chosen.received<.45:
+                            hybrid.point(units[0].cam,chosen,list(map(float,box)))
+                elif cmd == "save" or (feed and cmd and cmd.startswith("mark ")):
                     from .director import parse_mark, mark_index
                     mark = parse_mark(cmd)
                     snap = ring.snapshot()
@@ -2009,12 +2049,16 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                 elif cmd == "help":
                     _log("Enter = save the last %.1f s, q + Enter = quit" % args.replay_buffer)
     finally:
+        if hybrid:
+            hybrid.armed = False
         for u in units:
             u.close()
         flush_events(final=True)
         writer.close()  # wait for pending saves
         if feed:
             feed.close()
+        if hybrid:
+            hybrid.close()
     _log("saved %d take(s)%s" % (len(writer.written), " (%d failed)" % len(writer.failed) if writer.failed else ""))
     return 1 if writer.failed else 0
 

@@ -151,6 +151,28 @@ python -m bt object-layers --take $p --mesh "$p/quality01/best.glb" --plane 408 
 - 정면에서 유효한 깊이보다 15mm 이상 앞을 가리는 새 면은 제거합니다. `scene.json`의 reference_depth에 전후 깊이 통계를 기록합니다. 화면 채움률은 MRQ 알파 기준이며 실측 정확도와 다릅니다.
 - orbitA01 22번 프레임, UE 5.8.4, 1280×720, ±45°, 60프레임 비교에서 모니터 하나만 분리한 결과는 평균 92.52% → 94.74%였습니다. 모니터 38,018픽셀 중 유효 깊이는 2,166개뿐이어서 메시로 평면을 추정했습니다. 정면 15mm 초과 앞쪽 오차 8 → 4개, 뒤쪽 오차 1,128 → 1,366개, 미표현 3,464 → 2,940개입니다. 기존 리그의 색 차이 한도를 34프레임에서 초과해 자동 채택하지 않았습니다. 뒤 패널까지 분리하면 95.05%지만 떠 보이는 문제가 있어 단일 모니터 결과부터 비교하세요.
 
+## Canon CR-N300 + ZED 2i · 하이브리드 촬영 베타
+
+**첫 연결**  ·  [Start-Control.cmd](Start-Control.cmd) → 상단 **CR-N300** → 카메라에서 설정한 RTSP 전체 주소 입력 → **다음 LIVE에 적용** → **LIVE DIRECTOR · 시작**. 첫 테스트는 XC 사용자, 비밀번호와 제어 IP를 비워두세요. 주소와 XC 설정은 앱 종료 후 유지하지 않습니다. 설정을 바꿀 때는 촬영을 먼저 종료하세요. ZED 한 대 전용으로 멀티 ZED 체크를 끄세요.
+
+1. 영상만 확인하려면 RTSP를 켜고 두 화면의 구도와 끊김을 확인합니다. 실제 카메라가 없으면 **테스트 영상 선택**으로 MP4를 반복 재생할 수 있습니다. 파일 입력은 XC 모터 제어를 허용하지 않습니다. 시뮬레이션 표시는 출력에도 남습니다.
+2. 두 카메라에서 공통으로 보이는 LED 점멸 등의 시점 차이를 측정합니다. Canon 쪽이 120ms 늦게 도착한다면 후면 지연 보정에 120을 입력합니다. 시작값 0ms, 매칭 허용 오차 40ms입니다. 보정은 수신 시각 기준이며 센서 노출 동기화를 보장하지 않습니다. 카메라나 네트워크 설정을 바꾸면 다시 측정하세요.
+3. **수평·정립 설치**를 가정합니다. ZED 광학 중심을 (0,0,0)m로 두고 ZED 기준 오른쪽 +X, 위쪽 +Y, 전방 −Z입니다. Canon 회전 중심 위치를 m 단위로 입력합니다. 팬 0°의 바라보는 방향을 ZED 전방 0°, 오른쪽 90°, 정반대 180°로 입력합니다. 예시 (0,0,−6), 180°는 ZED 앞 6m에서 ZED를 향하는 배치입니다. 현장 실측값으로 교체하세요. 천장 반전 설치·기울어진 베이스·렌즈 중심 이동 보정은 지원하지 않습니다.
+4. AI Assist에서 CAM 01의 **사람 상자를 우클릭**합니다. 해당 분석 프레임의 깊이에서 몸통 중심을 추정해 예상 팬·틸트를 표시합니다. 중앙과 좌우에서 예상값을 먼저 확인하세요. 줌은 고정하고 넓은 화각으로 시작하세요.
+5. 실제 제어가 필요하면 촬영을 종료하고 카메라의 XC 제어 IPv4, 사용자 및 비밀번호를 로컬 설정에 입력합니다. 다시 LIVE를 시작하고 선수를 우클릭한 다음 **추적 켜기**를 누릅니다. 카메라가 회전할 수 있으니 첫 기동 전 가동 영역과 방향을 확인하세요. XC는 HTTP Digest, 기본 HTTP 포트 80 및 절대각 명령을 사용합니다. 신뢰하는 촬영망에서만 사용하세요. 버튼으로 추적을 끄거나 모니터를 숨기면 추적을 해제합니다. 깊이·영상이 오래되면 이동을 중단하고 정지 명령을 시도합니다. 통신 장애 시 물리적 정지는 보장할 수 없습니다. 표시 각도는 명령 목표이며 실제 엔코더 값이 아닙니다.
+6. **ZED + Canon · 듀얼 리플레이**를 선택해 F8 또는 후보 승인으로 저장합니다. 진입 → 선택 순간 정지 → 이후 동작을 양쪽에서 비교합니다. **ZED + Canon · UE 회전 삽입**은 같은 편집 중간에 ZED 기반 ±18° UE 5.8 회전을 삽입합니다. Auto 모드도 같은 경로를 사용합니다. 저장 후 자동 불릿타임을 껐다면 기본값은 원본만 저장입니다.
+
+후면 영상은 별도 OpenCV 프로세스에서 수신·재연결합니다. BT_DIRECTOR_PYTHON 환경에 OpenCV가 필요합니다. 입력은 가로 최대 1920px JPEG로 변환하며 RAM 버퍼는 최대 400MB 또는 설정 길이+4초입니다. 긴 고해상도 구간에서는 오래된 후면 프레임이 먼저 만료될 수 있습니다. 일반 ZED 원본은 기존 형식 그대로 보존합니다. 테이크의 `canon/sync.json`에 정면 프레임별 후면 파일과 보정 후 수신 시각 차이를, `canon/*.jpg`에 대응 영상을 기록합니다. 매칭되지 않은 후면은 NO MATCHED FRAME으로 표시합니다. **후면 RGB를 깊이로 간주하지 않습니다.** FreeD 수신, 자동 외부 보정, 후면 RGB의 3D 융합은 이번 구현 범위에 포함하지 않았습니다.
+
+~~~powershell
+python -m tools.check_canon_rtsp
+python -m pytest tests/test_canon.py
+python -m bt highlight --take "테이크경로" --mode hybrid --out "새출력경로"
+python -m bt highlight --take "테이크경로" --mode dual-ue --out "다른새경로"
+~~~
+
+재생성할 때는 실제 경로로 바꾸세요. 첫 명령은 FFmpeg로 만든 H.264를 루프백 RTSP에서만 송수신합니다. 프로토콜 참고 문서는 [Canon 제품 안내](https://www.usa.canon.com/shop/p/cr-n300) 및 [XC 사양서](https://output.nl/u/images/canon-xc-control-protocol-specifications-005.pdf)입니다.
+
 ## LIVE DIRECTOR · 하이라이트 리플레이
 
 **먼저 시도할 설정** — [Start-Control.cmd](Start-Control.cmd) → VGA, 버퍼 5초 → **LIVE DIRECTOR · 시작** → 농구 / AI Assist → CAM 01 영상에서 림의 왼쪽 끝부터 오른쪽 끝까지 수평 드래그 → **웹 불릿타임**. 처음에는 골대와 선수 전신이 한 화면에 보이는 고정 구도를 사용하세요. 카메라를 옮겼다면 림을 다시 지정합니다.
@@ -180,7 +202,7 @@ python -m bt highlight --take captures/ring4 --mode orbit --out captures/ring_de
 python -m bt highlight --take captures/demo --freeze 30 --mode pose --out captures/pose_demo_new
 ~~~
 
-CLI 모드는 video, ue, rig, orbit, pose입니다. 새 출력 경로를 사용하세요. --freeze 생략 시 이벤트 프레임, 없으면 중간 프레임입니다. UE 프로젝트는 BT_UE_PROJECT 또는 --project로 지정할 수 있습니다.
+CLI 모드는 video, ue, rig, orbit, pose, hybrid, dual-ue입니다. 새 출력 경로를 사용하세요. --freeze 생략 시 이벤트 프레임, 없으면 중간 프레임입니다. UE 프로젝트는 BT_UE_PROJECT 또는 --project로 지정할 수 있습니다.
 
 ### 선택 설치 및 송출
 
@@ -540,9 +562,10 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
+| Canon CR-N300 | 베타 | ZED 실기 + 모의 후면 60/60 매칭. 로컬 RTSP 수신, 모의 XC, UE 45프레임 삽입 확인. 실제 Canon 제어 및 광학 동기화 미검증 |
 | LIVE DIRECTOR | 베타 | 실제 ZED 2i VGA 47프레임 저장과 MP4 출력, 실촬영 AI 리그, 합성 4대 및 관절 360° UE 출력 확인. 실제 경기 감지율은 미측정 |
 | 객체 분리 β | 실험 | 실촬영 모니터 분리 및 UE 별도 액터 렌더 완료. 색 변화 한도 초과로 기본 적용 보류 |
-| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 262개 + `node` 21개 통과) |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 274개 + `node` 21개 통과) |
 | 환경 진단·USB 토폴로지·캘리브레이션 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·카메라별 USB 2.0/3.x(`PID_F880` UVC 기준)·PCI xHCI 컨트롤러 토폴로지 + `--calib` ZED360 360° 커버리지·광축 교차점 점검 + 실물 ZED 2i `--usb2-fallback` 실촬영 통과 |
 | 멀티 ZED 성능 & 4캠 리그 기능 (`capture_zed.py`) | ✅ | pytest 59개 통과(노출/WB 통일 잠금·3D 월드 원통 매트·혼합 해상도/FPS 가드·`--max-skew-ms`/`--drop-skewed`·`--body-cameras all` 3D 융합+ID 유지·`--workers`) + **실물 ZED 2i `--stream-save`·`--matte auto-fixed`·`--body BODY_38` 실검증 통과** |
 | **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 6개 통과(360° AI 순환 보간·원거리 쉘 통합) + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |

@@ -10,7 +10,8 @@ from PIL import Image
 
 
 class LiveFeed:
-    def __init__(self):
+    def __init__(self,hybrid=None):
+        self.hybrid = hybrid
         self.pending = queue.Queue(maxsize=1)
         self.last = 0
         self.thread = threading.Thread(target=self.encode, daemon=True)
@@ -47,6 +48,8 @@ class LiveFeed:
                                       image=base64.b64encode(data.getvalue()).decode("ascii")))
                 record = dict(seq=pushed, clock=now, views=views, filled=count, capacity=capacity,
                               fps=round((pushed - previous[0]) / (now - previous[1]), 1) if previous else 0)
+                if self.hybrid:
+                    record["canon"] = self.hybrid.metadata()
                 previous = (pushed, now, tick.ts_ms)
                 print("@live " + json.dumps(record), flush=True)
             except Exception as exc:
@@ -67,7 +70,7 @@ class Monitor:
         self.window.geometry("1160x700")
         self.window.minsize(920, 560)
         self.window.configure(bg=DARK)
-        self.window.protocol("WM_DELETE_WINDOW", self.window.withdraw)
+        self.window.protocol("WM_DELETE_WINDOW", self.hide)
         self.header = label(self.window, "카메라 연결 중", 12, True, LIME)
         self.header.pack(fill="x", padx=16, pady=10)
         bar = frame(self.window, WHITE)
@@ -80,6 +83,11 @@ class Monitor:
         button(bar, "촬영 종료", lambda: app.signal("q\n"), WHITE, INK).pack(side="right")
         from .director_ui import Director
         self.director = Director(self)
+        self.tracking = None
+        if app.canon_config:
+            from .canon_ui import Tracking
+            self.tracking = Tracking(self,bar)
+            self.window.geometry("1280x720")
         self.panel = frame(self.window)
         self.panel.pack(fill="both", expand=True)
         self.cells = []
@@ -87,8 +95,15 @@ class Monitor:
         self.window.bind("<F8>", lambda e: self.save.invoke())
         self.watch()
 
+    def hide(self):
+        if self.tracking:
+            self.tracking.clear()
+        self.window.withdraw()
+
     def watch(self):
         if time.monotonic() - self.last > 3:
+            if self.tracking and self.tracking.enabled:
+                self.tracking.clear()
             self.header.configure(text="영상 수신 대기 중 · 연결을 확인하세요", fg="#ff966f")
             self.save.configure(state="disabled")
             self.app.save_button.configure(state="disabled")
@@ -109,6 +124,8 @@ class Monitor:
                               fg="#ff966f" if warn else LIME)
         if self.app.replay:
             self.save.configure(state="normal")
+        if "canon" in packet:
+            views = views + [packet["canon"]]
         while len(self.cells) < min(len(views), 4):
             i = len(self.cells)
             cell = frame(self.panel, WHITE)
@@ -123,8 +140,15 @@ class Monitor:
         self.panel.update_idletasks()
         for i, view in enumerate(views[:4]):
             picture, info = self.cells[i]
-            info.configure(text="CAM %02d   %s    %.1f fps   |   깊이 %d%%   |   누락 %d" %
-                           (i+1, view["serial"], view["fps"], view["valid"], view["drops"]))
+            if "control" in view:
+                info.configure(text="CR-N300    /    "+view["state"]+"    ·    "+view["control"])
+                if not view["image"]:
+                    picture.delete("all")
+                    picture.create_text(20,32,text="후면 영상 대기 중",anchor="w",fill=LIME)
+                    continue
+            else:
+                info.configure(text="CAM %02d   %s    %.1f fps   |   깊이 %d%%   |   누락 %d" %
+                               (i+1, view["serial"], view["fps"], view["valid"], view["drops"]))
             w, h = picture.winfo_width(), picture.winfo_height()
             im = Image.open(io.BytesIO(base64.b64decode(view["image"])))
             scale = min(w/im.width, h/im.height)
@@ -133,3 +157,5 @@ class Monitor:
             picture.create_image(w/2,h/2,image=picture.photo)
             if i == 0:
                 self.director.show(packet, picture)
+                if self.tracking and "canon" in packet:
+                    self.tracking.update(packet,picture)
