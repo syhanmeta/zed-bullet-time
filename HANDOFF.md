@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/virtual-rig`에 AI 리그 β 실험을 추가했습니다. 기존 UE 경로와 분리된 명령이며 README의 AI 리그 절을 참조하세요.
+
 - `codex/temporal-depth`에서 고정 카메라 시간축 보완과 정면 MoGe 혼합을 추가했습니다. README 시간축 깊이 통합 절 참조.
 
 - `codex/depth-quality`에서 선택적 정면 깊이 보완 및 UE 정점 색상 개선을 적용했습니다. README 정면 RGB 절 참조.
@@ -92,6 +94,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/virtual-rig · UE 가상 카메라 실험
+- `bt/virtual_rig.py`, Studio AI 리그 β 버튼, 임포터의 고정 카메라 컷 분기, `tests/test_virtual_rig.py` 추가. 기존 렌더러의 실행 함수 공유. Python 230개 및 Node 21개 통과.
+- 사용자 BulletTime/captures/orbitA01 아래 rig01(temporal_blend 기반, +30° 깊이 제외)과 rig_sensor(temporal_only 기반, 12대 채택)에서 원본 정점/색상/삼각형 보존 확인. rig01/sweep_qa.mp4는 4초 좌우 비교입니다. 맵은 /Game/BulletTime/Fusion_3919b12e72(리그), Fusion_a900215fd4(왕복), Fusion_fb5d4b141e(시간축 전용 입력의 리그)입니다. 로컬 테스트용 ComfyUI는 종료했습니다.
+- 다음 실험은 실제 측면 실측과 비교하고 모니터 가장자리의 이중 표면과 오인식된 후면을 줄이는 것입니다. 점유율은 형상 정확도가 아닙니다.
+
 
 ### Codex · codex/temporal-depth · 정지점 결측 복원
 - `bt/temporal.py`, fuse --temporal, Studio 옵션, `tools/temporal_qa.py` 추가. 합성 ring4 4개 마스크 결측 93개 중 53개 복원. orbitA01은 정면 혼합 1,839픽셀입니다.

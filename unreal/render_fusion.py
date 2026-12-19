@@ -56,6 +56,11 @@ def run():
         pp.set_editor_property("override_" + key, True)
         pp.set_editor_property(key, value)
     camera.set_editor_property("post_process_settings", pp)
+    if m.get("virtual_rig"):
+        labels = ["BT_%s_Rig_%02d_Camera" % (m["take"], i) for i in range(len(m["plan"]))]
+        for name in labels:
+            actors[name].get_cine_camera_component().set_editor_property("post_process_settings", pp)
+        result["rig_cameras"] = labels
     if not editor.save_current_level():
         raise RuntimeError("level not saved")
     result.update(level=level, mesh=component.static_mesh.get_path_name(),

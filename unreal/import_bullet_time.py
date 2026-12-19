@@ -401,7 +401,30 @@ def add_visibility(seq, actor, capture_frame, shown, n):
 def setup_camera(seq, manifest, prefix, folder, n):
     """(5) CineCameraActor keyed on every plan frame + camera cut track."""
     plan, lens = manifest["plan"], manifest["camera"]
-    first = plan[0]["camera"]
+    if manifest.get("virtual_rig"):
+        cuts = add_root_track(seq, unreal.MovieSceneCameraCutTrack)
+        for index, entry in enumerate(plan):
+            label = prefix + "Rig_%02d_" % index
+            actor = spawn_cine(entry["camera"], lens, label, folder)
+            binding = seq.add_possessable(actor)
+            cut = new_section(cuts, index, index + 1)
+            set_cut_camera(cut, binding_id(seq, binding))
+            if index == 0:
+                primary = (actor, binding)
+        return primary
+    cam = spawn_cine(plan[0]["camera"], lens, prefix, folder)
+    binding = seq.add_possessable(cam)
+    track = binding.add_track(unreal.MovieScene3DTransformTrack)
+    chans = transform_channels(new_section(track, 0, n))
+    linear = unreal.MovieSceneKeyInterpolation.LINEAR
+    for t, p in enumerate(plan):
+        key_transform(chans, t, p["camera"]["location"], p["camera"]["rotation"], interpolation=linear)
+    cut = new_section(add_root_track(seq, unreal.MovieSceneCameraCutTrack), 0, n)
+    set_cut_camera(cut, binding_id(seq, binding))
+    return cam, binding
+
+
+def spawn_cine(first, lens, prefix, folder):
     cam = spawn_from_class(unreal.CineCameraActor, _vec(first["location"]), _rot(first["rotation"]))
     label_actor(cam, prefix + "Camera", folder)
     comp = cam.get_cine_camera_component()
@@ -440,15 +463,7 @@ def setup_camera(seq, manifest, prefix, folder, n):
     except Exception:
         pass
 
-    binding = seq.add_possessable(cam)
-    track = binding.add_track(unreal.MovieScene3DTransformTrack)
-    chans = transform_channels(new_section(track, 0, n))
-    linear = unreal.MovieSceneKeyInterpolation.LINEAR
-    for t, p in enumerate(plan):
-        key_transform(chans, t, p["camera"]["location"], p["camera"]["rotation"], interpolation=linear)
-    cut = new_section(add_root_track(seq, unreal.MovieSceneCameraCutTrack), 0, n)
-    set_cut_camera(cut, binding_id(seq, binding))
-    return cam, binding
+    return cam
 
 
 def _safe_person_suffix(idx, pid, used_suffixes):

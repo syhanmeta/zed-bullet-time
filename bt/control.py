@@ -118,7 +118,7 @@ class Console:
         except (ValueError, OSError, KeyError) as exc:
             self.status.set("테이크와 정지 프레임을 확인하세요. " + str(exc))
             return
-        if mode == "render-fusion":
+        if mode in ("render-fusion","virtual-rig"):
             from tkinter import filedialog
             mesh = filedialog.askopenfilename(
                 title="이 테이크의 통합 메시 선택 (같은 이름의 JSON 필요)",
@@ -133,9 +133,10 @@ class Console:
                 if not selected:
                     return
                 project = Path(selected)
-            out = self.library / "renders" / ("Fusion_" + uuid.uuid4().hex[:8])
-            self.start(["render-fusion", "--take", str(path), "--mesh", mesh,
-                        "--project", str(project), "--out", str(out)],
+            prefix = "Rig_" if mode == "virtual-rig" else "Fusion_"
+            out = self.library / "renders" / (prefix + uuid.uuid4().hex[:8])
+            self.start([mode, "--take", str(path), "--mesh", mesh,
+                        "--project", str(project), "--out", str(out)] + (["--sweep"] if mode == "virtual-rig" else []),
                        lambda: webbrowser.open(out.resolve().as_uri()))
             return
         args = {"fusion":["fuse"],"web":["export-web"],"ai":["comfy","inpaint","--backend","auto"],"ue":["export-unreal"],"video":["export-video"]}[mode]
@@ -213,6 +214,7 @@ class Console:
         self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
                          "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
+                         "virtual-rig":"가상 카메라 12대 · AI 복원 실험 중",
                          "render-fusion":"Unreal 통합 메시 렌더링 중",
                          "export-unreal":"Unreal 에셋 생성 중"}.get(args[0], "처리 중"))
         if args[0] == "doctor":

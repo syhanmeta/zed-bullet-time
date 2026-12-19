@@ -118,7 +118,7 @@ class Studio:
         root.bind("<Key-f>",lambda e:self.shortcut(e,self.mark))
         tools = frame(left,WHITE)
         tools.pack(fill="x")
-        for text,mode in (("불릿타임 보기  ↗","web"),("AI 채우기","ai"),("MP4 저장","video"),("3D 통합","fusion"),("Unreal 출력","ue"),("UE 렌더","render-fusion")):
+        for text,mode in (("불릿타임 보기  ↗","web"),("AI 채우기","ai"),("MP4 저장","video"),("3D 통합","fusion"),("Unreal 출력","ue"),("UE 렌더","render-fusion"),("AI 리그 β","virtual-rig")):
             b = self.action(tools,text,lambda m=mode:app.process(m),LIME if mode=="web" else WHITE,DARK if mode=="web" else INK)
             b.configure(padx=6)
             b.pack(side="left",expand=True,fill="x",ipady=4)

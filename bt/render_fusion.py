@@ -94,6 +94,10 @@ def main(args):
         raise ValueError("expected a UE 5.8 project")
     out = (args.out or args.mesh.parent / ("UE_" + uuid.uuid4().hex[:8])).resolve()
     m = prepare(args.take, args.mesh, out, args.seconds, args.degrees)
+    return launch(args, out, m)
+
+
+def launch(args, out, m):
     print(out, flush=True)
     scripts = Path(__file__).resolve().parents[1] / "unreal"
     for name in ("render_fusion", "import_bullet_time", "render_bullet_time"):
