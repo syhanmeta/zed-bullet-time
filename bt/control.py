@@ -22,7 +22,7 @@ class Console:
         from .studio import Studio
 
         self.root = root
-        self.canon_config = None
+        self.canon_config = self.canon_saved = None
         self.library = capture_dir or Path.home() / "BulletTime" / "captures"
         self.imported = set()
         self.library.mkdir(exist_ok=True, parents=True)
@@ -75,6 +75,15 @@ class Console:
             b.configure(state="disabled" if self.proc else "normal")
         for b in self.ui.processing:
             b.configure(state="normal" if self.take.get() and not self.proc else "disabled")
+        from .camera_profiles import DUAL
+        if not getattr(self.ui,"has_rear",False):
+            self.ui.rear_button.configure(state="disabled")
+        if self.ui.clip and len(self.ui.clip.cameras)>1:
+            for action in self.ui.single_actions:
+                action.configure(state="disabled")
+        self.ui.profile.configure(state="disabled" if self.live_proc or self.proc else "readonly")
+        if self.ui.profile.get()==DUAL:
+            self.ui.direct_capture.configure(state="disabled")
         if self.live_proc:
             for b in self.ui.capture_buttons:
                 b.configure(state="disabled")
@@ -83,6 +92,10 @@ class Console:
         self.ui.show_live.configure(state="normal" if self.monitor else "disabled")
 
     def capture(self, mode):
+        from .camera_profiles import DUAL
+        if self.ui.profile.get()==DUAL and mode!="mock" and (mode!="replay" or not self.canon_config):
+            self.status.set("CR-N300 설정 후 LIVE DIRECTOR에서 F8로 저장하세요.")
+            return
         try:
             seconds = int(self.seconds.get())
             if not 1 <= seconds <= 60:
@@ -205,6 +218,12 @@ class Console:
             self.monitor.message.configure(text="저장 완료 · " + path.name)
         capture = take.extra["capture"]
         output = capture.get("director",{}).get("output","web" if self.ui.auto.get() else "save")
+        if output in ("hybrid","dual-ue"):
+            from .camera_profiles import DUAL,recorded
+            if DUAL not in recorded(take,capture["event_frame"]):
+                self.status.set("정지점의 후면 영상 누락 · 원본만 저장")
+                self.append(self.status.get()+" "+name)
+                return
         if output != "save":
             if len(self.auto_queue) >= 8:
                 self.append("렌더 대기 8건 초과 · 원본만 저장 " + name)

@@ -172,7 +172,7 @@ def test_tracking_gui_select_arm_hide(tmp_path,monkeypatch):
         pkt = dict(seq=24,clock=t,views=[view],fps=15,filled=24,capacity=45,
                    canon=dict(image=jpg,state="live",control="idle",target=None))
         m.show(pkt)
-        assert len(m.cells)==2 and m.director.output.current()==7
+        assert len(m.cells)==2 and m.director.modes[m.director.output.current()]=="hybrid"
         x,y,w,h = m.director.bounds
         m.tracking.select(SimpleNamespace(x=x+w/2,y=y+h/2))
         m.show(pkt)

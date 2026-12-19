@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/camera-profiles`에 촬영 구성, 테이크별 카메라 선택, FreeD 지연 및 보간, 체커보드 렌즈 보정과 회전축 오프셋을 추가했습니다. README의 Orbit Studio 카메라 선택 절 참고. 실기에서 고정 줌·수동 초점으로 우선 검증하세요.
+
 - `codex/canon-reconstruct`의 FreeD UDP, 대응점 보정, 후면 MoGe-2 보정, 통합 GLB 및 UE 카메라 경로를 README의 Canon 후면 통합 절에 정리했습니다. 합성 장면 검증을 마쳤고 실기 Canon은 미검증입니다.
 
 - `codex/canon-hybrid`에 ZED 2i + CR-N300 선택 입력, XC 추적, 듀얼 리플레이 및 UE 회전 삽입을 구현했습니다. 실제 Canon 연결 정보가 없어 하드웨어 시험은 남아 있습니다. README의 Canon 절을 먼저 확인하세요.
@@ -112,6 +114,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/camera-profiles · 카메라 구성과 렌즈 보정
+- bt/camera_profiles.py에 LIVE와 저장 테이크 출력 정책을 분리했습니다. 후면 파일이 없는 정지점은 듀얼 자동 출력을 건너뜁니다. bt/freed.py는 한 ID를 고정하고 렌즈 상태 전환 시 보간을 중지합니다.
+- tools/calibrate_lens.py는 OpenCV 별도 환경에서 실행합니다. bt/lens.py와 rear_calibration.py는 원본 픽셀 대응점과 보정된 MoGe 입력을 사용합니다. 줌 연속 보간은 지원하지 않습니다.
+- ~/BulletTime/LensQA02에서 합성 체커보드 37장으로 측정한 RMS 0.117px. take/pairs.json 앞 40점으로 보정하고 뒤 20점을 원본 픽셀로 재투영해 평균 2.630 → 0.035px. 전체 60점으로 실제 ComfyUI MoGe와 UE 5.8에서 verified/ue/Fusion.mp4 생성, 1280×720 90프레임, 중간 시점 바닥과 벽에 빈 영역이 남습니다. 테스트 서버 종료. 실물 Canon의 회전 부호, 렌즈와 수신 지연은 미검증. Python 286개와 Node 21개 통과.
 
 ### Codex · codex/canon-reconstruct · 후면 통합
 - bt/freed.py는 송신 IP·D1 체크섬을 검사하고 bt/canon.py에서 수신 시각을 맞춥니다. bt/rear_picker.py와 rear_calibration.py는 대응점 보정, rear_fusion.py는 로컬 MoGe와 정면 실측을 사용합니다. 기본적으로 캡처 후 운영자가 대응점을 지정합니다. 사용법은 README 참고.

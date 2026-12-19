@@ -5,7 +5,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from .director import Analyst, OUTPUTS, PRESETS
+from .director import Analyst, PRESETS
 from .director_worker import Detector
 from .studio import frame, label, button, DARK, WHITE, MUTED, LIME
 
@@ -44,10 +44,12 @@ class Director:
         self.list.pack(fill="x")
         button(panel,"선택한 순간 저장",self.approve,LIME,DARK).pack(fill="x",pady=4)
         label(panel,"03   저장할 때 실행",9,True,MUTED).pack(fill="x",pady=(10,4))
-        self.output = combo(("웹 불릿타임","MP4  ·  불릿타임","UE  ·  제한 회전",
-                             "AI 리그  ·  ±30°","UE 360°  ·  멀티캠","원본만 저장","UE 360°  ·  관절 추적","ZED + Canon  ·  듀얼 리플레이","ZED + Canon  ·  UE 회전 삽입"))
+        from .camera_profiles import DUAL,SINGLE,MULTI,LABELS,outputs
+        profile = DUAL if self.app.canon_config else MULTI if self.app.rig.get() else SINGLE
+        self.modes = outputs(profile,getattr(self.app,"live_body",False),live=True)
+        self.output = combo(tuple(LABELS[m] for m in self.modes))
         self.output.unbind("<<ComboboxSelected>>")
-        self.output.current((7 if self.app.canon_config else 0) if self.app.ui.auto.get() else 5)
+        self.output.current(0 if self.app.ui.auto.get() else self.modes.index("save"))
         self.jobs = label(panel,"대기 없음",9,color=MUTED,wraplength=235)
         self.jobs.pack(fill="x",pady=6)
         self.last_clip = button(panel,"최근 MP4 재생  ↗",self.play,LIME,DARK)
@@ -99,7 +101,7 @@ class Director:
         if not self.packet or not self.app.replay:
             return
         p = self.packet
-        output = OUTPUTS[self.output.current()]
+        output = self.modes[self.output.current()]
         if output in ("hybrid","dual-ue") and not self.app.canon_config:
             self.monitor.message.configure(text="CR-N300 설정 후 LIVE를 시작하세요.")
             return

@@ -23,7 +23,7 @@ def settings(app):
         row = frame(body)
         row.pack(fill="x",pady=2)
         label(row,title,width=21).pack(side="left")
-        var = tk.StringVar(win,str((app.canon_config or {}).get(key,default)))
+        var = tk.StringVar(win,str((app.canon_config or app.canon_saved or {}).get(key,default)))
         fields[key] = var
         ttk.Entry(row,textvariable=var,width=35,show="*" if key in ("password","source") else "").pack(side="right")
 
@@ -39,6 +39,7 @@ def settings(app):
     label(body,"XC 제어  ·  영상만 사용할 때는 IP를 비워두세요.",10,True,LIME).pack(fill="x",pady=(12,4))
     entry("host","카메라 IPv4")
     entry("freed_port","FreeD UDP (0 = 끔)",0)
+    entry("freed_delay","FreeD 지연 ±1000 ms",0)
     entry("user","XC 사용자")
     entry("password","XC 비밀번호")
     label(body,"수평 정립 설치  ·  ZED가 원점, 오른쪽 +X, 위 +Y, 전방 −Z",9,color=MUTED).pack(fill="x",pady=5)
@@ -54,6 +55,9 @@ def settings(app):
         except (ValueError,OSError):
             error.configure(text="영상 주소, IP, 설치 좌표 및 허용 오차(1~100ms)를 확인하세요.")
             return
+        from .camera_profiles import DUAL,SINGLE,configure_capture
+        app.canon_saved = app.canon_config
+        configure_capture(app,DUAL if enabled else SINGLE)
         app.status.set("CR-N300 준비 · LIVE DIRECTOR를 시작하세요." if enabled else "CR-N300 해제")
         win.destroy()
     row = frame(body)

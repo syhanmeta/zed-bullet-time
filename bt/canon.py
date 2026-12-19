@@ -42,6 +42,9 @@ def validate(config):
             raise ValueError(key+" 범위를 확인하세요.")
     if c["tolerance"]<1:
         raise ValueError("허용 오차는 1~100ms입니다.")
+    c["freed_delay"] = float(c.get("freed_delay",0))
+    if not -1000<=c["freed_delay"]<=1000:
+        raise ValueError("FreeD delay must be within ±1000 ms")
     c["freed_port"] = int(c.get("freed_port",0))
     if c["freed_port"] and (not c.get("host") or not 1024<=c["freed_port"]<=65535):
         raise ValueError("FreeD needs Canon IPv4 and UDP port 1024..65535")
@@ -119,11 +122,12 @@ def save_pair(root,ticks,index,frames,config,telemetry=None):
             if not row["file"]:
                 continue
             t = stamps[row["frame"]]+row["skew_ms"]/1000
-            i = bisect.bisect_left(times,t)
-            j = min((max(0,i-1),min(i,len(times)-1)),key=lambda k:abs(times[k]-t))
-            if abs(times[j]-t)<=.05:
-                row["freed"] = dict(telemetry[j][1],dt_ms=round((times[j]-t)*1000,3))
-    meta = dict(source="RTSP" if config["source"].lower().startswith("rtsp://") else "simulation",
+            from .freed import sample_at
+            pose = sample_at(telemetry,times,t+config.get("freed_delay",0)/1000)
+            if pose:
+                row["freed"] = pose
+    meta = dict(freed_delay_ms=config.get("freed_delay",0),
+                freed_matched=sum("freed" in r for r in rows),source="RTSP" if config["source"].lower().startswith("rtsp://") else "simulation",
                 basis="host monotonic receive time",delay_ms=config["delay"],
                 tolerance_ms=config["tolerance"],event_frame=index,event_matched=bool(rows[index]["file"]),
                 matched=sum(bool(r["file"]) for r in rows),frames=rows,

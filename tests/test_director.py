@@ -143,7 +143,10 @@ def test_live_ui_assist_auto_and_manual(tmp_path,monkeypatch):
         director.reset()
         director.mark()
         assert commands[-1]=="mark 0 video manual basketball\n"
-        director.output.current(4)
+        assert "orbit" not in director.modes
+        director.modes.append("orbit")
+        director.output.configure(values=director.modes)
+        director.output.current(len(director.modes)-1)
         director.mark()
         assert len(commands)==3
     finally:

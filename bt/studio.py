@@ -59,7 +59,7 @@ class Studio:
         root.option_add("*TCombobox*Listbox.background","#292e36")
         root.option_add("*TCombobox*Listbox.foreground",INK)
         root.option_add("*TCombobox*Listbox.selectBackground","#625299")
-        root.minsize(940, 650)
+        root.minsize(1000, 680)
         root.configure(bg=PAPER)
         self.still = self.photo = None
         self.details = ""
@@ -76,6 +76,7 @@ class Studio:
         from .canon_ui import settings
         rear = self.action(mast,"후면 통합",lambda:app.process("rear-fusion"),DARK,LIME)
         rear.pack(side="right",padx=4)
+        self.rear_button = rear
         self.processing.append(rear)
         self.action(mast,"CR-N300",lambda:settings(app),DARK,LIME).pack(side="right",padx=6)
         self.action(mast,"장치 진단",lambda:app.start(["doctor"]),WHITE,INK).pack(side="right",padx=20)
@@ -110,6 +111,7 @@ class Studio:
         self.pin = button(transport,"정지점 지정",self.mark,"#393150",LIME)
         self.pin.pack(side="right",padx=6)
         layers = self.action(transport,"객체 분리 β",lambda:app.process("object-layers"),WHITE,LIME)
+        self.single_actions = [layers]
         layers.pack(side="right")
         self.processing.append(layers)
         self.position = label(transport,"",9,color=MUTED)
@@ -128,13 +130,20 @@ class Studio:
         tools.pack(fill="x")
         for text,mode in (("불릿타임 보기  ↗","web"),("AI 채우기","ai"),("MP4 저장","video"),("3D 통합","fusion"),("Unreal 출력","ue"),("UE 렌더","render-fusion"),("AI 리그 β","virtual-rig")):
             b = self.action(tools,text,lambda m=mode:app.process(m),LIME if mode=="web" else WHITE,DARK if mode=="web" else INK)
+            if mode=="virtual-rig":
+                self.single_actions.append(b)
             b.configure(padx=6)
             b.pack(side="left",expand=True,fill="x",ipady=4)
             self.processing.append(b)
 
         rail = frame(body,WHITE,padx=16,pady=16)
         rail.grid(row=0,column=1,sticky="ns")
-        label(rail,"카메라",14,True).pack(fill="x")
+        from .camera_profiles import PROFILES,configure_capture,choose_render
+        label(rail,"촬영 구성",12,True).pack(fill="x")
+        self.profile = ttk.Combobox(rail,values=PROFILES,width=24,state="readonly")
+        self.profile.current(0)
+        self.profile.pack(fill="x",pady=(3,0))
+        self.profile.bind("<<ComboboxSelected>>",lambda _:configure_capture(app,self.profile.get()))
         app.seconds = tk.StringVar(value="3")
         app.resolution = tk.StringVar(value="HD720")
         app.calib = tk.StringVar()
@@ -152,7 +161,8 @@ class Studio:
         ttk.Spinbox(settings,from_=1,to=60,width=4,textvariable=app.seconds).pack(side="right")
         ttk.Combobox(rail,textvariable=app.resolution,values=("VGA","HD720","HD1080","HD2K"),state="readonly").pack(fill="x",pady=(0,10))
         first_capture = len(app.buttons)
-        self.action(rail,"●   ZED 촬영",lambda:app.capture("capture"),"#ff786f",DARK).pack(fill="x",ipady=3)
+        self.direct_capture = self.action(rail,"●   ZED 촬영",lambda:app.capture("capture"),"#ff786f",DARK)
+        self.direct_capture.pack(fill="x",ipady=3)
         self.action(rail,"합성 장면으로 연습",lambda:app.capture("mock"),"#2b3038").pack(fill="x",pady=(6,12))
         frame(rail,LINE,height=1).pack(fill="x")
         label(rail,"인스턴트 리플레이",11,True).pack(fill="x",pady=(10,5))
@@ -172,11 +182,9 @@ class Studio:
         frame(rail,LINE,height=1).pack(fill="x",pady=8)
         self.mark_label=label(rail,"정지점   중앙",10,True,LIME)
         self.mark_label.pack(fill="x")
-        for key, action in (("Space", "재생 / 일시정지"), ("←  →", "한 프레임 이동"), ("F", "정지점 지정")):
-            hint = frame(rail)
-            hint.pack(fill="x", pady=(5,0))
-            label(hint,key,9,True,MUTED).pack(side="left")
-            label(hint,action,9,color=MUTED).pack(side="right")
+        render = self.action(rail,"카메라별 렌더  ↗",lambda:choose_render(app),LIME,DARK)
+        render.pack(fill="x",pady=6)
+        self.processing.append(render)
         app.freeze.trace_add("write",lambda *_:self.update_mark())
         button(rail,"촬영 · 출력 설정",self.options,bg=WHITE).pack(side="bottom",fill="x")
 
@@ -316,6 +324,15 @@ class Studio:
 
     def update_mark(self):
         text=self.app.freeze.get().strip()
+        from .camera_profiles import DUAL,recorded
+        self.has_rear = False
+        if self.clip:
+            try:
+                index = int(text or self.clip.frame_count//2)
+                self.has_rear = DUAL in recorded(self.clip,index)
+            except (ValueError,TypeError):
+                pass
+        self.rear_button.configure(state="normal" if self.has_rear and not self.app.proc else "disabled")
         self.mark_label.configure(text="정지점    "+(text or "중앙"))
         self.cursor()
 
@@ -392,7 +409,7 @@ class Studio:
         label(panel,"촬영 설정",14,True).pack(fill="x")
         label(panel,"ZED 해상도",9,color=MUTED).pack(fill="x",pady=(8,2))
         ttk.Combobox(panel,textvariable=a.resolution,values=("VGA","HD720","HD1080","HD2K"),state="readonly").pack(fill="x")
-        tk.Checkbutton(panel,text="멀티 ZED 리그",variable=a.rig,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w",pady=6)
+        label(panel,"멀티 ZED는 메인 창의 촬영 구성에서 선택",9,color=MUTED).pack(anchor="w",pady=6)
         tk.Checkbutton(panel,text="LIVE · 관절 추적 360° (BODY_18)",variable=a.track_body,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         label(panel,"리그 캘리브레이션 (ZED360 JSON)",9,color=MUTED).pack(fill="x")
         row=frame(panel)

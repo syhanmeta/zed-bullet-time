@@ -13,7 +13,7 @@ from .rig_quality import load,save
 from .studio import button,frame,label,WHITE,DARK,LIME,MUTED,INK
 
 
-def pick(app,path,index):
+def pick(app,path,index,render_default=False):
     data = inputs(path,index)
     take,i,depth,rgb,row,_ = data
     front = take.read_rgb(take.cameras[0].id,i)
@@ -35,7 +35,7 @@ def pick(app,path,index):
     scales = []
     hint = label(panel,"먼저 왼쪽 ZED에서 깊이가 있는 지점을 클릭하세요.",10,color=LIME)
     hint.pack(fill="x",pady=8)
-    render = tk.BooleanVar(win,value=False)
+    render = tk.BooleanVar(win,value=render_default)
     actions = frame(panel)
     actions.pack(fill="x")
 
@@ -92,16 +92,39 @@ def pick(app,path,index):
             pairs.pop()
         draw()
 
+    lens = None
+
+    def select_lens():
+        nonlocal lens
+        from .lens import check
+        if lens is not None:
+            lens = None
+            lens_button.configure(text="렌즈 프로필")
+            hint.configure(text="기본 핀홀 모델을 사용합니다.")
+            return
+        file = filedialog.askopenfilename(parent=win,filetypes=[("Lens JSON","*.json")])
+        if file:
+            try:
+                obj = load(Path(file))
+                check(obj,data)
+                lens = obj
+                lens_button.configure(text="렌즈 해제")
+                hint.configure(text=f"렌즈 적용 · {Path(file).name} · RMS {lens['rms']:.2f} px")
+            except (TypeError,KeyError,ValueError,OSError) as exc:
+                hint.configure(text=str(exc))
+
     def restore():
         file = filedialog.askopenfilename(parent=win,initialdir=str(path/"canon"),filetypes=[("JSON","*.json")])
         if file:
             try:
                 obj = load(Path(file))
                 if isinstance(obj,dict):
+                    if lens is not None and lens!=obj.get("lens"):
+                        raise ValueError("저장된 보정과 렌즈가 다릅니다. 렌즈 해제 후 다시 불러오세요.")
                     aligned_camera(obj,data)
                     start(Path(file))
                 else:
-                    calibrate(data,obj)
+                    calibrate(data,obj,lens)
                     pairs[:] = obj
                     pending.clear()
                     draw()
@@ -118,7 +141,7 @@ def pick(app,path,index):
             args += ["--render",str(project)]
         if file is None:
             try:
-                cal = calibrate(data,pairs)
+                cal = calibrate(data,pairs,lens)
                 file = dest.with_suffix(".json")
                 save(file,cal)
             except (ValueError,OSError) as exc:
@@ -129,7 +152,7 @@ def pick(app,path,index):
 
     def evaluate():
         try:
-            result = calibrate(data,pairs)
+            result = calibrate(data,pairs,lens)
             hint.configure(text="일치점 %d / %d    ·    평균 오차 %.2f px    ·    최대 %.2f px"%(
                 result["inliers"],len(pairs),result["mean_px"],result["max_px"]))
         except ValueError as exc:
@@ -137,6 +160,8 @@ def pick(app,path,index):
 
     button(actions,"실행 취소",undo,DARK,INK).pack(side="left")
     button(actions,"보정 불러오기",restore).pack(side="left")
+    lens_button = button(actions,"렌즈 프로필",select_lens)
+    lens_button.pack(side="left")
     button(actions,"오차 확인",evaluate).pack(side="left")
     button(actions,"후면 통합 시작",start,LIME,DARK).pack(side="right")
     tk.Checkbutton(actions,text="UE 회전 렌더",variable=render,bg=WHITE,fg=INK,

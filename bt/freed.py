@@ -1,4 +1,5 @@
 """FreeD D1 telemetry for one explicitly configured camera."""
+import bisect
 from collections import deque
 import socket
 import threading
@@ -13,6 +14,33 @@ def decode(packet):
     return dict(camera_id=packet[1],pan=signed(2)/32768,tilt=signed(5)/32768,
                 roll=signed(8)/32768,xyz_raw=[signed(i) for i in (11,14,17)],
                 zoom=int.from_bytes(packet[20:23],"big"),focus=int.from_bytes(packet[23:26],"big"))
+
+
+def sample_at(samples,times,target):
+    """Match host timestamps. Never blend across lens or sender transitions."""
+    if not times:
+        return None
+    i = bisect.bisect_left(times,target)
+    j = min(max(i-1,0),min(i,len(times)-1),key=lambda k:abs(times[k]-target))
+    dt = times[j]-target
+    if abs(dt)>.050001:
+        return None
+    near = dict(samples[j][1],dt_ms=round(dt*1000,3),method="nearest")
+    if abs(dt)<1e-6 or not 0<i<len(times):
+        return near
+    gap = times[i]-times[i-1]
+    a,b = samples[i-1][1],samples[i][1]
+    if any(a.get(k)!=b.get(k) for k in ("camera_id","zoom","focus")):
+        return None
+    if gap>.100001:
+        return near if abs(dt)<.01 else None
+    fraction = (target-times[i-1])/gap
+    for k,limit in (("pan",300),("tilt",180),("roll",90)):
+        delta = (b[k]-a[k]+180)%360-180
+        if abs(delta)>limit*gap+.1:
+            return None
+        near[k] = a[k]+fraction*delta
+    return dict(near,method="interpolated",gap_ms=round(gap*1000,3),dt_ms=0.)
 
 
 class Receiver:
@@ -44,7 +72,8 @@ class Receiver:
             except OSError:
                 return
             with self.lock:
-                self.samples.append((stamp,packet))
+                if not self.samples or self.samples[0][1]["camera_id"]==packet["camera_id"]:
+                    self.samples.append((stamp,packet))
 
     def latest(self):
         with self.lock:

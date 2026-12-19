@@ -142,7 +142,7 @@ class Monitor:
             picture, info = self.cells[i]
             if "control" in view:
                 fd = view.get("freed")
-                status = ("%.1f° / %.1f°   Z %d"%(fd["pan"],fd["tilt"],fd["zoom"])
+                status = ("ID %d · %.1f° / %.1f° · Z %d F %d"%(fd["camera_id"],fd["pan"],fd["tilt"],fd["zoom"],fd["focus"])
                           if fd else view.get("freed_state","off"))
                 info.configure(text="CR-N300   "+view["state"]+"   ·   "+view["control"]+"   ·   FreeD "+status)
                 if not view["image"]:

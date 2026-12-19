@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from .object_layers import layer, join, subset, protect_depth, depth_stats
+from .lens import rectify
 from .rear_calibration import inputs,calibrate,aligned_camera,project
 from .rig_quality import save,load,check_prefix
 from .virtual_rig import read_source,geometry_pass,project as project_pixels
@@ -159,15 +160,18 @@ def constrain_subject(take,i,cam,depth,measured):
     return int(valid.sum())
 
 
-def combine(data,cal,raw,out):
+def combine(data,cal,raw,out,corrected=None):
     take,i,measured,rgb,row,_ = data
     cam = aligned_camera(cal,data)
     front = take.cameras[0]
+    rgb,valid = rectify(rgb,cal.get("lens")) if corrected is None else corrected
     front_rgb = take.read_rgb(front.id,i)
     if raw.shape!=rgb.shape[:2]:
         raise ValueError("rear depth size mismatch")
     depth,stats = correct_depth(raw,cam,cal)
     small_gaps(depth,rgb)
+    if valid is not None:
+        depth[~valid] = 0
     stats["silhouette_pixels"] = constrain_subject(take,i,cam,depth,measured)
     base = layer(front,measured,front_rgb,measured>0)
     # Reject geometry in ZED free space, including back-facing triangles.
@@ -248,6 +252,7 @@ def register(subparsers):
     src.add_argument("--pairs",type=Path)
     src.add_argument("--calibration",type=Path)
     p.add_argument("--out",type=Path,required=True)
+    p.add_argument("--lens",type=Path,help="measured lens profile for --pairs")
     p.add_argument("--render",type=Path,help="optional UE 5.8 project for a calibrated camera arc")
     p.set_defaults(func=main)
 
@@ -257,16 +262,20 @@ def main(args):
     if dest.exists():
         raise ValueError("select a new output folder")
     data = inputs(args.take,args.freeze)
-    cal = calibrate(data,load(args.pairs)) if args.pairs else load(args.calibration)
+    lens = getattr(args,"lens",None)
+    if lens and not args.pairs:
+        raise ValueError("--lens requires --pairs")
+    cal = calibrate(data,load(args.pairs),load(lens) if lens else None) if args.pairs else load(args.calibration)
     cam = aligned_camera(cal,data)
     dest.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         out = Path(temp)/"result"
         out.mkdir()
         save(out/"calibration.json",cal)
-        raw = estimate(data[3],cam,out)
+        corrected = rectify(data[3],cal.get("lens"))
+        raw = estimate(corrected[0],cam,out)
         np.save(out/"raw_depth_m.npy",raw)
-        report = combine(data,cal,raw,out)
+        report = combine(data,cal,raw,out,corrected)
         out.rename(dest)
     print(dest,report["depth_correction"],flush=True)
     if args.render:

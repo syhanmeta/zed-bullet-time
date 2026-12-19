@@ -66,7 +66,7 @@ def fit(xyz,uv,w,h):
     return CameraInfo("canon",w,h,float(fx),float(fy),float(cx),float(cy),pose.tolist(),model="CR-N300")
 
 
-def calibrate(data,pairs):
+def calibrate(data,pairs,lens=None):
     take,i,depth,rgb,row,digest = data
     front = take.cameras[0]
     h,w = rgb.shape[:2]
@@ -77,6 +77,10 @@ def calibrate(data,pairs):
         raise ValueError("point outside image")
     xy = points[:,:2]
     uv = points[:,2:]
+    if lens is not None:
+        from .lens import check,undistort,refine
+        check(lens,data)
+        uv = undistort(uv,lens)
     dz = depth[xy[:,1].astype(int),xy[:,0].astype(int)]
     if not np.all(np.isfinite(dz)&(dz>0)):
         raise ValueError("missing ZED depth at landmark")
@@ -109,11 +113,13 @@ def calibrate(data,pairs):
     if (np.ptp(uv[best],axis=0)<[.2*w,.2*h]).any():
         raise ValueError("spread points across the Canon image")
     cam = fit(xyz[best],uv[best],w,h)
+    if lens is not None:
+        cam = refine(cam,xyz[best],uv[best],lens)
     pred,z = project(cam,xyz[best])
     error = np.linalg.norm(pred-uv[best],axis=1)
     if (z<=.1).any() or np.max(error)>2*tolerance or np.mean(error)>tolerance:
         raise ValueError("large reprojection error")
-    return dict(camera=asdict(cam),frame=i,reference=digest,freed=row.get("freed"),
+    return dict(lens=lens,camera=asdict(cam),frame=i,reference=digest,freed=row.get("freed"),
                 rgb_hash=hashlib.sha256(rgb.tobytes()).hexdigest(),
                 pairs=points.tolist(),world=xyz[best].tolist(),pixels=uv[best].tolist(),
                 inliers=int(best.sum()),mean_px=float(error.mean()),max_px=float(error.max()))
@@ -133,6 +139,9 @@ def aligned_camera(cal,data):
     cam = CameraInfo(**cal["camera"])
     if rgb.shape[:2]!=(cam.height,cam.width):
         raise ValueError("rear resolution changed")
+    if cal.get("lens") is not None:
+        from .lens import check
+        check(cal["lens"],data)
     if i==cal["frame"]:
         if digest!=cal["reference"] or hashlib.sha256(rgb.tobytes()).hexdigest()!=cal["rgb_hash"]:
             raise ValueError("calibration belongs to a different input")
@@ -140,11 +149,13 @@ def aligned_camera(cal,data):
     ref = inputs(take.root,cal["frame"])
     aligned_camera(cal,ref)
     old,new = cal.get("freed"),row.get("freed")
-    if not old or not new or any(old[k]!=new[k] for k in ("zoom","camera_id")):
-        raise ValueError("missing FreeD or changed zoom/ID; recalibrate")
+    if not old or not new or any(old[k]!=new[k] for k in ("zoom","camera_id")) or old.get("focus")!=new.get("focus"):
+        raise ValueError("missing FreeD or changed zoom/focus/ID; recalibrate")
     if abs(old["roll"]-new["roll"])>.1:
         raise ValueError("mount roll changed")
     pose = cam.pose.copy()
     pose[:3,:3] = pose[:3,:3]@rotation(old).T@rotation(new)
+    offset = np.asarray((cal.get("lens") or {}).get("nodal_mm",[0,0,0]),float)/1000
+    pose[:3,3] += (pose[:3,:3]-cam.pose[:3,:3])@offset
     cam.world_from_cam = pose.tolist()
     return cam
