@@ -118,6 +118,26 @@ class Console:
         except (ValueError, OSError, KeyError) as exc:
             self.status.set("테이크와 정지 프레임을 확인하세요. " + str(exc))
             return
+        if mode == "render-fusion":
+            from tkinter import filedialog
+            mesh = filedialog.askopenfilename(
+                title="이 테이크의 통합 메시 선택 (같은 이름의 JSON 필요)",
+                initialdir=str(path / "fusion"), filetypes=[("Fusion GLB", "*.glb")])
+            if not mesh:
+                return
+            project = Path(os.environ.get("BT_UE_PROJECT",
+                           "D:/UnrealProjects58/ZedBulletTime/ZedBulletTime.uproject"))
+            if not project.is_file():
+                selected = filedialog.askopenfilename(title="UE 5.8 프로젝트 선택",
+                                                      filetypes=[("Unreal", "*.uproject")])
+                if not selected:
+                    return
+                project = Path(selected)
+            out = self.library / "renders" / ("Fusion_" + uuid.uuid4().hex[:8])
+            self.start(["render-fusion", "--take", str(path), "--mesh", mesh,
+                        "--project", str(project), "--out", str(out)],
+                       lambda: webbrowser.open(out.resolve().as_uri()))
+            return
         args = {"fusion":["fuse"],"web":["export-web"],"ai":["comfy","inpaint","--backend","auto"],"ue":["export-unreal"],"video":["export-video"]}[mode]
         args += ["--take",str(path),"--freeze",str(frame)]
         if mode == "video":
@@ -181,6 +201,7 @@ class Console:
         self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
                          "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
+                         "render-fusion":"Unreal 통합 메시 렌더링 중",
                          "export-unreal":"Unreal 에셋 생성 중"}.get(args[0], "처리 중"))
         if args[0] == "doctor":
             self.ui.logwin.deiconify()

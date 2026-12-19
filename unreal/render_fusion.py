@@ -1,0 +1,64 @@
+"""Run only in a fresh UE editor via bt render-fusion."""
+import json
+import os
+import sys
+import traceback
+
+import unreal
+
+root = os.environ["BT_FUSION_DIR"]
+sys.path.insert(0, root)
+
+
+def run():
+    import import_bullet_time as importer
+    import render_bullet_time as mrq
+    path = os.path.join(root, "manifest.json")
+    with open(path, encoding="utf8") as f:
+        m = json.load(f)
+    dest = m["content_path"]
+    level = dest + "/Map_" + m["take"]
+    editor = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    if not editor.new_level(level):
+        raise RuntimeError("Cannot create " + level)
+    result = importer.build(path)
+    if result["frames"] != 1:
+        raise RuntimeError("Expected a single imported mesh")
+    material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        "M_Fused", dest, unreal.Material, unreal.MaterialFactoryNew())
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    mel = unreal.MaterialEditingLibrary
+    color = mel.create_material_expression(material, unreal.MaterialExpressionVertexColor, -300, 0)
+    if not mel.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR):
+        raise RuntimeError("Vertex color material connection failed")
+    mel.recompile_material(material)
+    unreal.EditorAssetLibrary.save_loaded_asset(material, False)
+    actors = {a.get_actor_label(): a for a in importer.level_actors()}
+    label = "BT_%s_Frame_%06d" % (m["take"], m["fusion"]["frame"])
+    component = actors[label].static_mesh_component
+    component.set_material(0, material)
+    camera = actors[result["camera"]].get_cine_camera_component()
+    pp = camera.get_editor_property("post_process_settings")
+    for key, value in [("auto_exposure_method", unreal.AutoExposureMethod.AEM_MANUAL),
+                       ("auto_exposure_apply_physical_camera_exposure", False),
+                       ("auto_exposure_bias", 0.0), ("motion_blur_amount", 0.0),
+                       ("bloom_intensity", 0.0), ("vignette_intensity", 0.0)]:
+        pp.set_editor_property("override_" + key, True)
+        pp.set_editor_property(key, value)
+    camera.set_editor_property("post_process_settings", pp)
+    if not editor.save_current_level():
+        raise RuntimeError("level not saved")
+    result.update(level=level, mesh=component.static_mesh.get_path_name(),
+                  material=material.get_path_name())
+    with open(os.path.join(root, "import.json"), "w") as f:
+        json.dump(result, f, indent=2)
+    mrq.render(path, out_dir=os.path.join(root, "png"), resolution="1280x720",
+               level_path=level, warmup_frames=12, file_name_format="Fusion.{frame_number}",
+               quit_on_finish=True, report_path=os.path.join(root, "render.json"))
+
+
+try:
+    run()
+except Exception:
+    unreal.log_error(traceback.format_exc())
+    unreal.SystemLibrary.quit_editor()

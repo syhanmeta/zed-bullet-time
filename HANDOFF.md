@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/fusion-render`에서 Orbit Studio **UE 렌더**와 `bt render-fusion`을 연결했습니다. UE 5.8 실렌더 완료.
+
 - 추가 브랜치 `codex/multiview`에서 정지 프레임 3D 통합을 지원합니다. README의 3D 통합 절과 아래 세션 로그 참조.
 
 - **기준 브랜치**: `main` · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — **4× ZED 2i 360° 리그 대비 5대 핵심 업그레이드 구현 + 2차 독립 QA 리뷰/수정 및 전 파이프라인 검증 완료**
@@ -56,7 +58,7 @@
 
 ## 다음 할 일 (우선순위)
 
-- 실물 다중 ZED의 동기화·보정 오차와 융합 결과를 검증하고 Unreal에서 정점 색상 표시를 확인합니다.
+- 실물 다중 ZED의 동기화·보정 오차와 융합 결과를 검증하고 실측 다중 시점으로 360° 렌더 테스트를 진행합니다.
 
 > **실제 운용 PC(예정)**: Lenovo ThinkStation P8: Threadripper PRO 7985WX, **RTX 6000 Ada 48GB**, RAM 128GB.
 > P8 이전은 `setup/README_P8_SETUP.md`와 GitHub Release `p8-setup-v1`으로 원클릭 재현 가능합니다.
@@ -86,6 +88,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/fusion-render · 통합 메시 UE 5.8 자동화
+- `bt/render_fusion.py`가 법선과 COLOR_0을 포함하는 GLB 및 정지 구간 전용 manifest를 준비합니다. `unreal/render_fusion.py`는 새 맵을 만들고 기존 임포터와 MRQ 모듈을 사용합니다. 실행 시 새 이름으로 저장합니다.
+- 실제 orbitA01 22번 프레임은 `/Game/BulletTime/Fusion_30e66f84e7`, 합성 ring4는 `/Game/BulletTime/Fusion_0c4215b3c2`에 저장했습니다. 사용자 BulletTime 아래 `captures/orbitA01/fusion/UE02`, `RingUE01`에 영상과 보고서가 있습니다. 초기 UE01은 명령행 인용 오류로 중단했고 runpy 방식으로 수정했습니다.
+- 45장과 90장의 연속 번호, 해상도, 단색 여부와 H.264 길이를 확인했습니다. 단일 카메라 미관측부는 검게 보입니다. 실제 다중 카메라는 아직 검증 전입니다.
+
 
 ### Codex · codex/multiview · 정지 프레임 융합
 - 전체 테스트 Python 214개, Node 21개 통과.

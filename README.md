@@ -23,8 +23,24 @@ python -m bt fuse --take $p --frame 22 --voxel 0.008 --moge 0 "$p/minus18.glb" -
 
 - 카메라가 여러 대라면 동기화와 외부 보정이 끝난 테이크를 사용합니다. 같은 시점의 깊이를 월드 좌표의 희소 TSDF에 누적하고 Surface Nets로 정점 색상이 있는 단일 GLB를 만듭니다. 기본 격자는 15 mm이며 작을수록 메모리 사용량이 늘어납니다. 피사체 마스크만 사용하려면 모든 카메라에 마스크가 필요합니다.
 - 단일 카메라에서는 기본적으로 실측만 사용합니다. AI 보완은 CLI에서만 지원합니다. 같은 프레임의 `bullet/inpaint/index.json` 시점 번호와 해당 이미지로 만든 MoGe-2 GLB를 짝지어 전달하세요. 카메라 로컬 좌표, 규칙적인 UV 격자, 음의 Z축 전방을 가정합니다. 겹치는 픽셀이 500개 미만이거나 스케일 정렬 후 중앙 상대 오차가 10%를 넘으면 중단합니다.
-- AI는 마스크 내부의 미관측 영역만 보완합니다. 실제 가려진 면의 정확도는 알 수 없습니다. JSON의 `ai_influenced_quads`는 삼각분할 전 AI가 관여한 사각형 수입니다. 전체 시퀀스나 Unreal 자동 임포트는 기존 출력 경로와 별개입니다.
+- AI는 마스크 내부의 미관측 영역만 보완합니다. 실제 가려진 면의 정확도는 알 수 없습니다. JSON의 `ai_influenced_quads`는 삼각분할 전 AI가 관여한 사각형 수입니다. 아래 UE 렌더 기능은 선택한 한 순간을 기준으로 카메라를 움직입니다.
 - orbitA01 22번 실험에서 좌우 18°의 전면 삼각형 투영 면적은 실측 72.40% / 68.57%에서 보완 후 85.96% / 81.03%로 늘었습니다. 모니터 경계의 빈틈과 잘못 생성된 표면이 남습니다. 이 비율은 화면 점유율이며 3D 정확도를 평가하지 않습니다.
+
+## 통합 메시의 Unreal Engine 5.8 자동 렌더링
+
+Orbit Studio에서 테이크를 고르고 **3D 통합 → UE 렌더** 순서로 실행합니다. 파일 창에서 해당 테이크의 GLB를 선택하세요. 같은 이름의 JSON이 필요하며 프레임은 JSON을 따릅니다. AI 보완 결과는 미리 만든 `hybrid.glb`를 선택합니다. **Unreal 출력**은 기존 프레임별 에셋 내보내기입니다.
+
+- 기본 프로젝트는 `D:/UnrealProjects58/ZedBulletTime/ZedBulletTime.uproject`입니다. 다른 프로젝트는 환경 변수 `BT_UE_PROJECT`로 지정합니다. 경로가 없으면 선택 창이 열립니다. PythonScriptPlugin, EditorScriptingUtilities, SequencerScripting, Interchange, MovieRenderPipeline이 필요합니다.
+- 새 에디터 프로세스에서 실행마다 `/Game/BulletTime/Fusion_<ID>`에 빈 맵, Static Mesh, 정점 색상을 사용하는 Unlit 머티리얼, CineCamera와 Level Sequence를 저장합니다. 반복 실행 시 에셋이 누적됩니다.
+- 앱은 촬영 라이브러리의 `renders/Fusion_<ID>`를 엽니다. `import.json`에 레벨과 시퀀스 경로가 있습니다. MRQ가 1280×720 PNG를 만든 뒤 파일 누락·단색·크기를 확인합니다. PATH에 FFmpeg가 있으면 H.264 MP4도 생성합니다. 오류는 `editor.log`와 `render.json`에서 확인합니다.
+- CLI는 기본적으로 메시 옆에 새 출력 폴더를 만듭니다. `--out`은 아직 없는 경로를 지정하고 설치 경로가 다르면 `--editor`로 UnrealEditor.exe를 지정하세요.
+
+```powershell
+$p = "$HOME/BulletTime/captures/orbitA01"
+python -m bt render-fusion --take $p --mesh "$p/fusion/hybrid.glb" --project "D:/UnrealProjects58/ZedBulletTime/ZedBulletTime.uproject" --seconds 3 --degrees 18
+```
+
+실제 UE 5.8에서 orbitA01 1대의 ±18° 왕복 45장과 합성 ring4의 360° 회전 90장을 확인했습니다. 둘 다 3초입니다. 원본 메시가 없는 부분은 검은 배경으로 남습니다.
 
 ## LIVE와 이벤트 리플레이
 
