@@ -26,7 +26,8 @@ def validate(config):
     if not src or "\n" in src or "\r" in src:
         raise ValueError("RTSP 주소 또는 영상 파일을 확인하세요.")
     if src.lower().startswith("rtsp://"):
-        if not parse.urlsplit(src).hostname:
+        parsed = parse.urlsplit(src)
+        if not parsed.hostname or parsed.port==0 or any(c.isspace() for c in parsed.hostname):
             raise ValueError("RTSP 호스트가 없습니다.")
     elif Path(src).is_file():
         src = str(Path(src).resolve())
@@ -170,7 +171,7 @@ class Hybrid:
         self.proc = None
         self.preview = None
         self.state = "connecting"
-        self.aim = None
+        self.aim = self.missing = None
         self.control = "idle"
         self.armed = False
         self.mode = "fixed"
@@ -252,6 +253,7 @@ class Hybrid:
                     freed_state="bind error" if self.freed_error else "waiting" if self.freed else "off")
 
     def point(self,cam,tick,box):
+        self.missing = None
         xyz = focus(cam,tick.depth_mm[0],box)
         target = angles(self.cfg,xyz) if xyz else None
         self.aim = (tick.received,target) if target else None
@@ -261,7 +263,8 @@ class Hybrid:
         cmd = parse_ptz(cmd)
         if not cmd or not self.cfg.get("host"):
             return
-        if cmd=="ptz hold":
+        if cmd in ("ptz hold","ptz lost"):
+            self.missing = time.monotonic() if cmd=="ptz lost" else None
             self.aim = None
             return
         self.heartbeat = time.monotonic()
@@ -272,7 +275,7 @@ class Hybrid:
             if self.pending not in ("ptz off","ptz fixed","ptz native-off"):
                 self.pending = cmd
         if cmd in ("ptz off","ptz fixed"):
-            self.aim = None
+            self.aim = self.missing = None
 
     def drive(self):
         from .canon_tracking import Driver

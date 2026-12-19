@@ -18,7 +18,7 @@ def config(**changes):
 
 def rig():
     return SimpleNamespace(cfg=canon.validate(config()),mode="fixed",aim=(10,(15,3)),heartbeat=10,
-                           preview=(10,"image"),stop=threading.Event(),armed=False,control="idle")
+                           preview=(10,"image"),missing=None,stop=threading.Event(),armed=False,control="idle")
 
 
 @pytest.mark.parametrize("changes",[dict(preset_on=""),dict(preset_off="07"),dict(preset_on="1&x"),
@@ -41,7 +41,9 @@ def test_hybrid_handoff_and_operator_confirmation(monkeypatch):
     d = Driver(h)
     d.tick(10,"ptz hybrid")
     h.aim = None
+    h.missing = 10.1
     d.tick(10.1)
+    h.missing = 11
     h.preview = (11,"image")
     d.tick(11)
     assert len(actions)==2

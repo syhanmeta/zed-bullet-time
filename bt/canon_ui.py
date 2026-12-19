@@ -77,8 +77,82 @@ def settings(app):
     row = frame(body)
     row.pack(fill="x")
     button(row,"연결 해제",lambda:apply(False),DARK,INK).pack(side="left")
+    button(row,"오프라인 점검",lambda:preflight(win,fields),DARK,LIME).pack(side="left",padx=8)
     button(row,"다음 LIVE에 적용",lambda:apply(True),LIME,DARK).pack(side="right")
     win.grab_set()
+
+
+def preflight(parent,fields):
+    from .canon_preflight import example,rehearse
+    win = tk.Toplevel(parent,bg=WHITE)
+    win.title("Orbit Studio  /  CR-N300 오프라인 점검")
+    win.transient(parent)
+    body = frame(win,WHITE,padx=20,pady=16)
+    body.pack(fill="both",expand=True)
+    label(body,"CR-N300    /    제어 리허설",15,True,LIME).pack(anchor="w")
+    label(body,"카메라 연결과 모터 명령 없이 계산합니다. 설정은 변경되지 않습니다.",9,color=MUTED).pack(anchor="w",pady=5)
+    row = frame(body)
+    row.pack(fill="x",pady=6)
+    label(row,"대상 위치 (m)",10,True).pack(side="left")
+    coords = []
+    for name,default in zip("XYZ",("0","0","-3")):
+        label(row,name,9).pack(side="left",padx=5)
+        var = tk.StringVar(win,default)
+        ttk.Entry(row,textvariable=var,width=7).pack(side="left")
+        coords.append(var)
+    title = label(body,"",11,True,LIME)
+    title.pack(anchor="w",pady=8)
+    table = frame(body)
+    table.pack(fill="x")
+    notice = label(body,"",9,color=MUTED)
+    notice.pack(anchor="w",pady=8)
+    footer = frame(body)
+    footer.pack(fill="x")
+    report = []
+    def run(demo):
+        for child in table.winfo_children():
+            child.destroy()
+        report.clear()
+        origin = "예시 설정 · 7 / 8" if demo else "현재 입력값"
+        try:
+            point = [float(v.get()) for v in coords]
+            checks = rehearse(example() if demo else {k:v.get() for k,v in fields.items()},point)
+        except (ValueError,OSError,KeyError,OverflowError):
+            title.configure(text=origin+"   /   입력 확인 필요",fg="#ffac88")
+            notice.configure(text="RTSP·IP·좌표·허용 오차와 서로 다른 시작/종료 번호(1~100)를 확인하세요.")
+            copy_button.configure(state="disabled")
+            return
+        warning = any(state in ("warn","fail") for state,_,_ in checks)
+        title.configure(text=origin+("   /   확인 필요" if warning else "   /   모의 점검 완료"),
+                        fg="#ffac88" if warning else LIME)
+        report.extend(["CR-N300 오프라인 점검 · "+origin,"대상 위치 (m)  "+str(point)])
+        for state,name,text in checks:
+            badge,color = {"ok":("통과",LIME),"warn":("확인","#ffac88"),
+                           "info":("설정",MUTED),"fail":("실패","#ff788a")}[state]
+            line = frame(table)
+            line.pack(fill="x",pady=2)
+            label(line,badge,9,True,color,width=5).pack(side="left")
+            label(line,name,9,True,width=15).pack(side="left")
+            label(line,text,9).pack(side="left")
+            report.append(f"[{badge}] {name}  {text}")
+        report.append("실기 미검증 · 실제 프리셋 동작과 정지 여부를 카메라에서 확인하세요.")
+        notice.configure(text=report[-1])
+        copy_button.configure(state="normal")
+    def copy():
+        win.clipboard_clear()
+        win.clipboard_append("\n".join(report))
+        notice.configure(text="주소와 로그인 정보를 제외한 결과를 복사했습니다.")
+    def close():
+        win.destroy()
+        parent.grab_set()
+    button(footer,"예시 실행",lambda:run(True),DARK,INK).pack(side="left")
+    button(footer,"입력값 점검",lambda:run(False),LIME,DARK).pack(side="left",padx=5)
+    copy_button = button(footer,"결과 복사",copy,DARK,LIME)
+    copy_button.pack(side="left")
+    button(footer,"닫기",close,DARK,INK).pack(side="right")
+    win.protocol("WM_DELETE_WINDOW",close)
+    win.grab_set()
+    run(not fields["source"].get().strip())
 
 
 class Tracking:
@@ -229,13 +303,19 @@ class Tracking:
             self.text.configure(text="ZED 소실 · Canon 전환 대기" if self.enabled else "CAM 01에서 사람을 우클릭")
             return
         box = dict(d.tracks).get(self.selected)
-        if not box or packet["clock"]-d.updated>.45:
+        if packet["clock"]-d.updated>.45:
+            self.clear()
+            self.text.configure(text="검출 지연 · 제어 중지")
+            return
+        if not box:
             if self.enabled and self.active=="hybrid":
-                self.selected = None
-                self.monitor.app.signal("ptz hold\n")
+                if self.last!=d.detected_seq:
+                    self.last = d.detected_seq
+                    self.monitor.app.signal("ptz lost\n")
+                self.text.configure(text="대상 소실 · 재검출 대기 중")
             else:
                 self.clear()
-            self.text.configure(text="대상 소실 · 재선택")
+                self.text.configure(text="대상 소실 · 재선택")
             return
         if self.last!=d.detected_seq:
             self.last = d.detected_seq

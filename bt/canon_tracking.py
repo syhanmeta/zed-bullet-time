@@ -4,7 +4,7 @@ import time
 
 
 def parse_ptz(s):
-    if s in ("ptz on","ptz off","ptz hold","ptz canon","ptz hybrid","ptz confirm","ptz ping","ptz fixed","ptz native-off"):
+    if s in ("ptz on","ptz off","ptz hold","ptz lost","ptz canon","ptz hybrid","ptz confirm","ptz ping","ptz fixed","ptz native-off"):
         return s
     fields = s.split()
     if len(fields)==4 and fields[:2]==["ptz","manual"]:
@@ -18,7 +18,10 @@ def parse_ptz(s):
 
 
 class Driver:
-    def __init__(self,hybrid):
+    def __init__(self,hybrid,move=None,recall=None):
+        from .canon import canon_move,xc
+        self.move = move or canon_move
+        self.recall = recall or xc
         self.h = hybrid
         self.native = False
         self.verify = False
@@ -27,10 +30,9 @@ class Driver:
         self.engaged = False
 
     def position(self,pos):
-        from .canon import canon_move
         if pos is not None:
             self.previous = pos
-        canon_move(self.h.cfg,pos)
+        self.move(self.h.cfg,pos)
         self.previous = pos
 
     def stop_position(self):
@@ -38,7 +40,6 @@ class Driver:
             self.position(None)
 
     def preset(self,on):
-        from .canon import xc
         h = self.h
         key = "preset_on" if on else "preset_off"
         self.stop_position()
@@ -47,7 +48,7 @@ class Driver:
         # until OFF has succeeded and the operator has verified the camera.
         self.native = True
         h.mode = "request"
-        xc(h.cfg,{"p":h.cfg[key]})
+        self.recall(h.cfg,{"p":h.cfg[key]})
         self.native = on
         self.verify = not on
         h.mode = "canon" if on else "verify"
@@ -124,11 +125,15 @@ class Driver:
         if not aim or now-aim[0]>.45:
             self.stop_position()
             h.control = "hold"
-            if h.mode=="hybrid" and self.engaged:
+            # Only fresh, explicit misses can hand off. Invalid depth, stale
+            # inference and mechanical limits must never recall a preset.
+            if h.mode=="hybrid" and self.engaged and h.missing is not None and 0<=now-h.missing<.45:
                 if self.lost is None:
                     self.lost = now
                 elif now-self.lost>=1:
                     self.preset(True)
+            else:
+                self.lost = None
             return
         self.engaged = True
         self.lost = None
