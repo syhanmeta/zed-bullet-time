@@ -33,8 +33,58 @@ async function main(){
  await sync();
  const sound=$("sound");
  let audio,buffer,playing,anchor=0;
- sound.hidden=!stage.audio;
+ const latency=.42,scheduled=new Set(),frames=[];
+ let listener=null;
+ sound.hidden=!stage.audio&&!stage.pcmRate;
+ async function listen(signal){
+  let seq=0,end=0,misses=0;
+  try{
+   while(!signal.aborted){
+    const response=await fetch("sound/"+seq,{signal});
+    if(!response.ok)throw Error("audio unavailable");
+    const bytes=await response.arrayBuffer();
+    if(signal.aborted)return;
+    if(!bytes.byteLength){
+     if(++misses>=5)throw Error("audio input stopped");
+     continue;
+    }
+    misses=0;
+    const header=new DataView(bytes);
+    seq=header.getUint32(0,true);
+    const stamp=header.getFloat64(4,true);
+    const pcm=new Int16Array(bytes,12);
+    const clip=audio.createBuffer(1,pcm.length,stage.pcmRate);
+    const channel=clip.getChannelData(0);
+    for(let i=0;i<pcm.length;i++)channel[i]=pcm[i]/32768;
+    const current=audio.currentTime;
+    const target=current+stamp+latency-(now()+offset)-(audio.outputLatency||0);
+    // Keep consecutive PCM blocks sample-contiguous despite request jitter.
+    if(end&&target<end-.095){
+     for(const node of scheduled)node.stop();
+     end=0;
+    }
+    const start=end&&Math.abs(target-end)<.095?end:target;
+    const skip=Math.max(0,current+.005-start);
+    if(skip>=clip.duration||start-current>1)continue;
+    const source=audio.createBufferSource();
+    source.buffer=clip;source.connect(audio.destination);
+    scheduled.add(source);
+    source.onended=()=>{scheduled.delete(source);source.disconnect()};
+    source.start(start+skip,skip);
+    end=start+clip.duration;
+    sound.dataset.seq=String(seq);
+    sound.dataset.lead=String(start-current);
+    sound.textContent="Ⅱ 소리 끄기";
+   }
+  }catch{
+   if(!signal.aborted){silence();sound.textContent="음향 재연결"}
+  }
+ }
  function silence(){
+  listener?.abort();listener=null;
+  for(const source of scheduled){source.stop();source.disconnect()}
+  scheduled.clear();frames.length=0;
+  delete sound.dataset.seq;
   if(playing){playing.stop();playing.disconnect();playing=null}
   sound.textContent="♫ 소리 켜기";
   sound.setAttribute("aria-pressed","false");
@@ -53,12 +103,30 @@ async function main(){
   sound.setAttribute("aria-pressed","true");
  }
  sound.onclick=async()=>{
-  if(playing){silence();return}
+  if(playing||listener){silence();return}
   sound.disabled=true;
   sound.textContent="음원 준비 중";
   try{
    audio??=new AudioContext();
    await audio.resume();
+   if(stage.pcmRate){
+    // Some drivers resolve resume() before their audio clock starts ticking.
+    const initial=audio.currentTime,deadline=now()+5;
+    const warmup=audio.createBufferSource();
+    warmup.buffer=audio.createBuffer(1,128,audio.sampleRate);
+    warmup.connect(audio.destination);warmup.start();
+    while(audio.currentTime===initial&&!closed){
+     if(now()>deadline)throw Error("audio clock stopped");
+     await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    warmup.disconnect();
+    await sync();
+    if(closed)return;
+    listener=new AbortController();
+    sound.setAttribute("aria-pressed","true");
+    listen(listener.signal);
+    return;
+   }
    if(!buffer)buffer=await audio.decodeAudioData(await (await get("music.wav")).arrayBuffer());
    await sync();
    align();
@@ -146,7 +214,11 @@ async function main(){
     if(n>32768||(raw.byteLength-4-n)%10)throw Error("Invalid data");
     const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(raw,4,n)));
     lastSeq=meta.seq;
-    incoming={meta,points:new Uint8Array(raw,4+n)};
+    const data={meta,points:new Uint8Array(raw,4+n)};
+    if(listener){
+     frames.push(data);
+     if(frames.length>16)frames.shift();
+    }else incoming=data;
     received=now();
    }catch{
     if(!closed)msg.textContent="송출 연결 확인 중…";
@@ -216,6 +288,10 @@ async function main(){
   const t=(now()+offset)%stage.duration;
   let frame=demo?Math.floor(t*24):Math.min(stage.count-1,Math.floor(t*stage.fps));
   if(live){
+   if(listener){
+    const due=now()+offset-latency;
+    while(frames.length&&frames[0].meta.t<=due)incoming=frames.shift();
+   }
    if(incoming){
     const {meta,points}=incoming;
     incoming=null;
@@ -224,6 +300,7 @@ async function main(){
     display.update(points);
     shown=frame=meta.seq;
     canvas.dataset.sequence=String(shown);
+    canvas.dataset.age=String(now()+offset-meta.t);
     msg.textContent=points.length?"":"깊이 신호 대기 중";
     $("room").textContent=meta.points.toLocaleString()+" points · "+Math.round(meta.ms)+" ms 변환";
    }

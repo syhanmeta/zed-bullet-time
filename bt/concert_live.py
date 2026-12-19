@@ -22,6 +22,7 @@ class LiveStage:
         self.stage = dict(live=True,detail=detail,source=source,demo=False,tracks={},duration=1,count=0,
                           **layout(cameras,self.pivot))
         self.cv = threading.Condition()
+        self.sound = None
         self.sequence = 0
         self.latest = b""
         self.closed = False
@@ -48,7 +49,8 @@ class LiveStage:
         if now-self.last_stat>=1:
             rate = (self.sequence-self.last_sequence)/(now-self.last_stat)
             self.last_stat,self.last_sequence = now,self.sequence
-            event("stats",fps=round(rate,1),points=len(data)//10,people=len(tracks),ms=delay)
+            event("stats",fps=round(rate,1),points=len(data)//10,people=len(tracks),ms=delay,
+                  sound=("lost" if self.sound.failed else "on" if self.sound.seq else "waiting") if self.sound else "off")
 
     def after(self,sequence,timeout=.7):
         with self.cv:
@@ -60,6 +62,8 @@ class LiveStage:
             self.closed = True
             self.latest = b""
             self.cv.notify_all()
+        if self.sound:
+            self.sound.close()
 
 
 def event(kind,**fields):
@@ -68,6 +72,8 @@ def event(kind,**fields):
 
 class Broadcast:
     def __init__(self,args):
+        if abs(args.audio_offset)>150:
+            raise ValueError("audio offset must be between -150 and 150 ms")
         self.args = args
         self.stop = threading.Event()
         self.room = None
@@ -82,6 +88,10 @@ class Broadcast:
 
     def start(self,cameras,pivot,source):
         self.live = LiveStage(cameras,pivot,source,self.args.detail)
+        if self.args.test_audio or self.args.audio_device:
+            from .live_sound import LiveSound,RATE
+            self.live.sound = LiveSound(self.live.started,self.args.audio_device,self.args.audio_offset)
+            self.live.stage["pcmRate"] = RATE
         self.room = Room(None,self.args.title,self.args.host,live=self.live)
         event("ready",url=self.room.url,source=source,surround=self.live.stage["surround"])
 
@@ -148,12 +158,18 @@ class Broadcast:
         finally:
             if self.room:
                 self.room.close()
+            elif hasattr(self,"live"):
+                self.live.close()
 
 
 def register(subparsers):
     p = subparsers.add_parser("concert-live",help="Broadcast RGB-D from one ZED or rehearse from a take")
     p.add_argument("--take",type=Path)
     p.add_argument("--detail",action="store_true")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--test-audio",action="store_true",help="Broadcast the generated demo loop")
+    source.add_argument("--audio-device",help="FFmpeg DirectShow audio input name")
+    p.add_argument("--audio-offset",type=int,default=0,metavar="MS",help="Audio delay, -150 to 150 ms")
     p.add_argument("--track",action="store_true")
     p.add_argument("--title",default="Orbit Live")
     p.add_argument("--host",default="127.0.0.1")

@@ -340,15 +340,39 @@ class Concert:
         panel.pack()
         label(panel,"실시간 3D 송출",15,True,PINK).pack(fill="x")
         label(panel,"접속 범위   ·   "+self.host.get(),10,True).pack(fill="x",pady=8)
-        label(panel,"송출을 시작하면 관객에게 3D 무대가 전달됩니다.\n영상과 음성은 녹화하지 않습니다. 실시간 음향은 미지원입니다.",
+        label(panel,"송출을 시작하면 관객에게 3D 무대가 전달됩니다.\n입력 장치를 선택하면 관람방에 소리가 송출됩니다.",
               10,color=MUTED).pack(fill="x")
         track = tk.BooleanVar(value=False)
         tk.Checkbutton(panel,text="ZED 신체 추적 · 멤버 팔로우",variable=track,
                        bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w",pady=(14,5))
+        label(panel,"웹 관객 음향",10,True).pack(anchor="w",pady=(8,3))
+        inputs = ttk.Combobox(panel,values=["소리 없음","테스트 음악"],state="readonly")
+        inputs.pack(fill="x")
+        inputs.current(0)
+        def discover():
+            from .live_sound import devices
+            import subprocess
+            try:
+                names = devices()
+                inputs.configure(values=["소리 없음","테스트 음악"]+names)
+                inputs.current(0)
+                status.configure(text=f"입력 {len(names)}개 · 장치를 목록에서 선택하세요")
+            except (OSError,subprocess.SubprocessError):
+                status.configure(text="장치 검색 실패 · FFmpeg 설치를 확인하세요")
+        button(panel,"Windows 입력 장치 찾기",discover,DARK,INK).pack(fill="x",pady=4)
+        status = label(panel,"음향은 웹 관객에게만 전달됩니다.",10,color=MUTED)
+        status.pack(anchor="w")
+        delay = tk.Scale(panel,from_=-150,to=150,resolution=10,orient="horizontal",
+                         label="소리 지연 (ms)",bg=WHITE,fg=INK,highlightthickness=0)
+        delay.pack(fill="x",pady=(0,10))
         def begin(key):
             follow = track.get()
+            extra = ["--test-audio"] if inputs.current()==1 else (
+                ["--audio-device="+inputs.get()] if inputs.current()>1 else [])
+            if extra:
+                extra += ["--audio-offset",str(delay.get())]
             win.destroy()
-            self.broadcast(key,follow)
+            self.broadcast(key,follow,extra)
         button(panel,"ZED 2i 생중계 시작",lambda:begin(None),PINK,DARK).pack(fill="x")
         key = self.selected()
         label(panel,"리허설 입력   ·   "+(Path(key).name if key else "테이크를 선택하세요"),
@@ -358,10 +382,11 @@ class Concert:
         if not key: trial.configure(state="disabled")
         win.grab_set()
 
-    def broadcast(self,key,track=False):
+    def broadcast(self,key,track=False,audio_args=()):
         if self.room or self.app.proc or self.app.live_proc: return
         host = "127.0.0.1" if self.host.current()==0 else self.host.get()
         args = ["concert-live","--host",host,"--title="+self.title.get()]
+        args.extend(audio_args)
         if self.enhance.get():
             args += ["--detail"]
         if key:
@@ -383,7 +408,8 @@ class Concert:
             self.controls()
             self.visit()
         elif info["kind"]=="stats":
-            self.detail.configure(text="{fps} fps   ·   {points:,}점   ·   추적 {people}명   ·   변환 {ms} ms".format(**info))
+            suffix = {"lost":"  ·  음향 입력 끊김","on":"  ·  음향 ON","waiting":"  ·  음향 대기"}.get(info.get("sound"),"")
+            self.detail.configure(text="{fps} fps   ·   {points:,}점   ·   추적 {people}명   ·   변환 {ms} ms".format(**info)+suffix)
 
     def finished(self):
         self.link.set("")

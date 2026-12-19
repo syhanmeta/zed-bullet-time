@@ -165,7 +165,7 @@ class Room:
         self.stage["audio"] = bool(audio)
         self.stage["title"] = title[:80] or "Orbit Concert"
         self.prefix = "/"+secrets.token_urlsafe(18)+"/"
-        self.start = time.monotonic()
+        self.start = live.started if live else time.monotonic()
         self.folder = folder
         self.closed = False
         self.live = live
@@ -182,6 +182,11 @@ class Room:
                 try:
                     if live and name.startswith("live/") and name[5:].isascii() and name[5:].isdigit() and len(name)<20:
                         raw = live.after(int(name[5:]))
+                        mime = "application/octet-stream"
+                        self.connection.settimeout(2)
+                    elif (live and live.sound and name.startswith("sound/") and len(name)<18
+                          and name[6:].isascii() and name[6:].isdigit()):
+                        raw = live.sound.after(int(name[6:]))
                         mime = "application/octet-stream"
                         self.connection.settimeout(2)
                     elif name=="clock":

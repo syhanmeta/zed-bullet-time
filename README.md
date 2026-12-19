@@ -203,6 +203,14 @@ python -m bt highlight --take "테이크경로" --mode dual-ue --out "다른새�
 
 재현 명령은 `python -m bt concert-live --take captures/ring4`입니다. 출력에서 ready의 URL을 열고 q와 Enter로 종료합니다. `python tools/test_live_cloud.py 새결과폴더`는 전용 Unreal 에디터에서 수신 프레임과 표시 가능 점 수를 기록하고 종료합니다. `node tools/live_browser.cjs 관람주소 결과폴더`는 playwright-core와 Chrome으로 두 시점을 시험합니다.
 
+### 웹 관객 실시간 음향
+
+- **가상 콘서트 → 실시간 3D 송출 → 웹 관객 음향**에서 선택합니다. 기본 **소리 없음**은 입력 장치를 열지 않습니다. **테스트 음악**은 합성 루프를 재생합니다. **Windows 입력 장치 찾기**를 누른 뒤 목록에서 마이크 또는 믹서 입력을 선택하면 송출 시작과 함께 해당 장치의 소리가 관람방에 전달됩니다. Windows DirectShow를 지원하는 FFmpeg가 PATH에 있어야 합니다.
+- 관객은 **소리 켜기**를 누릅니다. 관객별로 독립적으로 소리를 끌 수 있습니다. 운영자가 선택한 음향은 관객의 음소거 여부와 관계없이 링크로 수신 가능합니다. 신뢰하는 사설망에서만 사용하고 입력을 끄거나 교체하려면 송출을 종료하고 다시 시작하세요. 앱은 음향을 디스크에 자동 저장하지 않습니다.
+- 관객이 소리를 켜면 영상과 음향을 송출 PC의 같은 시계에 맞춰 약 420ms 지연시킵니다. 소리를 끄면 최신 영상으로 돌아갑니다. **소리 지연**은 -150~+150ms입니다. 손뼉 소리가 동작보다 늦으면 음수로, 빠르면 양수로 조정합니다. 입력 시각은 PC에 도착한 시점 기반 추정이며 장비 지연과 브라우저 출력 지연은 현장에서 확인하세요.
+- PCM 24kHz 모노 16비트로 관객당 약 384kbps가 추가됩니다. 음향 입력이 끊기면 웹 관객의 화면은 계속 재생됩니다. UE 라이브 수신기는 3D 전용입니다. 스캔 관람방의 파일 음원은 별도 기능입니다.
+- CLI 리허설은 `python -m bt concert-live --take captures/ring4 --test-audio`로 실행합니다. 실제 입력은 `--test-audio` 대신 `--audio-device "장치 이름" --audio-offset -60`을 사용합니다. 브라우저 QA는 Chrome과 playwright-core 환경에서 `node tools/live_browser.cjs "관람방URL" "기존출력폴더" --audio`로 실행합니다. 리허설 창에 q를 입력하면 종료합니다.
+
 ### UE 5.8 가상 공연장
 
 1. 에디터에서 Python Editor Script Plugin과 LiDAR Point Cloud 플러그인을 켭니다. 빈 레벨의 원근 뷰포트를 준비하고 실시간 갱신을 켜세요. 원점에 임시 무대가 들어오므로 기존 바닥이나 구조물이 있으면 겹칠 수 있습니다.
