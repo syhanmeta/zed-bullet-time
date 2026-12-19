@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/depth-quality`에서 선택적 정면 깊이 보완 및 UE 정점 색상 개선을 적용했습니다. README 정면 RGB 절 참조.
+
 - `codex/fusion-render`에서 Orbit Studio **UE 렌더**와 `bt render-fusion`을 연결했습니다. UE 5.8 실렌더 완료.
 
 - 추가 브랜치 `codex/multiview`에서 정지 프레임 3D 통합을 지원합니다. README의 3D 통합 절과 아래 세션 로그 참조.
@@ -88,6 +90,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/depth-quality · 정면 깊이 보완 및 UE 비교
+- 단일 카메라에서 `--front-moge`로 원본 색상과 지역 스케일 보정 적용. UI는 정면만 처리하고 측면은 CLI로 지정합니다. 기존 실측과 측면 전용 경로 유지.
+- `orbitA01/fusion` 아래 UE02(기존), UEquality8/4(격자 비교), UEdetail4(Nanite 해제), UElayered(정면 별도 레이어, 측면 뒤쪽 허용)를 비교했습니다. 최종 레벨은 `/Game/BulletTime/Fusion_b43d282e01`, 영상과 quality.json은 UElayered 아래에 있습니다.
+- `tools/depth_qa.py`로 32/64픽셀 블록 교차검증 및 알파 점유율을 재현합니다. 다음 검증은 실제 측면 카메라를 정답으로 사용해 모니터 주변 가림과 중복 표면을 평가하는 것입니다.
+
 
 ### Codex · codex/fusion-render · 통합 메시 UE 5.8 자동화
 - `bt/render_fusion.py`가 법선과 COLOR_0을 포함하는 GLB 및 정지 구간 전용 manifest를 준비합니다. `unreal/render_fusion.py`는 새 맵을 만들고 기존 임포터와 MRQ 모듈을 사용합니다. 실행 시 새 이름으로 저장합니다.

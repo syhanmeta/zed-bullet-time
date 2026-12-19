@@ -36,6 +36,16 @@ def run():
     actors = {a.get_actor_label(): a for a in importer.level_actors()}
     label = "BT_%s_Frame_%06d" % (m["take"], m["fusion"]["frame"])
     component = actors[label].static_mesh_component
+    # Keep measured high-frequency vertex colour on nearly planar surfaces.
+    subsystem = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    mesh = component.static_mesh
+    nanite = subsystem.get_nanite_settings(mesh)
+    result["nanite_import"] = nanite.get_editor_property("enabled")
+    if result["nanite_import"]:
+        nanite.set_editor_property("enabled", False)
+        subsystem.set_nanite_settings(mesh, nanite, True)
+        unreal.EditorAssetLibrary.save_loaded_asset(mesh, False)
+    result["nanite_render"] = subsystem.get_nanite_settings(mesh).get_editor_property("enabled")
     component.set_material(0, material)
     camera = actors[result["camera"]].get_cine_camera_component()
     pp = camera.get_editor_property("post_process_settings")

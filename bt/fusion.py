@@ -19,17 +19,7 @@ def points(view):
     return transform_points(pose, xyz), rgb[valid]
 
 
-def ai_view(root, take, frame, number, mesh, measured):
-    """Use the UV layout of a local MoGe-2 GLB, never its guessed camera FOV."""
-    directory = root / "bullet/inpaint"
-    meta = json.loads((directory / "index.json").read_text(encoding="utf8"))
-    if meta["frame"] != frame or not 0 <= number < len(meta["views"]):
-        raise ValueError("AI frame/view mismatch")
-    v = meta["views"][number]
-    c = take.cameras[0].scaled(meta["width"], meta["height"])
-    pose = orbit_from_reference(c.pose, take.pivot, v["yaw_deg"], v["pitch_deg"])
-    rgb = np.asarray(Image.open(directory / v["file"]).convert("RGB"))
-    mask = np.asarray(Image.open(directory / v["mask"]).convert("L")) > 127
+def moge_grid(mesh):
     doc, binary = read_glb(mesh)
     attrs = doc["meshes"][0]["primitives"][0]["attributes"]
     uv = accessor_array(doc, binary, attrs["TEXCOORD_0"])
@@ -42,6 +32,33 @@ def ai_view(root, take, frame, number, mesh, measured):
     grid = np.zeros(size[::-1], np.float32)
     x, y = np.rint(uv * (np.array(size) - 1)).astype(int).T
     grid[y, x] = z
+    return grid
+
+
+def front_view(root, take, frame, measured):
+    from .depth_completion import complete_front
+    directory = root / "bullet/3d_moge2"
+    meta = json.loads((directory / "index.json").read_text(encoding="utf8"))
+    c, pose, ref, rgb = measured
+    if (meta["frame"] != frame or meta.get("source") != take.name or
+            not np.array_equal(np.asarray(Image.open(directory / "input.png").convert("RGB")), rgb)):
+        raise ValueError("front MoGe input must match this take and frame")
+    depth, info = complete_front(moge_grid(directory / "mesh.glb"), rgb, ref)
+    return (c, pose, depth, rgb), info
+
+
+def ai_view(root, take, frame, number, mesh, measured):
+    """Use the UV layout of a local MoGe-2 GLB, never its guessed camera FOV."""
+    directory = root / "bullet/inpaint"
+    meta = json.loads((directory / "index.json").read_text(encoding="utf8"))
+    if meta["frame"] != frame or not 0 <= number < len(meta["views"]):
+        raise ValueError("AI frame/view mismatch")
+    v = meta["views"][number]
+    c = take.cameras[0].scaled(meta["width"], meta["height"])
+    pose = orbit_from_reference(c.pose, take.pivot, v["yaw_deg"], v["pitch_deg"])
+    rgb = np.asarray(Image.open(directory / v["file"]).convert("RGB"))
+    mask = np.asarray(Image.open(directory / v["mask"]).convert("L")) > 127
+    grid = moge_grid(mesh)
     depth = np.asarray(Image.fromarray(grid).resize((c.width, c.height), Image.NEAREST))
     ref = render_points(*points(measured), pose, c.fx, c.fy, c.cx, c.cy,
                         c.width, c.height, splat=1)[1]
@@ -162,6 +179,7 @@ def register(subparsers):
     p.add_argument("--frame", "--freeze", type=int)
     p.add_argument("--voxel", type=float, default=.015, help="grid spacing in metres")
     p.add_argument("--matte-only", action="store_true")
+    p.add_argument("--front-moge", action="store_true", help="fill missing stereo depth using matching frontal MoGe and original RGB")
     p.add_argument("--moge", nargs=2, action="append", metavar=("VIEW_INDEX","GLB"))
     p.add_argument("--out", type=Path)
     p.set_defaults(func=main)
@@ -183,15 +201,38 @@ def main(args):
         views.append((c, c.pose, depth, take.read_rgb(c.id, frame)))
     n = len(views)
     ai = []
-    if args.moge and (n != 1 or args.matte_only):
+    if (args.front_moge or args.moge) and (n != 1 or args.matte_only):
         raise ValueError("MoGe fill requires a full single-camera take")
+    reference = views[0]
+    if args.front_moge:
+        front, info = front_view(args.take, take, frame, reference)
+        ai.append(info)
+        c, pose, measured, image = reference
+        reference = (c, pose, np.where(measured > 0, measured, front[2]), image)
     for index, path in args.moge or []:
         view, info = ai_view(args.take, take, frame, int(index), path, views[0])
+        if args.front_moge:
+            # Keep side estimates outside the source frustum or behind the front layer.
+            c, pose, depth, image = view
+            xyz, valid = unproject_depth(depth, c.fx, c.fy, c.cx, c.cy)
+            cam = reference[0]
+            x,y,z = transform_points(invert_pose(reference[1]) @ pose, xyz).T
+            u = cam.fx*x/z.clip(.01) + cam.cx
+            v = cam.fy*y/z.clip(.01) + cam.cy
+            keep = (z > .01) & ((u < -.5) | (v < -.5) | (u >= cam.width-.5) | (v >= cam.height-.5))
+            source = reference[2][np.rint(v).astype(int).clip(0,cam.height-1),
+                                  np.rint(u).astype(int).clip(0,cam.width-1)]
+            keep |= (source > 0) & (z > source + max(.04, 3*args.voxel))
+            depth[valid] *= keep
+            info["candidate_pixels"] = int(keep.sum())
         views.append(view)
         ai.append(info)
     volume = integrate(views, n, args.voxel)
     mesh, generated = surface(*volume, args.voxel)
     count, blocked = volume[-2:]
+    if args.front_moge:
+        from .depth_completion import add_front_layer
+        ai[0]["triangles"] = add_front_layer(mesh, front)
     report = dict(frame=frame, voxel_m=args.voxel, cameras=n, ai=ai,
                   shared_measured_nodes=int(((count >= 2) & blocked).sum()),
                   ai_influenced_quads=generated, vertices=len(mesh["positions"]),
