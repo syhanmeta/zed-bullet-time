@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/rig-expansion`에서 2단계 확장과 동일 경로 3종 검증을 추가했습니다. README의 2단계 확장 실험 참조.
+
 - `codex/virtual-rig`에 AI 리그 β 실험을 추가했습니다. 기존 UE 경로와 분리된 명령이며 README의 AI 리그 절을 참조하세요.
 
 - `codex/temporal-depth`에서 고정 카메라 시간축 보완과 정면 MoGe 혼합을 추가했습니다. README 시간축 깊이 통합 절 참조.
@@ -94,6 +96,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/rig-expansion · 30°에서 45°로 확장
+- 실제 검증은 기존 orbitA01/rig01/rig.glb를 재사용해 rig45에 2차 리그를 실행하고 원본 스윕을 별도로 렌더했습니다. 자동 연결 경로는 모의 테스트로 확인했습니다. 기존 1차 결과가 있으면 그 파일로 `--arc 45 --sweep`만 실행하세요.
+- rig45/three_stages.mp4는 이 실험용 3분할 영상입니다. 자동 비교본은 overall.mp4와 sweep_qa.mp4입니다. 최종 UE 시퀀스는 /Game/BulletTime/Fusion_15cf31b905입니다. 반복 시 합성 오차가 확대될 수 있어 실제 측면 기준 영상과 비교가 필요합니다.
+- Python 232개, Node 21개 통과. 테스트용 ComfyUI 종료. 전체 입력 메시 배열 보존 확인, 2차 61,290면 추가, 498,422면.
+
 
 ### Codex · codex/virtual-rig · UE 가상 카메라 실험
 - `bt/virtual_rig.py`, Studio AI 리그 β 버튼, 임포터의 고정 카메라 컷 분기, `tests/test_virtual_rig.py` 추가. 기존 렌더러의 실행 함수 공유. Python 230개 및 Node 21개 통과.

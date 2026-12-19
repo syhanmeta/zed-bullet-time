@@ -41,12 +41,12 @@ def register(subparsers):
     p.add_argument("--editor", type=Path, default=Path.home() /
                    "Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe")
     p.add_argument("--arc", type=float, default=30)
+    p.add_argument("--expand-to", type=float, help="repeat using the first rig mesh at a wider half-angle")
     p.add_argument("--sweep", action="store_true", help="also render matched four-second sweeps")
     p.set_defaults(func=main)
 
 
 def main(args):
-    from argparse import Namespace
     from .comfy_client import ComfyClient
     from .comfy_workflows import lama_inpaint_workflow, moge_3d_workflow
     args.out = args.out.resolve()
@@ -59,9 +59,72 @@ def main(args):
         raise ValueError("expected a UE 5.8 project")
     if args.out.exists():
         raise ValueError("choose a new --out directory")
+    if not 0 < args.arc <= 60 or (args.expand_to is not None and not args.arc < args.expand_to <= 60):
+        raise ValueError("require 0 < arc < expand-to <= 60 degrees")
     client = ComfyClient("http://127.0.0.1:8188")
     client.check_nodes(lama_inpaint_workflow("probe.png"))
     client.check_nodes(moge_3d_workflow("probe.png"))
+    if args.expand_to is None:
+        run_round(args)
+    else:
+        expand(args)
+    return 0
+
+
+def expand(args):
+    from copy import copy
+    first = copy(args)
+    first.out = args.out/"inner"
+    first.sweep = False
+    first.expand_to = None
+    second = copy(args)
+    second.mesh = run_round(first)
+    second.arc = args.expand_to
+    second.expand_to = None
+    run_round(second)
+    if args.sweep:
+        baseline = copy(args)
+        baseline.out = args.out/"sweep_original"
+        baseline.seconds, baseline.degrees = 4, args.expand_to
+        render_fusion.main(baseline)
+        compare(args.out, "sweep_original", "sweep_after", "overall")
+        expansion_report(args.out)
+
+
+def expansion_report(root):
+    """Audit the three sweeps, including intermediate angles outside the inner rig."""
+    stages = ("sweep_original", "sweep_before", "sweep_after")
+    manifests = [json.loads((root/d/"manifest.json").read_text(encoding="utf8")) for d in stages]
+    plan = manifests[0]["plan"]
+    if any(m["plan"] != plan or m["camera"] != manifests[0]["camera"] for m in manifests):
+        raise ValueError("sweeps must use identical cameras")
+    source = read_source(root/stages[0]/"Fused.glb")
+    for stage in stages[1:]:
+        current = read_source(root/stage/"Fused.glb")
+        for key, array in source.items():
+            if not np.array_equal(array, current[key][:len(array)]):
+                raise ValueError("source mesh changed: " + key)
+    yaw = np.array([f["yaw_deg"] for f in plan])
+    limit = manifests[-1]["plan_meta"]["orbit_deg"]
+    zones = {"all":np.ones(len(yaw),bool), "left_outer":yaw < -limit*2/3,
+             "right_outer":yaw > limit*2/3}
+    rows = {}
+    for stage in stages:
+        values = []
+        for frame in plan:
+            with Image.open(root/stage/"png"/("Fusion.%04d.png" % frame["t"])) as im:
+                values.append(float(np.mean(np.asarray(im.getchannel("A")) > 127)))
+        a = np.array(values)
+        rows[stage] = {k:float(a[v].mean()) for k,v in zones.items() if v.any()}
+        rows[stage]["minimum"] = float(a.min())
+    result = dict(original_geometry_preserved=True, outer_threshold_deg=limit*2/3, coverage=rows)
+    (root/"expansion.json").write_text(json.dumps(result,indent=2),encoding="utf8")
+    return result
+
+
+def run_round(args):
+    from argparse import Namespace
+    take = Take.load(args.take)
     m = render(args,args.mesh,args.out/"before")
     generate_views(args.out,m,take.cameras[0])
     mesh = reconstruct(args,m)
@@ -74,7 +137,7 @@ def main(args):
             options.seconds, options.degrees = 4, args.arc
             render_fusion.main(options)
         compare(args.out, "sweep_before", "sweep_after", "sweep_qa")
-    return 0
+    return mesh
 
 
 def generate_views(root, manifest, cam):

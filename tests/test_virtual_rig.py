@@ -55,3 +55,34 @@ def test_refuse_unmatched_render_pair(tmp_path):
         (d/"manifest.json").write_text('{"camera": %d}'%i)
     with pytest.raises(ValueError,match="mismatched"):
         compare(tmp_path,"0","1","report")
+
+
+def test_two_round_chain(tmp_path,monkeypatch):
+    from bt import virtual_rig as rig
+    args = SimpleNamespace(take=tmp_path,mesh=tmp_path/"input.glb",out=tmp_path/"run",
+                           sweep=True,arc=30,expand_to=45)
+    recorded, sweeps = [], []
+    monkeypatch.setattr(rig.Take,"load",lambda path: SimpleNamespace(cameras=["cam0"]))
+    monkeypatch.setattr(rig,"generate_views",lambda *a: None)
+    monkeypatch.setattr(rig,"compare",lambda *a: None)
+    monkeypatch.setattr(rig,"expansion_report",lambda *a: None)
+    monkeypatch.setattr(rig,"render",lambda a,mesh,out: recorded.append((mesh,a.arc)))
+    monkeypatch.setattr(rig,"reconstruct",lambda a,m: a.out/"rig.glb")
+    monkeypatch.setattr(rig.render_fusion,"main",lambda a:sweeps.append((a.mesh,a.degrees)))
+    rig.expand(args)
+    first, second = args.out/"inner/rig.glb", args.out/"rig.glb"
+    assert recorded == [(args.mesh,30),(first,30),(first,45),(second,45)]
+    assert sweeps == [(first,45),(second,45),(args.mesh,45)]
+    assert args.arc == 30 and args.sweep
+
+
+def test_expansion_blocks_geometry_changes(tmp_path,monkeypatch):
+    import json
+    from bt import virtual_rig as rig
+    for stage in ("sweep_original","sweep_before","sweep_after"):
+        folder = tmp_path/stage
+        folder.mkdir()
+        (folder/"manifest.json").write_text(json.dumps(dict(camera={},plan=[])))
+    monkeypatch.setattr(rig,"read_source",lambda f:dict(colors=np.array([int(f.parent.name=="sweep_after")])))
+    with pytest.raises(ValueError,match="source mesh changed"):
+        rig.expansion_report(tmp_path)

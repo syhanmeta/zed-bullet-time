@@ -135,8 +135,13 @@ class Console:
                 project = Path(selected)
             prefix = "Rig_" if mode == "virtual-rig" else "Fusion_"
             out = self.library / "renders" / (prefix + uuid.uuid4().hex[:8])
+            options = []
+            if mode == "virtual-rig":
+                options.append("--sweep")
+                if self.expand_rig.get():
+                    options.extend(["--expand-to","45"])
             self.start([mode, "--take", str(path), "--mesh", mesh,
-                        "--project", str(project), "--out", str(out)] + (["--sweep"] if mode == "virtual-rig" else []),
+                        "--project", str(project), "--out", str(out)] + options,
                        lambda: webbrowser.open(out.resolve().as_uri()))
             return
         args = {"fusion":["fuse"],"web":["export-web"],"ai":["comfy","inpaint","--backend","auto"],"ue":["export-unreal"],"video":["export-video"]}[mode]

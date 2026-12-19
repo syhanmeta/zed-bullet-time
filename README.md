@@ -100,6 +100,19 @@ python -m bt virtual-rig --take $p --mesh "$p/fusion/temporal_blend.glb" --proje
 - orbitA01 22번의 시간축 전용 GLB로 12시점 평균 점유율 70.99% → 93.83%, 기존 AI 혼합 GLB로 84.94% → 92.00%, 후자의 60프레임 왕복 영상에서 86.25% → 92.31%였습니다. 같은 장면의 서로 다른 입력입니다. 점유율은 알파가 127을 넘는 비율입니다.
 - 한 번의 생성·재투영 실험입니다. 생성된 시점은 독립된 관측이 아니며 모니터 주변과 좌우 경계에 잘못 생성된 형상, 겹침과 빈틈이 남습니다. 실측 360°나 자유로운 후면 시점은 지원하지 않습니다.
 
+### 2단계 확장 실험
+
+**촬영 · 출력 설정 → AI 리그 β · ±30° → ±45° 2단계 복원**을 켠 뒤 **AI 리그 β**를 실행합니다. 기본값은 꺼짐입니다. 로컬 ComfyUI가 실행 중이어야 합니다. 기존 1차 명령에 `--expand-to 45`를 추가해도 됩니다.
+
+```powershell
+$p = "$HOME/BulletTime/captures/orbitA01"
+python -m bt virtual-rig --take $p --mesh "$p/fusion/temporal_blend.glb" --project "D:/UnrealProjects58/ZedBulletTime/ZedBulletTime.uproject" --out "$p/rig_two_new" --arc 30 --expand-to 45 --sweep
+```
+
+- 첫 리그의 메시를 `inner/rig.glb`에 저장하고 두 번째 리그에 입력합니다. 2차 각도는 1차보다 크고 60° 이하여야 합니다. 최종 파일은 출력 루트의 `rig.glb`입니다.
+- 앱 또는 `--sweep` 사용 시 UE에 총 7개 맵과 시퀀스가 생성됩니다. `sweep_original`, `sweep_before`, `sweep_after`는 같은 2차 카메라 경로에서 각각 입력, 1차, 2차를 렌더링합니다. `overall.mp4`는 입력과 최종 결과의 비교입니다. `expansion.json`은 원본 정점·색상·면 보존 여부와 전체 및 외곽 구간별 점유율을 기록합니다.
+- orbitA01 22번 프레임에서 기존 1차 결과를 재사용해 ±45°로 확장했습니다. 60프레임 평균 점유율은 입력 79.90%, 1차 86.65%, 2차 89.53%입니다. 우측 30° 초과 구간은 각각 56.40%, 67.32%, 75.39%입니다. 2차 +22.5° 추정은 정렬 오차로 제외했습니다. 생성된 벽과 모니터 뒤쪽의 실제 깊이는 확인할 수 없습니다.
+
 ## LIVE와 이벤트 리플레이
 
 1. 해상도와 촬영 길이(이벤트 전 버퍼 초)를 설정합니다. 여러 대를 사용할 때는 촬영 · 출력 설정에서 멀티 ZED 리그와 ZED360 JSON을 지정합니다.
