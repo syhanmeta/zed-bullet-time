@@ -15,7 +15,7 @@ def main():
         return 2
     interval = 1/max(1.,cap.get(cv2.CAP_PROP_FPS))
     deadline = time.monotonic()
-    last = 0.
+    sequence = 0
     while True:
         ok,image = cap.read()
         if not ok:
@@ -28,15 +28,14 @@ def main():
             time.sleep(max(0.,deadline-time.monotonic()))
             deadline += interval
         stamp = time.monotonic()
-        if stamp-last < .014:
-            continue
-        last = stamp
+        pts = cap.get(cv2.CAP_PROP_POS_MSEC)/1000 if live else sequence*interval
+        sequence += 1
         h,w = image.shape[:2]
         if w>1920:
             image = cv2.resize(image,(1920,round(h*1920/w)),interpolation=cv2.INTER_AREA)
         ok,data = cv2.imencode(".jpg",image,[cv2.IMWRITE_JPEG_QUALITY,89])
         if ok:
-            sys.stdout.buffer.write(struct.pack("<dI",stamp,data.size))
+            sys.stdout.buffer.write(struct.pack("<ddI",stamp,pts,data.size))
             sys.stdout.buffer.write(data.tobytes())
             sys.stdout.buffer.flush()
 

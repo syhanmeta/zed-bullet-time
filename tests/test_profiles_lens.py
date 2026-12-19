@@ -44,6 +44,15 @@ def test_render_dialog(scene,monkeypatch):
     window.withdraw()
     try:
         app = Console(window,path.parent)
+        app.camera_fps.set("60")
+        sent = []
+        monkeypatch.setattr(app,"start",lambda args,*_:sent.append(args))
+        app.capture("capture")
+        assert sent[-1][sent[-1].index("--fps")+1]=="60"
+        app.resolution.set("HD2K")
+        assert app.camera_fps.get()=="15"
+        app.resolution.set("HD1080")
+        assert app.camera_fps.get()=="30"
         app.canon_saved = {"source":"example"}
         configure_capture(app,DUAL)
         assert app.canon_config and app.ui.direct_capture["state"]=="disabled"

@@ -1,7 +1,9 @@
 """Bounded, lossy preview channel independent of the full-resolution replay buffer."""
 import base64
+from collections import deque
 import io
 import json
+import os
 import queue
 import threading
 import time
@@ -12,12 +14,22 @@ from PIL import Image
 class LiveFeed:
     def __init__(self,hybrid=None):
         self.hybrid = hybrid
+        self.bridge = None
+        if os.environ.pop("BT_UE_PREVIEW","")=="1":
+            from .ue_live import Bridge
+            try:
+                self.bridge = Bridge(hybrid)
+            except OSError as exc:
+                print("UE preview unavailable:",exc,flush=True)
+        self.recent = deque(maxlen=60)
         self.pending = queue.Queue(maxsize=1)
         self.last = 0
         self.thread = threading.Thread(target=self.encode, daemon=True)
         self.thread.start()
 
     def submit(self, tick, units, ring):
+        if self.bridge:
+            self.bridge.submit(tick,ring.pushed)
         now = time.monotonic()
         if now - self.last < 0.08 or self.pending.full():
             return
@@ -49,13 +61,21 @@ class LiveFeed:
                 record = dict(seq=pushed, clock=now, views=views, filled=count, capacity=capacity,
                               fps=round((pushed - previous[0]) / (now - previous[1]), 1) if previous else 0)
                 if self.hybrid:
-                    record["canon"] = self.hybrid.metadata()
+                    from .frame_sync import lookahead
+                    self.recent.append(tick.sync_time)
+                    cutoff = now-lookahead(self.hybrid.cfg)
+                    stamp = next((t for t in reversed(self.recent) if t<=cutoff),None)
+                    record["canon"] = self.hybrid.metadata(stamp)
+                if self.bridge:
+                    record["ue_connected"] = self.bridge.connected
                 previous = (pushed, now, tick.ts_ms)
                 print("@live " + json.dumps(record), flush=True)
             except Exception as exc:
                 print("Preview unavailable:", exc, flush=True)
 
     def close(self):
+        if self.bridge:
+            self.bridge.close()
         self.pending.put(None)
         self.thread.join()
 
@@ -119,8 +139,16 @@ class Monitor:
         skew = max(times) - min(times)
         warn = min(times) <= 0 or skew > 15
         sync = "시각 없음" if min(times) <= 0 else "시차 %.1f ms" % skew
+        count = len(views)
+        if "canon" in packet:
+            count += 1
+            error = packet["canon"].get("skew_ms")
+            sync = "최근 매칭 %+.1f ms"%error if error is not None else "매칭 대기"
+            warn = warn or error is None
+        if "ue_connected" in packet:
+            sync += " · UE 연결" if packet["ue_connected"] else " · UE 대기"
         self.header.configure(text="LIVE    %d CAM    /    %s    /    %.1f fps    /    버퍼 %d / %d" %
-                              (len(views), sync, packet["fps"], packet["filled"], packet["capacity"]),
+                              (count, sync, packet["fps"], packet["filled"], packet["capacity"]),
                               fg="#ff966f" if warn else LIME)
         if self.app.replay:
             self.save.configure(state="normal")
@@ -144,7 +172,7 @@ class Monitor:
                 fd = view.get("freed")
                 status = ("ID %d · %.1f° / %.1f° · Z %d F %d"%(fd["camera_id"],fd["pan"],fd["tilt"],fd["zoom"],fd["focus"])
                           if fd else view.get("freed_state","off"))
-                info.configure(text="CR-N300   "+view["state"]+"   ·   "+view["control"]+"   ·   FreeD "+status)
+                info.configure(text="CR-N300  %s fps ±%s ms  "%(view.get("fps") or "–",view.get("window_ms","–"))+view["state"]+"   ·   "+view["control"]+"   ·   FreeD "+status)
                 if not view["image"]:
                     picture.delete("all")
                     picture.create_text(20,32,text="후면 영상 대기 중",anchor="w",fill=LIME)

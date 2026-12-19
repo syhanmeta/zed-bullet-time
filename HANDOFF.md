@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/mixed-fps`에서 ZED FPS 선택, 두 카메라 시각 정렬, UE 5.8 에디터 실시간 수신을 추가했습니다. README의 다른 FPS 동기화 절을 먼저 읽으세요. 실기 PTZ는 월요일 이후 검증 예정입니다.
+
 - `codex/camera-profiles`에 촬영 구성, 테이크별 카메라 선택, FreeD 지연 및 보간, 체커보드 렌즈 보정과 회전축 오프셋을 추가했습니다. README의 Orbit Studio 카메라 선택 절 참고. 실기에서 고정 줌·수동 초점으로 우선 검증하세요.
 
 - `codex/canon-reconstruct`의 FreeD UDP, 대응점 보정, 후면 MoGe-2 보정, 통합 GLB 및 UE 카메라 경로를 README의 Canon 후면 통합 절에 정리했습니다. 합성 장면 검증을 마쳤고 실기 Canon은 미검증입니다.
@@ -114,6 +116,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/mixed-fps · 혼합 FPS와 UE 동기 미리보기
+- 전체 회귀 테스트 Python 295개, Node 21개 통과.
+- bt/frame_sync.py와 bt/canon.py가 SDK·PTS 시각을 매핑하고 후면 최근접 프레임을 선택합니다. tools/canon_feed.py의 파이프 헤더가 <ddI로 바뀌어 두 모듈을 같이 배포해야 합니다. bt/ue_live.py와 unreal/orbit_live.py는 선택형 로컬 TCP JPEG 미리보기입니다. UE에서 자동으로 씬을 수정하지 않습니다.
+- ~/BulletTime/SyncUE2/rates7.json은 7가지 10분 모의 결과, test.json은 실제 UE 5.8에서 30/59.94 합성 스트림을 받아 렌더 타깃 중심 픽셀 30쌍을 읽은 결과입니다. 59.94fps 파일로 OpenCV 수신 291장 확인. 명령줄은 README 참고. 실기 RTSP, 실제 노출 시차, 장시간 UE 처리량은 미검증입니다.
+- 다음 단계는 고정 줌, 공통 LED, 유선망에서 30/59.94와 60/59.94의 실제 시차·재사용·누락·GPU 처리량을 측정하는 것입니다. 싱크 카드 추가만으로 ZED 2i 노출 동기화는 불가합니다.
 
 ### Codex · codex/camera-profiles · 카메라 구성과 렌즈 보정
 - bt/camera_profiles.py에 LIVE와 저장 테이크 출력 정책을 분리했습니다. 후면 파일이 없는 정지점은 듀얼 자동 출력을 건너뜁니다. bt/freed.py는 한 ID를 고정하고 렌즈 상태 전환 시 보간을 중지합니다.

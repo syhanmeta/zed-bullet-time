@@ -279,14 +279,14 @@ def command_for_line(line: str) -> str:
 class Tick(object):
     """One grab tick: per-camera RGB uint8 + depth uint16 mm + timestamps (+ world bodies)."""
 
-    __slots__ = ("rgb", "depth_mm", "ts_ms", "bodies", "received")
+    __slots__ = ("rgb", "depth_mm", "ts_ms", "bodies", "received", "sync_time")
 
     def __init__(self, rgb: List[np.ndarray], depth_mm: List[np.ndarray], ts_ms: List[float],
                  bodies: Optional[List[Dict[str, Any]]] = None):
         self.rgb = rgb
         self.depth_mm = depth_mm
         self.ts_ms = ts_ms
-        self.received = time.monotonic()
+        self.received = self.sync_time = time.monotonic()
         self.bodies = bodies
 
     @property
@@ -1935,7 +1935,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
             from .canon import save_pair
             try:
                 # Include positive transport lag without waiting on the ZED grab loop.
-                wait = ticks[-1].received+hybrid.cfg["delay"]/1000-time.monotonic()
+                wait = ticks[-1].sync_time+lookahead(hybrid.cfg)-time.monotonic()
                 if wait>0:
                     time.sleep(wait)
                 rear.extend(row for row in hybrid.snapshot() if not rear or row[0]>rear[-1][0])
@@ -1947,6 +1947,8 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
         if feed:
             print("@saved " + root.name, flush=True)
 
+    from .frame_sync import MediaClock,lookahead
+    sync_clock = MediaClock()
     hybrid = None
     feed = None
     if getattr(args, "live_monitor", False):
@@ -2009,6 +2011,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                         continue
                     fails = 0
                 if not guard.should_drop(tick):
+                    tick.sync_time = sync_clock.map(tick.received,tick.ts_ms[0]/1000)
                     ring.push(tick)
                     for _, frames, _ in pending_events:
                         frames.append(tick)

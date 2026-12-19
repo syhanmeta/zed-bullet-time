@@ -109,7 +109,7 @@ class Console:
             args = ["mock","--width","320","--height","180","--out",str(path),"--frames",str(30*seconds),"--cameras","4" if self.rig.get() else "1"]
         else:
             args = ["capture","--out",str(path),"--resolution",self.resolution.get(),
-                    "--fps","15" if self.resolution.get() in ("HD2K","VGA") else "30"]
+                    "--fps",self.camera_fps.get()]
             if self.rig.get():
                 if not Path(self.calib.get()).is_file():
                     self.status.set("멀티 ZED 촬영에는 ZED360 JSON 파일이 필요합니다.")
@@ -216,6 +216,12 @@ class Console:
         self.append("저장 완료 · " + name)
         if self.monitor:
             self.monitor.message.configure(text="저장 완료 · " + path.name)
+        if (path/"canon/sync.json").is_file():
+            try:
+                stats = json.loads((path/"canon/sync.json").read_text(encoding="utf8"))
+                self.append("ZED {zed_fps} / Canon {canon_fps} fps · 매칭 {matched} · 재사용 {reused} · 누락 {missing} · P95 {skew_p95_ms} ms".format(**stats))
+            except (OSError,ValueError,TypeError,KeyError):
+                self.append("동기화 통계를 읽을 수 없습니다.")
         capture = take.extra["capture"]
         output = capture.get("director",{}).get("output","web" if self.ui.auto.get() else "save")
         if output in ("hybrid","dual-ue"):
@@ -259,6 +265,8 @@ class Console:
         self.ui.pause()
         self.append("> bt " + subprocess.list2cmdline(args))
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        if replay and self.ue_preview.get():
+            env["BT_UE_PREVIEW"] = "1"
         if replay and self.canon_config:
             env["BT_HYBRID_SESSION"] = json.dumps(self.canon_config)
         if args[0]=="highlight":

@@ -15,6 +15,7 @@ from urllib import request, parse
 
 from PIL import Image
 
+from .frame_sync import MediaClock,limit,rate
 from .director import focus
 from .director_worker import worker
 
@@ -105,17 +106,19 @@ def match_frames(stamps,frames,delay,tolerance):
 def save_pair(root,ticks,index,frames,config,telemetry=None):
     folder = root/"canon"
     folder.mkdir()
-    stamps = [tick.received for tick in ticks]
+    stamps = [getattr(tick,"sync_time",tick.received) for tick in ticks]
+    tolerance = limit(frames,config)
     rows = []
     saved = set()
-    for i,(j,error) in enumerate(match_frames(stamps,frames,config["delay"],config["tolerance"])):
+    for i,(j,error) in enumerate(match_frames(stamps,frames,config["delay"],tolerance)):
         name = None
+        reused = j in saved
         if j is not None:
             name = "%06d.jpg"%j
             if j not in saved:
                 (folder/name).write_bytes(frames[j][1])
                 saved.add(j)
-        rows.append(dict(frame=i,file=name,skew_ms=error,elapsed_ms=round((stamps[i]-stamps[0])*1000,3)))
+        rows.append(dict(frame=i,file=name,reused=reused,skew_ms=error,elapsed_ms=round((stamps[i]-stamps[0])*1000,3)))
     if telemetry:
         times = [stamp for stamp,_ in telemetry]
         for row in rows:
@@ -126,10 +129,14 @@ def save_pair(root,ticks,index,frames,config,telemetry=None):
             pose = sample_at(telemetry,times,t+config.get("freed_delay",0)/1000)
             if pose:
                 row["freed"] = pose
-    meta = dict(freed_delay_ms=config.get("freed_delay",0),
+    errors = sorted(abs(r["skew_ms"]) for r in rows if r["file"])
+    meta = dict(zed_fps=rate(stamps),canon_fps=rate([f[0] for f in frames]),
+                unique_rear=len(saved),reused=len(errors)-len(saved),missing=len(rows)-len(errors),
+                skew_p95_ms=errors[math.ceil(.95*len(errors))-1] if errors else None,
+                requested_tolerance_ms=config["tolerance"],freed_delay_ms=config.get("freed_delay",0),
                 freed_matched=sum("freed" in r for r in rows),source="RTSP" if config["source"].lower().startswith("rtsp://") else "simulation",
-                basis="host monotonic receive time",delay_ms=config["delay"],
-                tolerance_ms=config["tolerance"],event_frame=index,event_matched=bool(rows[index]["file"]),
+                basis="media timestamps mapped to monotonic receive clock, arrival fallback",delay_ms=config["delay"],
+                tolerance_ms=tolerance,event_frame=index,event_matched=bool(rows[index]["file"]),
                 matched=sum(bool(r["file"]) for r in rows),frames=rows,
                 mount={k:config[k] for k in ("x","y","z","yaw")})
     pending = folder/"pending.json"
@@ -171,11 +178,13 @@ class Hybrid:
                                           stderr=subprocess.DEVNULL)
                 proc.stdin.write((self.cfg["source"]+"\n").encode("utf8"))
                 proc.stdin.close()
+                clock = MediaClock()
                 while not self.stop.is_set():
-                    head = proc.stdout.read(12)
-                    if len(head)!=12:
+                    head = proc.stdout.read(20)
+                    if len(head)!=20:
                         break
-                    stamp,size = struct.unpack("<dI",head)
+                    arrival,pts,size = struct.unpack("<ddI",head)
+                    stamp = clock.map(arrival,pts)
                     if not 0<size<=12_000_000:
                         break
                     data = proc.stdout.read(size)
@@ -205,11 +214,20 @@ class Hybrid:
             self.state = "retry"
             self.stop.wait(1)
 
-    def metadata(self):
+    def metadata(self,stamp=None):
         pic = self.preview
         age = time.monotonic()-pic[0] if pic else 999
         aim = self.aim
-        return dict(image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
+        with self.lock:
+            frames = list(self.frames)
+        recent = frames[-121:]
+        window = limit(recent,self.cfg)
+        error = None
+        if stamp is not None:
+            idx,delta = next(match_frames([stamp],frames,self.cfg["delay"],window))
+            if idx is not None:
+                error = delta
+        return dict(skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
                     target=aim[1] if aim and time.monotonic()-aim[0]<.5 else None,
                     control=self.control,armed=self.armed,
                     freed=self.freed.latest() if self.freed else None,
