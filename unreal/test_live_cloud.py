@@ -15,6 +15,8 @@ stage_view = os.getenv("ORBIT_STAGE_VIEW")
 if stage_view:
     unreal.EditorLoadingAndSavingUtils.new_blank_map(False)
     sys.argv.append(stage_view)
+    if os.getenv("ORBIT_SPATIAL"):
+        sys.argv.extend(["1.4","spatial"])
 runpy.run_path(str(Path(__file__).with_name("concert_cloud.py")))
 started = time.monotonic()
 results = []
@@ -28,7 +30,16 @@ def measure(delta):
                             visible=live.cloud.get_num_visible_points(),elapsed=elapsed))
         if stage_view:
             location,_ = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_level_viewport_camera_info()
+            if live.listener:
+                results[-1]["blocks"] = live.listener.blocks
+                results[-1]["gain"] = live.listener.level
+                results[-1]["age"] = time.monotonic()-live.listener.origin-live.meta["t"] if live.listener.origin else 0
             results[-1]["eye"] = [location.x,location.y,location.z]
+        if live.listener and stage_view=="front" and len(results) in (12,18):
+            viewport = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+            eye,rot = viewport.get_level_viewport_camera_info()
+            rot.yaw = -65 if len(results)==12 else -115
+            viewport.set_level_viewport_camera_info(eye,rot)
         if stage_view and len(results) in (8,24,40,56):
             view = {8:"front",24:"wing",40:"back",56:"balcony"}[len(results)]
             if stage_view!="orbit":

@@ -115,9 +115,11 @@ def members(bodies,pivot,heights=None):
     return positions
 
 
-def scan(root,out,detail=False):
+def scan(root,out,detail=False,people=False):
     take = Take.load(root)
     cameras = take.cameras
+    if people and not take.body_info:
+        raise ValueError("인물 분리에는 신체 추적을 포함한 테이크가 필요합니다.")
     pivot = np.array(take.pivot,dtype=float)
     if not cameras or not take.frame_count or not np.isfinite(pivot).all() or take.fps<=0:
         raise ValueError("유효한 무대 테이크를 선택하세요.")
@@ -129,12 +131,16 @@ def scan(root,out,detail=False):
     frames = []
     valid = 0
     for pos,i in enumerate(range(0,take.frame_count,step)):
-        positions = members(take.read_bodies(i),pivot)
+        bodies = take.read_bodies(i)
+        positions = members(bodies,pivot)
         parts = []
         for camera in cameras:
             parts.append(cloud(camera,pivot,width,take.read_depth_m(camera.id,i),take.read_rgb(camera.id,i),
                                detail,positions.values()))
         data = b"".join(parts)
+        if people:
+            from .performer import isolate
+            data = isolate(data,bodies,pivot,take.body_info.get("bones"))
         valid += bool(data)
         (out/f"{pos}.bin").write_bytes(data)
         frames.append(i)
@@ -143,7 +149,7 @@ def scan(root,out,detail=False):
     if not valid:
         raise ValueError("사용 가능한 깊이가 없습니다.")
     info = dict(count=len(frames),fps=take.fps/step,duration=take.frame_count/take.fps,
-                tracks=tracks,valid=valid,demo=False,detail=detail,**geometry)
+                tracks=tracks,valid=valid,demo=False,people=people,detail=detail,**geometry)
     (out/"stage.json").write_text(json.dumps(info,allow_nan=False),encoding="utf8")
     print(f"{valid}/{len(frames)} frames, {len(cameras)} cameras, {len(tracks)} tracks")
 
@@ -153,7 +159,8 @@ def register(subparsers):
     p.add_argument("--take",type=Path,required=True)
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--detail",action="store_true")
-    p.set_defaults(func=lambda a:scan(a.take,a.out,a.detail) or 0)
+    p.add_argument("--people",action="store_true")
+    p.set_defaults(func=lambda a:scan(a.take,a.out,a.detail,a.people) or 0)
 
 
 class Room:

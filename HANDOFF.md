@@ -5,7 +5,9 @@
 
 ## 현재 상태
 
-- `codex/live-audio`에서 실시간 웹 관객 음향을 추가했습니다. 기본값은 꺼짐이며 테스트 음악이나 Windows DirectShow 입력을 선택합니다. UE는 실시간 3D만 수신합니다. README의 웹 관객 실시간 음향 절 참고.
+- `codex/concert-production`에서 ZED AI 신체 추적을 활용한 3D 인물 분리, 웹 관객별 로컬 녹화, UE 뷰포트 기반 스테레오 공간 음향을 추가했습니다. README의 AI 인물 분리와 관객 카메라 녹화 및 UE 5.8 가상 공연장 절 참고.
+
+- `codex/live-audio`에서 실시간 웹 관객 음향을 추가했습니다. 기본값은 꺼짐이며 테스트 음악이나 Windows DirectShow 입력을 선택합니다. 현재 UE 음향은 별도 선택 가능합니다. README의 웹 관객 실시간 음향 절 참고.
 
 - `codex/ue-concert-stage`에서 UE 5.8 실시간 수신기에 임시 LED 공연장, 공연자 영역, 시작 시점과 자동 회전을 추가했습니다. README의 UE 5.8 가상 공연장 절 참고. 기존 전체 장면도 선택할 수 있습니다.
 
@@ -92,6 +94,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- 실사 BODY_18에서 손가락과 의상 잘림, 추적 손실과 복귀, 무선 관객의 2분 녹화, UE 카메라 이동과 출력 장치의 실제 음향 지연을 확인하세요. UE Audio Mixer 연동은 별도 작업입니다.
+
 - 실제 ZED와 믹서 입력을 연결해 손뼉 동기와 장시간 드리프트, 장치 분리 후 복구를 확인하세요. 현재 장치 재연결은 송출 재시작이 필요합니다.
 
 - 실사에서 무대 원점과 바닥 높이를 확인하고, 필요하면 자동 바닥 추정과 인물 분리를 추가하세요. UE 에디터의 로컬 뷰포트만 지원하며 관객별 UE 스트리밍은 미구현입니다.
@@ -134,6 +138,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/concert-production · 인물 분리, 관객 녹화, UE 공간 음향
+- bt/performer.py에서 뼈와 관절 주위의 점을 송출 전에 선택합니다. 미추적 시 빈 패킷을 전송합니다. ring4 고밀도 합성 스캔 30/30 프레임 성공. 실사 입력은 미검증입니다.
+- Chrome 두 관객으로 tools/live_browser.cjs URL 출력폴더 --audio --record 실행. ~/BulletTime/OrbitProduction02/MyView.webm을 수신하고 MP4로 별도 변환했습니다. 약 3초간 카메라 전환과 음향을 테스트했습니다.
+- UE 5.8의 unreal/test_live_cloud.py에 ORBIT_STAGE_VIEW=front, ORBIT_SPATIAL=1 사용. ~/BulletTime/ConcertUE06/frames.json에서 72프레임과 64개 음향 블록, 영상 나이 중앙값 466ms, 좌우 게인 0.74/0.47 → 0.47/0.74, 원래 카메라 복원과 임시 액터 정리를 확인했습니다. Windows WinMM을 쓰며 UE 엔진 믹서 및 현장 청취 검증은 별개입니다.
+- 전체 Python 312개, Node 21개 통과. CR-N300 내장 자동 추적 제어는 기존 ZED 기반 XC 모터 제어와 구분해야 합니다. 이 변경에는 Canon 제어 수정이 없습니다.
 
 ### Codex · codex/live-audio · 실시간 웹 음향
 - bt/live_sound.py는 80ms PCM 블록 최대 8개를 메모리에 보관합니다. sound/마지막번호 응답은 little-endian uint32 순번, float64 공연 시각, int16 모노 샘플로 구성됩니다. viewer/concert.js는 Web Audio 시계가 움직인 뒤 연속 재생을 예약합니다.

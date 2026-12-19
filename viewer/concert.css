@@ -47,3 +47,8 @@ footer{font-size:13px;margin-top:18px}
 #compose{border-radius:20px;padding:7px 12px;background:#252336}
 #compose[aria-pressed=true]{color:#150e1a;background:var(--pink);font-weight:700}
 #radius{vertical-align:middle;accent-color:var(--pink);width:clamp(74px,14vw,165px)}
+
+#capture{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0;color:#c4bbd3;font-size:13px}
+#capture button{border:1px solid #733552;border-radius:24px;padding:8px 14px;color:#ff84ae;font-weight:600}
+#capture button[aria-pressed=true]{background:#ff6096;color:#170819}
+#capture a{color:#ff91b8}

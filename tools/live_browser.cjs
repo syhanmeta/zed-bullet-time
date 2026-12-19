@@ -57,6 +57,19 @@ const [url,dir]=process.argv.slice(2);
     console.log(stats);
     assert(stats.age>=.418&&stats.age<.75&&stats.power>0&&stats.gaps<3);
    }
+   if(process.argv.includes("--record")){
+    await a.locator("#record").click();
+    assert.equal(await b.locator("#record").getAttribute("aria-pressed"),"false");
+    await a.keyboard.press("2");
+    await a.waitForTimeout(1200);
+    await a.keyboard.press("3");
+    await a.waitForTimeout(1700);
+    const download=a.waitForEvent("download");
+    await a.locator("#record").click();
+    const file=await download;
+    await file.saveAs(path.join(dir,"MyView"+path.extname(file.suggestedFilename())));
+    assert.match(await a.locator("#duration").textContent(),/음향 포함/);
+   }
    await a.locator("#sound").click();
    await a.waitForFunction(()=>Number(document.querySelector("#view").dataset.age)<.3);
    assert.equal(await b.locator("#sound").getAttribute("aria-pressed"),"true");

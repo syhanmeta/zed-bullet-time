@@ -32,7 +32,71 @@ async function main(){
  }
  await sync();
  const sound=$("sound");
- let audio,buffer,playing,anchor=0;
+ let audio,buffer,playing,anchor=0,mix;
+ function route(source){
+  source.connect(audio.destination);
+  if(audio.createMediaStreamDestination){
+   mix??=audio.createMediaStreamDestination();
+   source.connect(mix);
+  }
+ }
+ const record=$("record"),duration=$("duration"),save=$("save");
+ let recorder,recordTimer,downloadURL;
+ function finish(){
+  if(recorder?.state==="recording"){
+   record.disabled=true;
+   recorder.stop();
+  }
+ }
+ if(!canvas.captureStream||!window.MediaRecorder){
+  record.disabled=true;duration.textContent="이 브라우저는 녹화를 지원하지 않습니다.";
+ }
+ record.onclick=()=>{
+  if(recorder){finish();return}
+  let stream;
+  try{
+   if(sound.disabled&&!sound.hidden)throw Error("audio loading");
+   stream=canvas.captureStream(30);
+   const hasSound=Boolean(mix&&(playing||listener));
+   if(hasSound)stream.addTrack(mix.stream.getAudioTracks()[0].clone());
+   const types=hasSound?["video/webm;codecs=vp8,opus","video/webm","video/mp4"]:["video/webm;codecs=vp8","video/webm","video/mp4"];
+   const mimeType=types.find(t=>MediaRecorder.isTypeSupported(t));
+   if(!mimeType)throw Error("codec");
+   recorder=new MediaRecorder(stream,{mimeType,videoBitsPerSecond:6000000});
+   const chunks=[],start=now();
+   let failed=false;
+   recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+   recorder.onerror=()=>{failed=true};
+   recorder.onstop=()=>{
+    clearInterval(recordTimer);
+    stream.getTracks().forEach(t=>t.stop());
+    record.disabled=closed;sound.disabled=closed;recorder=null;
+    record.setAttribute("aria-pressed","false");
+    record.textContent="● 내 시점 녹화";
+    if(failed||!chunks.length){duration.textContent="녹화 실패 · 저장 공간을 확인하세요";return}
+    if(downloadURL)URL.revokeObjectURL(downloadURL);
+    downloadURL=URL.createObjectURL(new Blob(chunks,{type:mimeType}));
+    save.href=downloadURL;
+    save.download="Orbit-"+new Date().toISOString().replace(/[:.]/g,"-")+(mimeType.includes("mp4")?".mp4":".webm");
+    save.hidden=false;save.click();
+    duration.textContent="녹화 완료 · "+(hasSound?"음향 포함":"영상만");
+   };
+   recorder.start(1000);
+   sound.disabled=true;
+   record.setAttribute("aria-pressed","true");
+   record.textContent="■ 녹화 종료";
+   function elapsed(){
+    const t=Math.floor(now()-start);
+    duration.textContent=Math.floor(t/60)+":"+String(t%60).padStart(2,"0")+(hasSound?" · 음향 포함":" · 영상만");
+    if(t>=120)finish();
+   }
+   elapsed();recordTimer=setInterval(elapsed,250);
+  }catch{
+   stream?.getTracks().forEach(t=>t.stop());recorder=null;
+   duration.textContent="녹화를 시작할 수 없습니다.";
+  }
+ };
+ window.addEventListener("pagehide",finish);
  const latency=.42,scheduled=new Set(),frames=[];
  let listener=null;
  sound.hidden=!stage.audio&&!stage.pcmRate;
@@ -67,7 +131,7 @@ async function main(){
     const skip=Math.max(0,current+.005-start);
     if(skip>=clip.duration||start-current>1)continue;
     const source=audio.createBufferSource();
-    source.buffer=clip;source.connect(audio.destination);
+    source.buffer=clip;route(source);
     scheduled.add(source);
     source.onended=()=>{scheduled.delete(source);source.disconnect()};
     source.start(start+skip,skip);
@@ -97,7 +161,7 @@ async function main(){
   anchor=elapsed-start;
   playing=audio.createBufferSource();
   playing.buffer=buffer; playing.loop=true;
-  playing.connect(audio.destination);
+  route(playing);
   playing.start(start,elapsed%stage.duration);
   sound.textContent="Ⅱ 소리 끄기";
   sound.setAttribute("aria-pressed","true");
@@ -144,7 +208,7 @@ async function main(){
   }
   catch{
    if(++failed>=2){
-    closed=true;silence();sound.disabled=true;clearInterval(timer);$("room").textContent="연결 종료";
+    closed=true;finish();record.disabled=true;silence();sound.disabled=true;clearInterval(timer);$("room").textContent="연결 종료";
     msg.textContent="관람방이 종료되었거나 연결이 끊겼습니다.";
     canvas.width=1;
    }
@@ -301,7 +365,7 @@ async function main(){
     shown=frame=meta.seq;
     canvas.dataset.sequence=String(shown);
     canvas.dataset.age=String(now()+offset-meta.t);
-    msg.textContent=points.length?"":"깊이 신호 대기 중";
+    msg.textContent=points.length?"":stage.people?"인물 추적 대기 중":"깊이 신호 대기 중";
     $("room").textContent=meta.points.toLocaleString()+" points · "+Math.round(meta.ms)+" ms 변환";
    }
    if(now()-received>1.2){

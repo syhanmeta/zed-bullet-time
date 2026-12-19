@@ -21,7 +21,7 @@ class Concert:
         self.broadcasting = self.stopping = False
         self.room = self.folder = self.workspace = self.music = None
         self.track_name = ""
-        self.surround = False
+        self.surround = self.ue_audio = False
         self.keys = []
         self.page = frame(app.root)
         header = frame(self.page)
@@ -42,6 +42,10 @@ class Concert:
         self.detail_toggle = tk.Checkbutton(options,text="인물 고밀도 · 스캔 / 송출",variable=self.enhance,
                                             bg=WHITE,fg=INK,selectcolor=DARK,activebackground=WHITE,activeforeground=PINK)
         self.detail_toggle.pack(side="right")
+        self.people = tk.BooleanVar(self.page,value=False)
+        self.people_toggle = tk.Checkbutton(options,text="AI 인물 분리",variable=self.people,
+                                            bg=WHITE,fg=INK,selectcolor=DARK)
+        self.people_toggle.pack(side="right")
         row = frame(left)
         row.pack(fill="x",pady=12)
         self.source = ttk.Combobox(row,state="readonly",width=24)
@@ -102,7 +106,7 @@ class Concert:
         self.live.configure(text="UE 수신 명령 복사" if self.broadcasting else "실시간 3D 송출",
                             state="normal" if (self.broadcasting and self.link.get() and not self.stopping)
                             or (not busy and not self.room) else "disabled")
-        for b in (self.pick,self.capture,self.sample,self.scan_button,self.detail_toggle):
+        for b in (self.pick,self.capture,self.sample,self.scan_button,self.detail_toggle,self.people_toggle):
             b.configure(state="disabled" if busy or self.room else "normal")
         if self.source.current()<0:
             self.scan_button.configure(state="disabled")
@@ -205,7 +209,7 @@ class Concert:
             self.ready.configure(text=f"{Path(key).name}  ·  {angle}\n유효 {info['valid']}/{info['count']} 프레임  ·  추적 {len(info['tracks'])}명")
             self.controls()
         self.app.start(["concert","--take",str(self.app.library/key),"--out",str(folder)]+
-                       (["--detail"] if self.enhance.get() else []),done)
+                       (["--detail"] if self.enhance.get() else [])+(["--people"] if self.people.get() else []),done)
 
     def release(self):
         if self.workspace:
@@ -318,9 +322,15 @@ class Concert:
             state="disabled" if views[choice.get()]=="raw" else "normal"))
         label(panel,"빈 레벨의 원점에 임시 무대를 만듭니다.\n수동 시점은 우클릭 + WASD · 같은 명령으로 종료"+
               ("" if self.surround else "\n단방향 입력은 뒤쪽 정보가 없습니다."),10,color=MUTED).pack(anchor="w",pady=14)
+        spatial = tk.BooleanVar(win,value=False)
+        if self.ue_audio:
+            tk.Checkbutton(panel,text="UE 공간 음향 · Windows 스테레오",variable=spatial,
+                           bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w",pady=6)
         def copy():
             script = Path(__file__).resolve().parents[1]/"unreal/concert_cloud.py"
             command = f'py "{script.as_posix()}" "{url}" {views[choice.get()]} {radius.get():.1f}'
+            if spatial.get():
+                command += " spatial"
             win.destroy()
             if self.broadcasting and url==self.link.get():
                 self.page.clipboard_clear()
@@ -342,10 +352,11 @@ class Concert:
         label(panel,"접속 범위   ·   "+self.host.get(),10,True).pack(fill="x",pady=8)
         label(panel,"송출을 시작하면 관객에게 3D 무대가 전달됩니다.\n입력 장치를 선택하면 관람방에 소리가 송출됩니다.",
               10,color=MUTED).pack(fill="x")
-        track = tk.BooleanVar(value=False)
+        track = tk.BooleanVar(value=self.people.get())
         tk.Checkbutton(panel,text="ZED 신체 추적 · 멤버 팔로우",variable=track,
+                       state="disabled" if self.people.get() else "normal",
                        bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w",pady=(14,5))
-        label(panel,"웹 관객 음향",10,True).pack(anchor="w",pady=(8,3))
+        label(panel,"공연 음향",10,True).pack(anchor="w",pady=(8,3))
         inputs = ttk.Combobox(panel,values=["소리 없음","테스트 음악"],state="readonly")
         inputs.pack(fill="x")
         inputs.current(0)
@@ -360,7 +371,7 @@ class Concert:
             except (OSError,subprocess.SubprocessError):
                 status.configure(text="장치 검색 실패 · FFmpeg 설치를 확인하세요")
         button(panel,"Windows 입력 장치 찾기",discover,DARK,INK).pack(fill="x",pady=4)
-        status = label(panel,"음향은 웹 관객에게만 전달됩니다.",10,color=MUTED)
+        status = label(panel,"UE 수신 설정에서 공간 음향도 선택할 수 있습니다.",10,color=MUTED)
         status.pack(anchor="w")
         delay = tk.Scale(panel,from_=-150,to=150,resolution=10,orient="horizontal",
                          label="소리 지연 (ms)",bg=WHITE,fg=INK,highlightthickness=0)
@@ -387,6 +398,8 @@ class Concert:
         host = "127.0.0.1" if self.host.current()==0 else self.host.get()
         args = ["concert-live","--host",host,"--title="+self.title.get()]
         args.extend(audio_args)
+        if self.people.get():
+            args.append("--people")
         if self.enhance.get():
             args += ["--detail"]
         if key:
@@ -403,6 +416,7 @@ class Concert:
         if not self.broadcasting or self.stopping: return
         if info["kind"]=="ready":
             self.surround = info.get("surround",False)
+            self.ue_audio = info.get("audio",False)
             self.link.set(info["url"])
             self.state.configure(text="●   "+("리허설" if info["source"]=="rehearsal" else "ZED LIVE"))
             self.controls()

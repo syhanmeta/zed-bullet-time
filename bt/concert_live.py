@@ -16,10 +16,11 @@ from .concert import Room,cloud,layout,members
 
 
 class LiveStage:
-    def __init__(self,cameras,pivot,source,detail=False):
+    def __init__(self,cameras,pivot,source,detail=False,people=False,bones=None):
         self.pivot = np.asarray(pivot,float)
         self.cameras = cameras
-        self.stage = dict(live=True,detail=detail,source=source,demo=False,tracks={},duration=1,count=0,
+        self.bones = bones
+        self.stage = dict(people=people,live=True,detail=detail,source=source,demo=False,tracks={},duration=1,count=0,
                           **layout(cameras,self.pivot))
         self.cv = threading.Condition()
         self.sound = None
@@ -36,6 +37,9 @@ class LiveStage:
         tracks = members(bodies,self.pivot,heights)
         data = b"".join(cloud(c,self.pivot,width,d,rgb,self.stage["detail"],tracks.values())
                         for c,d,rgb in zip(self.cameras,depths,images))
+        if self.stage["people"]:
+            from .performer import isolate
+            data = isolate(data,bodies,self.pivot,self.bones)
         now = time.monotonic()
         delay = round(1000*(now-stamp),2)
         with self.cv:
@@ -86,20 +90,22 @@ class Broadcast:
                 break
         self.stop.set()
 
-    def start(self,cameras,pivot,source):
-        self.live = LiveStage(cameras,pivot,source,self.args.detail)
+    def start(self,cameras,pivot,source,bones=None):
+        self.live = LiveStage(cameras,pivot,source,self.args.detail,self.args.people,bones)
         if self.args.test_audio or self.args.audio_device:
             from .live_sound import LiveSound,RATE
             self.live.sound = LiveSound(self.live.started,self.args.audio_device,self.args.audio_offset)
             self.live.stage["pcmRate"] = RATE
         self.room = Room(None,self.args.title,self.args.host,live=self.live)
-        event("ready",url=self.room.url,source=source,surround=self.live.stage["surround"])
+        event("ready",url=self.room.url,source=source,surround=self.live.stage["surround"],audio=bool(self.live.sound))
 
     def rehearsal(self):
         take = Take.load(self.args.take)
         if not take.frame_count or not math.isfinite(take.fps) or take.fps<=0:
             raise ValueError("invalid take timing")
-        self.start(take.cameras,take.pivot,"rehearsal")
+        if self.args.people and not take.body_info:
+            raise ValueError("인물 분리에는 신체 추적을 포함한 테이크가 필요합니다.")
+        self.start(take.cameras,take.pivot,"rehearsal",(take.body_info or {}).get("bones"))
         period = 1/min(take.fps,15.)
         deadline = self.live.started
         while not self.stop.wait(max(0,deadline-time.monotonic())):
@@ -134,7 +140,8 @@ class Broadcast:
             depths = [decode_depth(d) for d in tick.depth_mm]
             if self.room is None:
                 pivot = estimate_pivot(cameras,depths,[None]*len(cameras))
-                self.start(cameras,pivot,"zed")
+                from .capture_zed import body_layout
+                self.start(cameras,pivot,"zed",body_layout(sl,"BODY_18")[0] if self.args.people else None)
             self.live.publish(tick.rgb,depths,tick.bodies,tick.received)
         return 0
 
@@ -152,7 +159,7 @@ class Broadcast:
             zed.register(parser.add_subparsers())
             with tempfile.TemporaryDirectory(prefix="orbit-live-") as folder:
                 args = parser.parse_args(["capture","--out",folder,"--resolution","HD720",
-                                          "--fps","30","--body","BODY_18" if self.args.track else "none"])
+                                          "--fps","30","--body","BODY_18" if self.args.track or self.args.people else "none"])
                 args.concert_callback = self.camera
                 return zed.run(args,sl)
         finally:
@@ -170,6 +177,7 @@ def register(subparsers):
     source.add_argument("--test-audio",action="store_true",help="Broadcast the generated demo loop")
     source.add_argument("--audio-device",help="FFmpeg DirectShow audio input name")
     p.add_argument("--audio-offset",type=int,default=0,metavar="MS",help="Audio delay, -150 to 150 ms")
+    p.add_argument("--people",action="store_true")
     p.add_argument("--track",action="store_true")
     p.add_argument("--title",default="Orbit Live")
     p.add_argument("--host",default="127.0.0.1")

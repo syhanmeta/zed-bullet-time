@@ -18,13 +18,16 @@ import unreal
 stage = runpy.run_path(str(Path(__file__).with_name("concert_stage.py")))
 
 
+sound = runpy.run_path(str(Path(__file__).with_name("concert_audio.py")))
+
+
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self,*args):
         return None
 
 
 class LiveCloud:
-    def __init__(self,url,view="raw",radius=1.4):
+    def __init__(self,url,view="raw",radius=1.4,spatial=False):
         if (view not in ("raw","orbit") and view not in stage["VIEWS"]) or not .4<=radius<=4:
             raise ValueError("Invalid stage view or radius")
         self.view,self.radius = view,radius
@@ -34,12 +37,16 @@ class LiveCloud:
             raise ValueError("Expected a local Orbit Studio room")
         self.url = url.rstrip("/")+"/live/"
         self.stop = threading.Event()
-        self.queue = deque(maxlen=1)
+        self.queue = deque(maxlen=16 if spatial else 1)
+        self.listener = None
         self.frames = 0
         self.meta = {}
         self.actor = None
         self.cloud = unreal.LidarPointCloud()
         self.cloud.set_optimized_for_dynamic_data(True)
+        if spatial:
+            self.listener = sound["Listener"](request.build_opener(request.ProxyHandler({}),NoRedirect()),
+                                               url.rstrip("/")+"/")
         self.last = time.monotonic()
         self.handle = unreal.register_slate_post_tick_callback(self.tick)
         threading.Thread(target=self.reader,daemon=True).start()
@@ -107,6 +114,17 @@ class LiveCloud:
             if self.view=="orbit" and self.actor:
                 self.angle += math.tau*min(dt,.25)/12
                 self.place((340*math.sin(self.angle),340*math.cos(self.angle),22))
+            if self.listener:
+                if self.listener.error:
+                    unreal.log_warning("Orbit audio: "+self.listener.error)
+                    self.listener.close()
+                    self.listener = None
+                else:
+                    pos,rot = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_level_viewport_camera_info()
+                    yaw = math.radians(rot.yaw)
+                    center = next(iter(self.meta.get("tracks",{}).values()),[0,0,0])
+                    self.listener.level = sound["gains"]((pos.x,pos.y,pos.z),(-math.sin(yaw),math.cos(yaw),0),
+                        (center[0]*100,center[2]*100,120+center[1]*100))
             if not self.queue:
                 if time.monotonic()-self.last>4:
                     unreal.log_warning("Orbit live input stopped")
@@ -114,7 +132,17 @@ class LiveCloud:
                 elif self.actor and time.monotonic()-self.last>1:
                     self.actor.set_is_temporarily_hidden_in_editor(True)
                 return
-            meta,raw = self.queue.pop()
+            if self.listener and self.listener.origin is not None:
+                due = time.monotonic()-self.listener.origin-self.listener.delay
+                if self.queue[0][0]["t"]>due:
+                    return
+                meta,raw = self.queue.popleft()
+                while self.queue and self.queue[0][0]["t"]<=due:
+                    meta,raw = self.queue.popleft()
+            else:
+                meta,raw = self.queue.pop()
+                while self.queue and self.queue[0][0]["seq"]<=meta["seq"]:
+                    self.queue.popleft()
             if self.actor is None:
                 subsystem = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
                 self.actor = subsystem.spawn_actor_from_class(unreal.LidarPointCloudActor,
@@ -154,6 +182,8 @@ class LiveCloud:
         if self.stop.is_set():
             return
         self.stop.set()
+        if self.listener:
+            self.listener.close()
         unreal.unregister_slate_post_tick_callback(self.handle)
         for actor in (self.actor,self.scenery):
             if actor and unreal.SystemLibrary.is_valid(actor):
@@ -169,6 +199,7 @@ if getattr(builtins,"orbit_cloud",None) and not builtins.orbit_cloud.stop.is_set
     unreal.log("Orbit cloud disconnected")
 elif len(sys.argv)>1:
     builtins.orbit_cloud = LiveCloud(sys.argv[1],sys.argv[2] if len(sys.argv)>2 else "raw",
-                                     float(sys.argv[3]) if len(sys.argv)>3 else 1.4)
+                                     float(sys.argv[3]) if len(sys.argv)>3 else 1.4,
+                                     len(sys.argv)>4 and sys.argv[4]=="spatial")
 else:
     unreal.log_warning("Use the UE command from Orbit Studio's live concert panel")

@@ -80,7 +80,9 @@ def test_operator_broadcast(zed,tmp_path,monkeypatch,tk_cleanup):
         assert pred(),app.log.get("1.0","end")[-500:]
     try:
         app.ui.switch(1)
-        ui.broadcast(None if zed else "demo",True)
+        if not zed:
+            ui.people.set(True)
+        ui.broadcast(None if zed else "demo",True,[] if zed else ["--test-audio"])
         wait(lambda:bool(urls) or app.proc is None)
         assert urls==[ui.link.get()]
         info = json.loads(get(urls[0]+"stage.json"))
@@ -95,8 +97,11 @@ def test_operator_broadcast(zed,tmp_path,monkeypatch,tk_cleanup):
         widgets = window.winfo_children()[0].winfo_children()
         choice = next(w for w in widgets if w.winfo_class()=="TCombobox")
         assert len(choice["values"])==(3 if zed else 6)
+        assert ui.ue_audio==info["people"]==bool(not zed)
+        if not zed:
+            next(w for w in widgets if w.winfo_class()=="Checkbutton").invoke()
         widgets[-1].invoke()
-        assert copied[0].endswith('"'+urls[0]+'" front 1.4')
+        assert copied[0].endswith('"'+urls[0]+'" front 1.4'+("" if zed else " spatial"))
         frame = unpack(get(urls[0]+"live/0"))
         assert frame["tracks"] and frame["points"]>0
         assert unpack(get(urls[0]+"live/"+str(frame["seq"])))["seq"]>frame["seq"]
