@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbit · 가상 콘서트</title>
+<link rel="stylesheet" href="concert.css">
+</head>
+<body>
+<main>
+<header><strong><i>◎</i> Orbit <span>Concert</span></strong><small id="room">관람방 연결 중</small></header>
+<h1 id="title">무대를 준비하고 있습니다</h1>
+<section id="screen">
+<canvas id="view" aria-label="가상 카메라 시점"></canvas>
+<div class="badge" id="mode">3D</div>
+<div id="angle" class="badge"></div>
+<canvas id="radar" width="300" height="186" aria-label="무대와 가상 카메라 위치"></canvas>
+<div id="zoom"><button id="minus" aria-label="축소">−</button><button id="reset">원위치</button><button id="plus" aria-label="확대">＋</button></div>
+<output id="message">무대에 입장 중…</output>
+<div id="bar"></div>
+</section>
+<div class="tools"><h2>내 카메라</h2><label>멤버 선택 <select id="member"></select></label></div>
+<nav id="shots">
+<button><canvas></canvas>객석 2층</button>
+<button class="active"><canvas></canvas>무대 정면</button>
+<button><canvas></canvas>무대 위</button>
+<button><canvas></canvas>멤버 팔로우</button>
+</nav>
+<footer><span id="help"></span><span>드래그로 회전 · 휠이나 두 손가락으로 확대</span></footer>
+</main>
+<script type="module" src="concert.js"></script>
+</body></html>

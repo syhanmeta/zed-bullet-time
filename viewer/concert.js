@@ -1,0 +1,152 @@
+import {renderer,member} from "./stage.js";
+
+const $=id=>document.getElementById(id),canvas=$("view"),msg=$("message");
+const shots=[...document.querySelectorAll("nav button")],select=$("member");
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const now=()=>performance.now()/1000;
+async function get(path){
+ const response=await fetch(path);
+ if(!response.ok)throw Error("공연에 연결할 수 없습니다.");
+ return response;
+}
+
+async function main(){
+ const stage=await (await get("stage.json")).json();
+ if(stage.demo)$("screen").classList.add("demo");
+ const display=renderer(canvas,stage.demo);
+ $("title").textContent=stage.title;
+ document.title=stage.title+" · Orbit Concert";
+ $("room").textContent="●  관람방 연결됨";
+ $("mode").textContent=stage.demo?"가상 무대 데모":"3D 리플레이";
+ $("help").textContent=(stage.surround?"360° 자유 회전":"정면 기준 좌우 25° · 후면 스캔 부족")+"  /  반복 재생";
+ const names=stage.demo?["Luna","Nova","Iris"]:Object.keys(stage.tracks);
+ names.forEach((name,i)=>select.add(new Option(stage.demo?name:"멤버 "+name,String(i))));
+ if(!names.length){
+  select.add(new Option("추적 정보 없음")); select.disabled=shots[3].disabled=true;
+ }else select.selectedIndex=stage.demo?1:0;
+ let offset=0,closed=false,failed=0;
+ async function sync(){
+  const before=now(),response=await get("clock"),clock=await response.json();
+  offset=clock.elapsed-(before+now())/2;
+ }
+ await sync();
+ const timer=setInterval(async()=>{
+  try{await sync();failed=0}
+  catch{
+   if(++failed>=2){
+    closed=true;clearInterval(timer);$("room").textContent="연결 종료";
+    msg.textContent="관람방이 종료되었거나 연결이 끊겼습니다.";
+    canvas.width=1;
+   }
+  }
+ },2000);
+ let index=1,az=0,el=0,radius=1,manual=false,focus=null;
+ const base=stage.radius, demo=stage.demo;
+ const yaw=v=>stage.surround?v:clamp(v,-25,25);
+ const elevation=v=>clamp(v,stage.surround?-15:stage.el-12,stage.surround?78:stage.el+14);
+ const presets=[[0,stage.surround?17:12,demo?2.1:1.3],[0,0,demo?.94:1],
+                [stage.surround?32:19,stage.surround?56:14,1.18],[0,3,demo?.62:.7]];
+ function set(i){
+  if(shots[i].disabled)return;
+  index=i;manual=false;
+  [az,el,radius]=presets[i];el=elevation(el+stage.el);
+  shots.forEach((b,j)=>b.classList.toggle("active",i===j));
+ }
+ set(1);
+ shots.forEach((b,i)=>b.onclick=()=>set(i));
+ select.onchange=()=>{focus=null;set(3)};
+ const zoom=k=>{radius=clamp(radius*k,.34,3);manual=true};
+ $("plus").onclick=()=>zoom(.84);
+ $("minus").onclick=()=>zoom(1.19);
+ $("reset").onclick=()=>set(index);
+ canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(clamp(e.deltaY,-200,200)*.0015))};
+ const pointers=new Map();
+ const distance=()=>{const [a,b]=pointers.values();return Math.hypot(a.x-b.x,a.y-b.y)};
+ canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,e)};
+ canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=e=>pointers.delete(e.pointerId);
+ canvas.onpointermove=e=>{
+  const prev=pointers.get(e.pointerId); if(!prev)return;
+  const d=pointers.size===2?distance():0;
+  pointers.set(e.pointerId,e);
+  if(d)zoom(d/Math.max(1,distance()));
+  else{az=yaw(az-(e.x-prev.x)*.35);el=elevation(el+(e.y-prev.y)*.2)}
+  manual=true;
+ };
+ window.onkeydown=e=>{
+  if(e.target===select)return;
+  if("1234".includes(e.key)&&e.key.length===1)set(+e.key-1);
+  if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
+   az=yaw(az+(e.key==="ArrowLeft"?-5:5));manual=true;
+  }
+ };
+ const radar=$("radar").getContext("2d");
+ function map(){
+  radar.clearRect(0,0,300,186);
+  radar.strokeStyle="#a998c7";radar.lineWidth=2;radar.setLineDash([5,6]);
+  radar.beginPath();radar.ellipse(150,93,118,65,0,0,Math.PI*2);radar.stroke();
+  radar.setLineDash([]);radar.fillStyle="#504763";radar.fillRect(99,77,102,32);
+  const dots=Math.min(names.length,6);
+  for(let i=0;i<dots;i++){
+   radar.fillStyle=index===3&&select.selectedIndex===i?"#ff6399":"#fff";
+   radar.beginPath();radar.arc(150+(i-(dots-1)/2)*Math.min(30,88/dots),93,5,0,7);radar.fill();
+  }
+  const a=az*Math.PI/180,x=150+118*Math.sin(a),y=93+65*Math.cos(a);
+  radar.strokeStyle=radar.fillStyle="#ff6399";radar.beginPath();radar.moveTo(150,93);
+  radar.lineTo(x,y);radar.stroke();radar.beginPath();radar.arc(x,y,10,0,7);radar.fill();
+ }
+ const cache=new Map(),pending=new Set();
+ let shown=-1,thumbs=false;
+ function request(i){
+  if(cache.has(i)||pending.has(i)||pending.size>=5)return;
+  pending.add(i);
+  get(i+".bin").then(r=>r.arrayBuffer()).then(data=>{
+   if(data.byteLength%10)throw Error("scan");
+   cache.set(i,data);
+   while(cache.size>40)cache.delete(cache.keys().next().value);
+  }).catch(()=>{msg.textContent="스캔 데이터를 받지 못했습니다."}).finally(()=>pending.delete(i));
+ }
+ function loop(){
+  if(closed)return;
+  const t=(now()+offset)%stage.duration;
+  let frame=demo?Math.floor(t*24):Math.min(stage.count-1,Math.floor(t*stage.fps));
+  if(!demo){
+   for(let j=0;j<5;j++)request((frame+j)%stage.count);
+   if(!cache.has(frame)&&cache.size){
+    const available=[...cache.keys()].sort((a,b)=>((frame-a+stage.count)%stage.count)-((frame-b+stage.count)%stage.count));
+    if((frame-available[0]+stage.count)%stage.count<stage.fps*.5)frame=available[0];
+    else msg.textContent="다음 프레임을 기다리는 중…";
+   }
+  }
+  if(frame!==shown&&(demo||cache.has(frame))){
+   display.update(demo?t:cache.get(frame));shown=frame;
+   msg.textContent=!demo&&!cache.get(frame).byteLength?"이 시점에는 깊이가 없습니다.":"";
+  }
+  if(shown<0){requestAnimationFrame(loop);return}
+  const ratio=Math.min(devicePixelRatio,1.6);
+  const w=Math.round(canvas.clientWidth*ratio),h=Math.round(canvas.clientHeight*ratio);
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
+  const id=select.selectedIndex;
+  const point=demo?member(t,id):stage.tracks[names[id]]?.[shown];
+  if(point)focus=focus?focus.map((x,i)=>x+(point[i]-x)*.32):point;
+  const at=focus||[0,0,0];
+  function draw(a,e,r,i){
+   display.draw({target:i===3?at:[0,0,0],r:base*r,a:stage.az+a,e},w,h);
+  }
+  if(!thumbs&&w&&h){
+   shots.forEach((button,i)=>{
+    if(button.disabled)return;
+    const thumb=button.firstElementChild;thumb.width=360;thumb.height=180;
+    const [a,e,r]=presets[i];draw(a,elevation(e+stage.el),r,i);
+    thumb.getContext("2d").drawImage(canvas,0,0,360,180);
+   });
+   thumbs=true;
+  }
+  draw(az,el,radius,index);
+  const title=index===3?(!point?"추적 대기":select.selectedOptions[0].text+" 팔로우"):shots[index].textContent;
+  $("angle").textContent=title+(manual?"  ·  "+Math.round(((az%360)+540)%360-180)+"°":"");
+  $("bar").style.transform="scaleX("+t/stage.duration+")";
+  map();requestAnimationFrame(loop);
+ }
+ loop();
+}
+main().catch(e=>{msg.textContent=e.message;$("room").textContent="연결 확인 필요"});

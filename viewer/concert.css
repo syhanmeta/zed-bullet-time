@@ -1,0 +1,39 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--pink:#ff6199;--muted:#acabbf}
+body{margin:0;background:radial-gradient(ellipse at 80% -40%,#302039,transparent 60%),#0c0d16;color:#f7f5ff;font:15px 'Segoe UI','Malgun Gothic',sans-serif}
+main{width:min(1120px,94vw,145vh);margin:auto;padding:22px 0 36px}
+header,.tools,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header strong{font-size:22px;letter-spacing:-1px}
+i{font:30px/1 sans-serif;vertical-align:middle}
+header span,i,.active{color:var(--pink)}
+small,footer,label{color:var(--muted)}
+h1{font-size:clamp(22px,2.4vw,34px);letter-spacing:-.04em;margin:16px 0;overflow-wrap:anywhere}
+h2{font-size:17px}
+section{position:relative;overflow:hidden;background:#171529;border-radius:22px;box-shadow:0 18px 55px #0005;isolation:isolate}
+#view{display:block;width:100%;height:min(58vh,53vw);touch-action:none;cursor:grab}
+#view:active{cursor:grabbing}
+.badge,#zoom,#radar,output{position:absolute;background:#100c20c9;backdrop-filter:blur(10px);border-radius:26px;font-weight:bold}
+.badge{padding:9px 15px;top:18px;pointer-events:none}
+#mode{left:18px;color:#ffa6c6}
+#angle{right:18px}
+#radar{bottom:18px;left:18px;width:clamp(86px,16%,158px);border-radius:15px;pointer-events:none}
+#zoom{display:flex;right:18px;bottom:18px}
+button,select{cursor:pointer;font:inherit;color:inherit;border:0;background:none;padding:0}
+#zoom button{height:42px;min-width:44px;font-weight:600}
+#zoom button:hover{color:var(--pink)}
+output{left:50%;top:50%;transform:translate(-50%,-50%);padding:12px 18px;text-align:center}
+output:empty{display:none}
+#bar{position:absolute;bottom:0;height:3px;width:100%;background:var(--pink);transform-origin:left}
+.tools{margin:8px 0}
+select{padding:7px 14px;border-radius:10px;background:#242336;margin-left:6px;color:#fff}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+nav button{text-align:left;font-weight:600;color:#cbc9da}
+nav canvas{display:block;width:100%;aspect-ratio:2.45;object-fit:cover;border:2px solid transparent;border-radius:14px;margin-bottom:7px;background:#191926}
+.active canvas{border-color:var(--pink)}
+button:disabled{opacity:.42;cursor:default}
+nav button:enabled:hover canvas{filter:brightness(1.2)}
+footer{font-size:13px;margin-top:18px}
+@media(max-width:650px){main{padding-top:12px}#view{height:47vh}.badge{top:10px;padding:7px 9px;font-size:11px}#angle,#zoom{right:10px}#mode,#radar{left:10px}#zoom,#radar{bottom:10px}nav{grid-template-columns:1fr 1fr;gap:10px}footer{flex-direction:column}header strong{font-size:18px}label,nav{font-size:13px}}
+
+.demo:after{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:radial-gradient(ellipse at 20% 70%,#ff398b55,transparent 38%),radial-gradient(ellipse at 85% 70%,#398bff55,transparent 38%),linear-gradient(0deg,#cc408a30,transparent 45%)}
+.demo #view{position:relative;z-index:-2}

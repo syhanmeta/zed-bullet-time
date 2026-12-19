@@ -19,6 +19,7 @@ STAGES = [
     "rig_quality",
     "object_layers",
     "control",
+    "concert",
     "highlight",
     "doctor",         # doctor    : check Python, GPU, ZED USB link, ComfyUI, UE5, FFmpeg
     "mock_capture",   # mock      : synthetic take, no hardware

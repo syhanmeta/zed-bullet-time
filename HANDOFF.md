@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/concert`의 Orbit Studio 상단에 3D 재생성과 가상 콘서트 작업 공간이 있습니다. README의 두 가지 작업 공간 절 참고. 촬영 후 3D 관람방과 독립 카메라까지 구현했으며 원격 실시간 공연 서비스는 미구현입니다.
+
 - `codex/mixed-fps`에서 ZED FPS 선택, 두 카메라 시각 정렬, UE 5.8 에디터 실시간 수신을 추가했습니다. README의 다른 FPS 동기화 절을 먼저 읽으세요. 실기 PTZ는 월요일 이후 검증 예정입니다.
 
 - `codex/camera-profiles`에 촬영 구성, 테이크별 카메라 선택, FreeD 지연 및 보간, 체커보드 렌즈 보정과 회전축 오프셋을 추가했습니다. README의 Orbit Studio 카메라 선택 절 참고. 실기에서 고정 줌·수동 초점으로 우선 검증하세요.
@@ -116,6 +118,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/concert · 스캔 기반 가상 카메라 관람
+- 전체 회귀 테스트 Python 299개, Node 21개 통과.
+- bt/concert_ui.py는 데모와 RGB-D 테이크, 신규 5초 ZED 촬영, 임시 스캔 및 관람방 제어를 맡습니다. bt/concert.py가 무대 중심 상대 좌표와 RGB, 점 크기를 10바이트씩 기록합니다. 전용 서버는 허용한 관람 자산만 제공합니다. viewer/concert.* 및 stage.js에서 서버 시간과 관객별 시점을 분리합니다.
+- ~/BulletTime/ConcertQA02에 4대 합성 테이크 30프레임, stage.png, reverse.png, mobile.png, scan.png, Afterglow.html이 있습니다. Chrome 두 탭과 모바일 크기에서 독립 팔로우, 회전, 확대, 멀티뷰 스캔을 확인했습니다. 실제 휴대폰 LAN, 실물 ZED 신체 추적, 긴 공연 및 다중 접속 부하 검증은 남습니다.
 
 ### Codex · codex/mixed-fps · 혼합 FPS와 UE 동기 미리보기
 - 전체 회귀 테스트 Python 295개, Node 21개 통과.

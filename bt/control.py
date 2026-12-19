@@ -70,6 +70,7 @@ class Console:
         self.take.set(preferred if preferred in names else self.take.get() if self.take.get() in names else next(iter(names), ""))
 
     def controls(self):
+        self.ui.concert.controls()
         self.combo.configure(state="disabled" if self.proc else "readonly")
         for b in self.buttons:
             b.configure(state="disabled" if self.proc else "normal")
@@ -288,7 +289,7 @@ class Console:
             self.proc = proc
         self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
-                         "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
+                         "concert":"3D 무대 스캔 중", "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
                          "highlight":"하이라이트 렌더링 중",
                          "rear-fusion":"Canon 후면 깊이 추정 및 메시 통합 중",
                          "object-layers":"객체 분리 및 배경 복원 중",
@@ -434,6 +435,8 @@ class Console:
                 self.signal("q\n")
             self.status.set("작업 종료 후 창을 닫을 수 있습니다.")
             return
+        self.ui.concert.stop()
+        self.ui.concert.release()
         for server in self.servers.values():
             server.shutdown()
             server.server_close()

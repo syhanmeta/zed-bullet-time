@@ -40,7 +40,7 @@ class Studio:
     def __init__(self, app):
         self.app = app
         root = app.root
-        root.title("Orbit Studio · 불릿타임")
+        root.title("Orbit Studio · 3D 재생성")
         root.geometry("1140x740")
         self.clip = None
         self.play_timer = None
@@ -73,6 +73,13 @@ class Studio:
         for offset in (0,6,12):
             logo.create_oval(3+offset,9,28+offset,34,outline=LIME,width=2)
         tk.Label(mast,text="Orbit Studio",font=("Segoe UI",19,"bold"),bg=WHITE,fg=INK).pack(side="left")
+        self.tabs = []
+        for i,title in enumerate(("3D 재생성","가상 콘서트")):
+            tab = button(mast,title,lambda n=i:self.switch(n),DARK,INK)
+            tab.pack(side="left",padx=(24 if not i else 4,0))
+            self.tabs.append(tab)
+        self.tools = mast = frame(mast,WHITE)
+        mast.pack(side="right")
         from .canon_ui import settings
         rear = self.action(mast,"후면 통합",lambda:app.process("rear-fusion"),DARK,LIME)
         rear.pack(side="right",padx=4)
@@ -80,7 +87,7 @@ class Studio:
         self.processing.append(rear)
         self.action(mast,"CR-N300",lambda:settings(app),DARK,LIME).pack(side="right",padx=6)
         self.action(mast,"장치 진단",lambda:app.start(["doctor"]),WHITE,INK).pack(side="right",padx=20)
-        body = frame(root)
+        self.rebuild = body = frame(root)
         body.pack(fill="both", expand=True, padx=24, pady=(18,12))
         body.columnconfigure(0,weight=1)
         body.rowconfigure(0,weight=1)
@@ -202,7 +209,7 @@ class Studio:
         app.freeze.trace_add("write",lambda *_:self.update_mark())
         button(rail,"촬영 · 출력 설정",self.options,bg=WHITE).pack(side="bottom",fill="x")
 
-        footer = frame(root,"#1c1f24")
+        self.footer = footer = frame(root,"#1c1f24")
         footer.pack(fill="x")
         app.status = tk.StringVar(value="촬영 준비")
         label(footer,"",9,textvariable=app.status,wraplength=610).pack(side="left",padx=24,pady=7)
@@ -214,7 +221,35 @@ class Studio:
         app.log=ScrolledText(self.logwin,state="disabled",bg=DARK,fg=INK,font=("Consolas",10),wrap="word",padx=12,pady=12)
         app.log.pack(fill="both",expand=True)
         button(footer,"작업 기록  ↗",self.logwin.deiconify,bg="#1c1f24").pack(side="right",padx=12)
+        from .concert_ui import Concert
+        self.concert = Concert(app)
+        self.mode = 0
+        self.tabs[0].configure(bg=LIME,fg=DARK)
+        self.tabs[0].bind("<Leave>",lambda _:self.tabs[0].configure(bg=LIME))
         app.take.trace_add("write",lambda *_:self.selection())
+
+    def switch(self,n):
+        if n==self.mode:
+            return
+        if self.app.live_proc:
+            self.app.status.set("LIVE 종료 후 메뉴를 전환하세요.")
+            return
+        self.mode = n
+        self.pause()
+        for i,b in enumerate(self.tabs):
+            color = ("#ff679f" if i else LIME) if i==n else DARK
+            b.configure(bg=color,fg=DARK if i==n else INK)
+            b.bind("<Leave>",lambda _,w=b,c=color:w.configure(bg=c))
+        if n:
+            self.rebuild.pack_forget()
+            self.tools.pack_forget()
+            self.concert.page.pack(before=self.footer,fill="both",expand=True,padx=24,pady=16)
+            self.concert.refresh()
+        else:
+            self.concert.page.pack_forget()
+            self.tools.pack(side="right")
+            self.rebuild.pack(before=self.footer,fill="both",expand=True,padx=24,pady=(18,12))
+        self.app.root.title("Orbit Studio · "+self.tabs[n]["text"])
 
     def action(self,parent,text,fn,bg=WHITE,fg=INK):
         b=button(parent,text,fn,bg,fg)
@@ -223,6 +258,7 @@ class Studio:
 
     def set_takes(self,names):
         self.names=names
+        self.concert.names(names)
         self.app.combo["values"]=[Path(n).name for n in names]
 
     def selection(self):
@@ -287,6 +323,7 @@ class Studio:
             return image.convert("RGB")
 
     def shortcut(self,event,fn):
+        if self.mode: return
         if event.widget.winfo_class() in ("TEntry","TSpinbox","Button","Text","TCombobox"): return
         fn()
         return "break"
