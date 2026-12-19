@@ -177,6 +177,16 @@ async function main(){
  let shown=-1,thumbs=false;
  if(!demo){
   $("venue").hidden=false;
+  const quality=$("quality");
+  quality.onchange=()=>{
+   display.smooth(quality.value==="smooth");
+   thumbs=false;
+  };
+  canvas.addEventListener("splatfallback",()=>{
+   quality.value="points";
+   quality.disabled=true;
+   $("help").textContent="이 기기에서는 원본 점으로 표시합니다.";
+  });
   const compose=$("compose"),range=$("range"),slider=$("radius");
   function venue(){
    display.venue(range.hidden?0:+slider.value);

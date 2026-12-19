@@ -86,3 +86,26 @@ def test_menu_and_scan(tmp_path,monkeypatch, tk_cleanup):
         assert visits[0]!=visits[1]
     finally:
         app.close()
+
+
+def test_detail_budget_invalid_depth_and_source_resolution(tmp_path):
+    import numpy as np
+    from bt.concert import cloud
+    from bt.bundle import Take
+    generate(tmp_path/"source",frames=2,cameras=1,width=180,height=102)
+    take = Take.load(tmp_path/"source")
+    cam = take.cameras[0]
+    pivot = np.array(take.pivot)
+    depth = np.full((102,180),3,np.float32)
+    rgb = np.full((102,180,3),120,np.uint8)
+    def encode(width,detail):
+        return cloud(cam,pivot,width,depth,rgb,detail,[(0,0,0)])
+    assert encode(180,True)==encode(180,False)
+    dense = encode(60,True)
+    assert len(encode(60,False)) < len(dense) <= 2*60*34*10
+    assert min(dense[9::10]) < min(encode(60,False)[9::10])
+    depth[:,:90] = np.nan
+    points = np.frombuffer(encode(60,True),dtype=[("xyz","<i2",3),("color","u1",4)])
+    assert len(points) and (points["xyz"][:,0]>=0).all()
+    depth.fill(0)
+    assert encode(60,True)==b""

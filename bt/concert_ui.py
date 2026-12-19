@@ -34,7 +34,13 @@ class Concert:
         left.pack(side="left",fill="both",expand=True,padx=(0,14))
         right = frame(self.page,WHITE,padx=22,pady=16)
         right.pack(side="right",fill="both")
-        label(left,"01   무대 스캔",13,True).pack(fill="x")
+        options = frame(left)
+        options.pack(fill="x")
+        label(options,"01   무대 스캔",13,True).pack(side="left")
+        self.enhance = tk.BooleanVar(self.page,value=False)
+        self.detail_toggle = tk.Checkbutton(options,text="인물 고밀도 · 스캔 / 송출",variable=self.enhance,
+                                            bg=WHITE,fg=INK,selectcolor=DARK,activebackground=WHITE,activeforeground=PINK)
+        self.detail_toggle.pack(side="right")
         row = frame(left)
         row.pack(fill="x",pady=12)
         self.source = ttk.Combobox(row,state="readonly",width=24)
@@ -95,7 +101,7 @@ class Concert:
         self.live.configure(text="UE 수신 명령 복사" if self.broadcasting else "실시간 3D 송출",
                             state="normal" if (self.broadcasting and self.link.get() and not self.stopping)
                             or (not busy and not self.room) else "disabled")
-        for b in (self.pick,self.capture,self.sample,self.scan_button):
+        for b in (self.pick,self.capture,self.sample,self.scan_button,self.detail_toggle):
             b.configure(state="disabled" if busy or self.room else "normal")
         if self.source.current()<0:
             self.scan_button.configure(state="disabled")
@@ -197,7 +203,8 @@ class Concert:
             angle = "360°" if info["surround"] else "정면 ±25°"
             self.ready.configure(text=f"{Path(key).name}  ·  {angle}\n유효 {info['valid']}/{info['count']} 프레임  ·  추적 {len(info['tracks'])}명")
             self.controls()
-        self.app.start(["concert","--take",str(self.app.library/key),"--out",str(folder)],done)
+        self.app.start(["concert","--take",str(self.app.library/key),"--out",str(folder)]+
+                       (["--detail"] if self.enhance.get() else []),done)
 
     def release(self):
         if self.workspace:
@@ -321,6 +328,8 @@ class Concert:
         if self.room or self.app.proc or self.app.live_proc: return
         host = "127.0.0.1" if self.host.current()==0 else self.host.get()
         args = ["concert-live","--host",host,"--title="+self.title.get()]
+        if self.enhance.get():
+            args += ["--detail"]
         if key:
             args += ["--take",str(self.app.library/key)]
         elif track:

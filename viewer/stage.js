@@ -10,36 +10,132 @@ uniform float height;
 uniform bool hideWall;
 uniform float pulse;
 uniform float cropRadius;
+uniform highp int splatPass;
+out float extent;
 out vec3 color;
 void main(){
  gl_Position=vp*vec4(p*scale,1.);
  if(cropRadius>0. && (length(p.xz)*scale>cropRadius || p.y*scale<-.945 || p.y*scale>2.5)) gl_Position=vec4(2.,2.,2.,1.);
  if(hideWall && p.z < -2.78 && abs(p.x)<5.5 && p.y<3.2) gl_Position=vec4(2.,2.,2.,1.);
  gl_PointSize=clamp(height*diameter* (scale<.01?.002:1.)/max(.1,gl_Position.w),1.3,88.);
+ extent=diameter*.002;
+ if(splatPass>0){
+  // Widen fine samples only. Large, sparse samples already cover the silhouette.
+  gl_PointSize=clamp(gl_PointSize*mix(1.18,1.,smoothstep(.025,.065,extent)),2.,128.);
+ }
  color=rgb*(1.+pulse*float(p.z< -1.75));
 }`;
 const fragment = `#version 300 es
 precision highp float;
 in vec3 color;
+in float extent;
+uniform highp int splatPass;
+uniform float weightScale;
 out vec4 pixel;
 void main(){
  vec2 v=gl_PointCoord-.5;
  if(dot(v,v)>.25) discard;
- pixel=vec4(color,1.);
+ gl_FragDepth=gl_FragCoord.z;
+ if(splatPass==0){
+  pixel=vec4(color,1.);
+  return;
+ }
+ // Convert the camera-space tolerance into a depth-buffer bias (near .05, far 100).
+ float r2=dot(v,v)*4.;
+ float bias=.050025*min(.085,extent*.8)*gl_FragCoord.w*gl_FragCoord.w;
+ if(splatPass==1){
+  gl_FragDepth+=bias*r2*1.1;
+  pixel=vec4(0.);
+ }else{
+  gl_FragDepth-=bias*(1.-r2*.7);
+  pixel=vec4(color,1.)*(weightScale*exp(-3.5*r2));
+ }
 }`;
+
+const resolveVertex=`#version 300 es
+void main(){
+ vec2 pos=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+ gl_Position=vec4(pos*2.-1.,0.,1.);
+}`;
+const resolveFragment=`#version 300 es
+precision highp float;
+uniform highp sampler2D accum;
+uniform highp sampler2D surface;
+uniform float weightScale;
+out vec4 pixel;
+void main(){
+ ivec2 pos=ivec2(gl_FragCoord.xy);
+ vec4 sum=texelFetch(accum,pos,0);
+ if(sum.a<=0.)discard;
+ float opacity=smoothstep(.003,.048,sum.a/weightScale);
+ pixel=vec4(sum.rgb/sum.a,opacity);
+ gl_FragDepth=texelFetch(surface,pos,0).r;
+}`;
+
+function linkProgram(gl,vs,fs){
+ const program=gl.createProgram();
+ for(const [type,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+  const shader=gl.createShader(type);
+  gl.shaderSource(shader,src);gl.compileShader(shader);
+  if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
+  gl.attachShader(program,shader);gl.deleteShader(shader);
+ }
+ gl.linkProgram(program);
+ if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+ return program;
+}
+
+function splatTarget(gl){
+ const program=linkProgram(gl,resolveVertex,resolveFragment);
+ const fbo=gl.createFramebuffer(),color=gl.createTexture(),depth=gl.createTexture();
+ const half=!!gl.getExtension("EXT_color_buffer_float");
+ const factor=half?1:1/12;
+ gl.useProgram(program);
+ gl.uniform1i(gl.getUniformLocation(program,"accum"),0);
+ gl.uniform1i(gl.getUniformLocation(program,"surface"),1);
+ gl.uniform1f(gl.getUniformLocation(program,"weightScale"),factor);
+ let width=0,height=0;
+ function attach(texture,attachment,format,type,dataType){
+  gl.bindTexture(gl.TEXTURE_2D,texture);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.texImage2D(gl.TEXTURE_2D,0,format,width,height,0,type,dataType,null);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,attachment,gl.TEXTURE_2D,texture,0);
+ }
+ return {
+  factor,
+  begin(w,h){
+   gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+   if(width!==w||height!==h){
+    width=w;height=h;
+    attach(color,gl.COLOR_ATTACHMENT0,half?gl.RGBA16F:gl.RGBA8,gl.RGBA,half?gl.HALF_FLOAT:gl.UNSIGNED_BYTE);
+    attach(depth,gl.DEPTH_ATTACHMENT,gl.DEPTH_COMPONENT24,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT);
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){
+     gl.bindFramebuffer(gl.FRAMEBUFFER,null);width=0;
+     return false;
+    }
+   }
+   gl.clearColor(0,0,0,0);
+   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+   gl.clearColor(.045,.032,.106,1);
+   return true;
+  },
+  resolve(){
+   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+   gl.useProgram(program);gl.bindVertexArray(null);
+   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,depth);
+   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,color);
+   gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+   gl.drawArrays(gl.TRIANGLES,0,3);
+  }
+ };
+}
 
 export function renderer(canvas,demo) {
  const gl=canvas.getContext("webgl2",{alpha:false,antialias:true});
  if(!gl)throw Error("WebGL 2를 지원하는 브라우저에서 열어 주세요.");
- const prog=gl.createProgram();
- for(const [type,src] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
-  const shader=gl.createShader(type);
-  gl.shaderSource(shader,src); gl.compileShader(shader);
-  if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
-  gl.attachShader(prog,shader);
- }
- gl.linkProgram(prog);
- if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));
+ const prog=linkProgram(gl,vertex,fragment);
+ let smooth=!demo,target=null;
  gl.useProgram(prog);
  gl.enable(gl.DEPTH_TEST);
  gl.clearColor(.045,.032,.106,1);
@@ -66,8 +162,29 @@ export function renderer(canvas,demo) {
  }
  const scene=layer(!demo),actors=layer(false);
  if(demo)scene.upload(arena());
- const wall=loc("hideWall"),pulse=loc("pulse");
+ const wall=loc("hideWall"),pulse=loc("pulse"),pass=loc("splatPass"),weight=loc("weightScale");
+ function gaussian(width,h){
+  if(!target){
+   target=splatTarget(gl);
+   gl.useProgram(prog);
+   gl.uniform1f(weight,target.factor);
+  }
+  if(!target.begin(width,h))return false;
+  gl.uniform1i(pass,1);
+  gl.colorMask(false,false,false,false);
+  scene.draw();
+  gl.colorMask(true,true,true,true);
+  gl.uniform1i(pass,2);
+  gl.depthMask(false);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  scene.draw();
+  target.resolve();
+  gl.disable(gl.BLEND);gl.depthMask(true);
+  gl.useProgram(prog);gl.uniform1i(pass,0);
+  return true;
+ }
  return {
+  smooth(on){smooth=!demo&&on},
   venue(radius){
    cutoff=radius;
    if(radius&&!venue){venue=layer(false);venue.upload(arena())}
@@ -94,7 +211,12 @@ export function renderer(canvas,demo) {
     gl.uniform1f(unit,.001);
     gl.uniform1f(crop,cutoff);
    }
-   scene.draw(); if(demo)actors.draw();
+   if(smooth&&!gaussian(width,h)){
+    smooth=false;
+    canvas.dispatchEvent(new Event("splatfallback"));
+   }
+   if(!smooth)scene.draw();
+   if(demo)actors.draw();
   }
  };
 }

@@ -16,23 +16,74 @@ from .geometry import orbit_params
 VIEW = Path(__file__).resolve().parents[1]/"viewer"
 
 
-def cloud(camera,pivot,width,depth_m,image):
+def samples(cam,pivot,x,y,z):
+    rays = np.column_stack(((x-cam.cx)/cam.fx,(y-cam.cy)/cam.fy,np.ones(len(x))))
+    return (rays*z[:,None])@cam.pose[:3,:3].T+cam.position-pivot
+
+
+def pack(xyz,colors,z,cam):
+    mm = np.rint(xyz*1000)
+    ok = (abs(mm)<32767).all(axis=1)
+    # 3 signed millimetre coordinates, RGB, point diameter in units of 2 mm.
+    pts = np.zeros((int(ok.sum()),10),np.uint8)
+    pts[:,:6] = mm[ok].astype("<i2").view(np.uint8)
+    pts[:,6:9] = colors[ok]
+    pts[:,9] = np.clip(np.rint(z[ok]*850/min(cam.fx,cam.fy)),1,255)
+    return pts.tobytes()
+
+
+def detail_cells(xyz,x,y,w,h,centers):
+    # Rank stage samples by distance to the nearest performer. Dilate their
+    # silhouettes by one cell so thin limbs and backlit edges get sampled too.
+    score = np.full(len(x),np.inf)
+    for cx,cy,cz in list(centers)[:16] or [(0,0,0)]:
+        d = (xyz[:,0]-cx)**2+(xyz[:,2]-cz)**2
+        dy = np.abs(xyz[:,1]-cy)
+        score = np.minimum(score,np.where(dy<=1.35,d+.16*dy**2,np.inf))
+    grid = np.full((h,w),np.inf)
+    grid[y,x] = score
+    extended = np.pad(grid,1,constant_values=np.inf)
+    return np.minimum.reduce([extended[j:j+h,i:i+w] for j in range(3) for i in range(3)])
+
+
+def cloud(camera,pivot,width,depth_m,image,detail=False,centers=()):
     w = min(width,camera.width)
     h = max(1,round(camera.height*w/camera.width))
     cam = camera.scaled(w,h)
     depth = np.asarray(Image.fromarray(depth_m).resize((w,h),Image.NEAREST))
     rgb = np.asarray(Image.fromarray(image).resize((w,h),Image.BILINEAR))
     y,x = np.where(np.isfinite(depth)&(depth>0))
-    xyz = (np.column_stack([x,y,np.ones(len(x))])@np.linalg.inv(cam.K).T)*depth[y,x,None]
-    mm = np.rint((xyz@cam.pose[:3,:3].T+cam.position-pivot)*1000)
-    ok = (abs(mm)<32767).all(axis=1)
-    # 3 signed millimetre coordinates, RGB, point diameter.
-    pts = np.zeros((int(ok.sum()),10),np.uint8)
-    pts[:,:6] = mm[ok].astype("<i2").view(np.uint8)
-    pts[:,6:9] = rgb[y[ok],x[ok]]
-    # Diameter in units of 2 mm, estimated from the footprint of each sample.
-    pts[:,9] = np.clip(np.rint(depth[y[ok],x[ok]]*850/min(cam.fx,cam.fy)),1,255)
-    return pts.tobytes()
+    z = depth[y,x]
+    xyz = samples(cam,pivot,x,y,z)
+    factor = min(3,camera.width//w,camera.height//h)
+    if not detail or factor<2 or not len(z):
+        return pack(xyz,rgb[y,x],z,cam)
+    score = detail_cells(xyz,x,y,w,h,centers)
+    iy,ix = np.where(score<=1.55)
+    if not len(iy):
+        return pack(xyz,rgb[y,x],z,cam)
+    # Never spend more than one extra full grid, even on close-ups.
+    if factor>2 and len(iy)>w*h//5:
+        factor = 2
+    budget = w*h//(factor*factor)
+    if len(iy)>budget:
+        top = np.argpartition(score[iy,ix],budget)[:budget]
+        iy,ix = iy[top],ix[top]
+    coarse = np.ones((h,w),bool)
+    coarse[iy,ix] = False
+    keep = coarse[y,x]
+    base = pack(xyz[keep],rgb[y[keep],x[keep]],z[keep],cam)
+    dy,dx = np.indices((factor,factor)).reshape(2,-1)
+    u = (ix[:,None]*factor+dx).ravel()
+    v = (iy[:,None]*factor+dy).ravel()
+    # Read calibrated source pixels, never interpolate across a depth discontinuity.
+    sx = ((u+.5)*camera.width/(w*factor)).astype(int)
+    sy = ((v+.5)*camera.height/(h*factor)).astype(int)
+    fine_z = depth_m[sy,sx]
+    inside = np.isfinite(fine_z)&(fine_z>0)
+    sx,sy,fine_z = sx[inside],sy[inside],fine_z[inside]
+    fine = samples(camera,pivot,sx,sy,fine_z)
+    return base+pack(fine,image[sy,sx],fine_z,camera.scaled(w*factor,h*factor))
 
 
 def layout(cameras,pivot):
@@ -64,7 +115,7 @@ def members(bodies,pivot,heights=None):
     return positions
 
 
-def scan(root,out):
+def scan(root,out,detail=False):
     take = Take.load(root)
     cameras = take.cameras
     pivot = np.array(take.pivot,dtype=float)
@@ -78,19 +129,21 @@ def scan(root,out):
     frames = []
     valid = 0
     for pos,i in enumerate(range(0,take.frame_count,step)):
+        positions = members(take.read_bodies(i),pivot)
         parts = []
         for camera in cameras:
-            parts.append(cloud(camera,pivot,width,take.read_depth_m(camera.id,i),take.read_rgb(camera.id,i)))
+            parts.append(cloud(camera,pivot,width,take.read_depth_m(camera.id,i),take.read_rgb(camera.id,i),
+                               detail,positions.values()))
         data = b"".join(parts)
         valid += bool(data)
         (out/f"{pos}.bin").write_bytes(data)
         frames.append(i)
-        for member,point in members(take.read_bodies(i),pivot).items():
+        for member,point in positions.items():
             tracks.setdefault(member,{})[pos] = point
     if not valid:
         raise ValueError("사용 가능한 깊이가 없습니다.")
     info = dict(count=len(frames),fps=take.fps/step,duration=take.frame_count/take.fps,
-                tracks=tracks,valid=valid,demo=False,**geometry)
+                tracks=tracks,valid=valid,demo=False,detail=detail,**geometry)
     (out/"stage.json").write_text(json.dumps(info,allow_nan=False),encoding="utf8")
     print(f"{valid}/{len(frames)} frames, {len(cameras)} cameras, {len(tracks)} tracks")
 
@@ -99,7 +152,8 @@ def register(subparsers):
     p = subparsers.add_parser("concert",help="Prepare a 3D concert scan")
     p.add_argument("--take",type=Path,required=True)
     p.add_argument("--out",type=Path,required=True)
-    p.set_defaults(func=lambda a:scan(a.take,a.out) or 0)
+    p.add_argument("--detail",action="store_true")
+    p.set_defaults(func=lambda a:scan(a.take,a.out,a.detail) or 0)
 
 
 class Room:

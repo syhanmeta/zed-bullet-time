@@ -16,10 +16,10 @@ from .concert import Room,cloud,layout,members
 
 
 class LiveStage:
-    def __init__(self,cameras,pivot,source):
+    def __init__(self,cameras,pivot,source,detail=False):
         self.pivot = np.asarray(pivot,float)
         self.cameras = cameras
-        self.stage = dict(live=True,source=source,demo=False,tracks={},duration=1,count=0,
+        self.stage = dict(live=True,detail=detail,source=source,demo=False,tracks={},duration=1,count=0,
                           **layout(cameras,self.pivot))
         self.cv = threading.Condition()
         self.sequence = 0
@@ -31,9 +31,10 @@ class LiveStage:
 
     def publish(self,images,depths,bodies,stamp):
         width = max(80,int(280/math.sqrt(len(self.cameras))))
-        data = b"".join(cloud(c,self.pivot,width,d,rgb) for c,d,rgb in zip(self.cameras,depths,images))
         heights = {}
         tracks = members(bodies,self.pivot,heights)
+        data = b"".join(cloud(c,self.pivot,width,d,rgb,self.stage["detail"],tracks.values())
+                        for c,d,rgb in zip(self.cameras,depths,images))
         now = time.monotonic()
         delay = round(1000*(now-stamp),2)
         with self.cv:
@@ -80,7 +81,7 @@ class Broadcast:
         self.stop.set()
 
     def start(self,cameras,pivot,source):
-        self.live = LiveStage(cameras,pivot,source)
+        self.live = LiveStage(cameras,pivot,source,self.args.detail)
         self.room = Room(None,self.args.title,self.args.host,live=self.live)
         event("ready",url=self.room.url,source=source)
 
@@ -152,6 +153,7 @@ class Broadcast:
 def register(subparsers):
     p = subparsers.add_parser("concert-live",help="Broadcast RGB-D from one ZED or rehearse from a take")
     p.add_argument("--take",type=Path)
+    p.add_argument("--detail",action="store_true")
     p.add_argument("--track",action="store_true")
     p.add_argument("--title",default="Orbit Live")
     p.add_argument("--host",default="127.0.0.1")

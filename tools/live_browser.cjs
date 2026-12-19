@@ -8,13 +8,18 @@ const [url,dir]=process.argv.slice(2);
   async function participant(width,height){
    const page=await browser.newPage({viewport:{width,height}});
    page.setDefaultTimeout(8000);
-   page.on("pageerror",e=>errors.push(String(e)));
+   page.on("pageerror",e=>{console.error(e.message);errors.push(String(e))});
+   page.on("console",m=>{if(m.type()==="warning")console.error(m.text().slice(0,140))});
    await page.goto(url);
-   await page.waitForFunction(()=>Number(document.querySelector("#view").dataset.sequence)>0);
+   await page.waitForFunction(()=>Number(document.querySelector("#view").dataset.sequence)>0||document.querySelector("#room").textContent.includes("확인 필요"));
+   if(!await page.locator("#view").getAttribute("data-sequence"))throw Error(await page.locator("#message").textContent());
    return page;
   }
   const a=await participant(1200,960),b=await participant(390,844);
   const seq=p=>p.locator("#view").getAttribute("data-sequence").then(Number);
+  await b.locator("#quality").selectOption("points");
+  assert.equal(await a.locator("#quality").inputValue(),"smooth");
+  await b.locator("#quality").selectOption("smooth");
   const start=await seq(a);
   await a.locator("#compose").click();
   await a.keyboard.press("4");
