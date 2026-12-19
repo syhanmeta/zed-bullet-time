@@ -289,6 +289,7 @@ class Console:
             self.proc = proc
         self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
+                         "concert-audio":"공연 음원 맞추는 중", "concert-ue":"UE 공연 패키지 생성 중",
                          "concert":"3D 무대 스캔 중", "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
                          "highlight":"하이라이트 렌더링 중",
                          "rear-fusion":"Canon 후면 깊이 추정 및 메시 통합 중",

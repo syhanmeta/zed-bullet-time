@@ -5,7 +5,7 @@ import json
 import socket
 import tempfile
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk,filedialog
 import uuid
 import webbrowser
 
@@ -18,7 +18,8 @@ PINK = "#ff689e"
 class Concert:
     def __init__(self,app):
         self.app = app
-        self.room = self.folder = self.workspace = None
+        self.room = self.folder = self.workspace = self.music = None
+        self.track_name = ""
         self.keys = []
         self.page = frame(app.root)
         header = frame(self.page)
@@ -68,7 +69,9 @@ class Concert:
         self.host.pack(fill="x")
         label(right,"다른 기기는 신뢰하는 사설망의 IP를 선택하세요.\n링크를 가진 사람은 공연 데이터를 받을 수 있습니다.",9,color=MUTED).pack(fill="x",pady=8)
         self.ready = label(right,"먼저 무대를 준비하세요.",10,True,PINK,wraplength=320)
-        self.ready.pack(fill="x",pady=12)
+        self.ready.pack(fill="x",pady=(4,6))
+        self.settings = button(right,"음원 동기화 · UE 내보내기",self.options,DARK,INK,pady=5)
+        self.settings.pack(fill="x",pady=(0,6))
         self.launch = button(right,"관람방 열기",self.open,PINK,DARK)
         self.launch.pack(fill="x")
         self.link = tk.StringVar()
@@ -93,6 +96,7 @@ class Concert:
         self.source.configure(state="disabled" if busy or self.room else "readonly")
         self.host.configure(state="disabled" if self.room else "readonly")
         self.entry.configure(state="disabled" if self.room else "normal")
+        self.settings.configure(state="normal" if self.prepared and not busy and not self.room else "disabled")
         self.launch.configure(state="normal" if self.prepared and not busy and not self.room else "disabled")
         for b in (self.enter,self.copy,self.end):
             b.configure(state="normal" if self.room else "disabled")
@@ -175,6 +179,8 @@ class Concert:
         def done():
             info = json.loads((folder/"stage.json").read_text(encoding="utf8"))
             self.folder = folder
+            self.take = self.app.library/key
+            self.info = info
             self.prepared = True
             angle = "360°" if info["surround"] else "정면 ±25°"
             self.ready.configure(text=f"{Path(key).name}  ·  {angle}\n유효 {info['valid']}/{info['count']} 프레임  ·  추적 {len(info['tracks'])}명")
@@ -185,18 +191,93 @@ class Concert:
         if self.workspace:
             self.workspace.cleanup()
             self.workspace = None
-        self.folder = None
+        self.folder = self.music = None
+        self.track_name = ""
+        self.settings.configure(text="음원 동기화 · UE 내보내기")
 
     def demo(self):
         self.release()
         self.prepared = True
+        self.info = dict(duration=24,tracks={})
         self.ready.configure(text="3인 가상 무대 데모  ·  360°  ·  24초 반복")
+        self.settings.configure(text="♫ 기본 음악 · 음원 동기화")
         self.controls()
+
+    def options(self):
+        win = tk.Toplevel(self.page,bg=WHITE)
+        win.title("Orbit Concert · 공연 설정")
+        win.transient(self.app.root)
+        panel = frame(win,WHITE,padx=24,pady=20)
+        panel.pack()
+        label(panel,"음원 동기화",14,True,PINK).pack(fill="x")
+        default = "기본 데모 음악" if self.folder is None else "음원 없음"
+        label(panel,f"{self.info['duration']:.2f}초 공연  ·  {self.track_name or default}",10,True,wraplength=390).pack(fill="x",pady=8)
+        label(panel,"양수는 음악을 늦추고, 음수는 곡의 앞부분을 건너뜁니다.\n짧은 곡은 끝에 무음이 들어갑니다. 음원은 관객에게 전송됩니다.",9,color=MUTED).pack(fill="x")
+        row = frame(panel)
+        row.pack(fill="x",pady=10)
+        label(row,"음원 지연 (ms)").pack(side="left")
+        offset = tk.StringVar(value="0")
+        ttk.Entry(row,textvariable=offset,width=10).pack(side="right")
+        def attach():
+            try:
+                n = int(offset.get())
+                if not -600000<=n<self.info["duration"]*1000:
+                    raise ValueError()
+            except ValueError:
+                offset.set("0")
+                self.app.status.set("음원 지연은 -600000ms 이상, 공연 길이 미만의 정수입니다.")
+                return
+            path = filedialog.askopenfilename(parent=win,filetypes=[("Music","*.wav *.mp3 *.flac *.ogg *.m4a")])
+            if not path: return
+            win.destroy()
+            if not self.workspace:
+                self.workspace = tempfile.TemporaryDirectory(prefix="orbit-music-")
+            dest = Path(self.workspace.name)/(uuid.uuid4().hex+".wav")
+            def done():
+                self.music = dest
+                self.track_name = f"{Path(path).name}  {n:+d}ms"
+                self.settings.configure(text=f"♫ 음원 적용 {n:+d}ms  ·  설정")
+            self.app.start(["concert-audio","--source",path,"--out",str(dest),"--offset",str(n),
+                            "--duration",str(self.info["duration"])],done)
+        def reset():
+            self.music = None
+            self.track_name = ""
+            self.settings.configure(text="음원 동기화 · UE 내보내기" if self.folder else "♫ 기본 음악 · 음원 동기화")
+            win.destroy()
+        button(panel,"음원 선택 및 적용",attach,PINK,DARK).pack(fill="x")
+        button(panel,"기본값 복원",reset,WHITE,MUTED).pack(fill="x")
+        if self.folder:
+            label(panel,"Unreal Engine 5.8",13,True,PINK).pack(fill="x",pady=(14,5))
+            choices = [("정면","front",None),("객석 2층","balcony",None),("무대 위","above",None)]
+            choices.extend(("멤버 "+k+" 팔로우","follow",k) for k in self.info["tracks"])
+            combo = ttk.Combobox(panel,state="readonly",values=[v[0] for v in choices])
+            combo.current(0)
+            combo.pack(fill="x",pady=6)
+            def export():
+                _,view,member = choices[combo.current()]
+                win.destroy()
+                self.export(view,member)
+            button(panel,"현재 음원과 카메라로 UE 패키지 생성",export,DARK,INK).pack(fill="x")
+            label(panel,"별도 UE 프로젝트에서 가져오세요. 새 레벨이 열립니다.",9,color=MUTED).pack(fill="x",pady=5)
+        win.grab_set()
+
+    def export(self,view,member):
+        out = self.app.library/"renders"/("Concert_"+uuid.uuid4().hex[:10])
+        args = ["concert-ue","--take",str(self.take),"--stage",str(self.folder),
+                "--out",str(out),"--view",view]
+        if member is not None: args += ["--member",str(member)]
+        if self.music: args += ["--music",str(self.music)]
+        def done():
+            self.app.append('UE 5.8  ·  py "'+(out/"import_concert.py").as_posix()+'"')
+            self.app.status.set("UE 패키지 생성 완료 · 작업 기록에서 가져오기 명령을 확인하세요.")
+            webbrowser.open(out.as_uri())
+        self.app.start(args,done)
 
     def open(self):
         if not self.prepared or self.room: return
         try:
-            self.room = Room(self.folder,self.title.get(),"127.0.0.1" if self.host.current()==0 else self.host.get())
+            self.room = Room(self.folder,self.title.get(),"127.0.0.1" if self.host.current()==0 else self.host.get(),
+                             audio=self.music.read_bytes() if self.music else None)
         except (OSError,ValueError) as exc:
             self.app.status.set(str(exc))
             return

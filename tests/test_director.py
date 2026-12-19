@@ -88,7 +88,7 @@ def test_invalid_job_does_not_replace_existing_output(tmp_path):
     assert video.read_bytes()==b"prior"
 
 
-def test_live_ui_assist_auto_and_manual(tmp_path,monkeypatch):
+def test_live_ui_assist_auto_and_manual(tmp_path,monkeypatch, tk_cleanup):
     import base64
     import io
     import queue

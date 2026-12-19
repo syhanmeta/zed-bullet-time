@@ -44,7 +44,7 @@ def test_stage_projection_and_session(tmp_path,count,surround):
         room.close()
 
 
-def test_menu_and_scan(tmp_path,monkeypatch):
+def test_menu_and_scan(tmp_path,monkeypatch, tk_cleanup):
     tk = pytest.importorskip("tkinter")
     from bt.control import Console
     generate(tmp_path/"show",frames=4,width=120,height=68)

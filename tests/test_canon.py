@@ -135,7 +135,7 @@ def test_drive_stops_on_stale_depth_or_lost_stream(monkeypatch):
         h.close()
 
 
-def test_tracking_gui_select_arm_hide(tmp_path,monkeypatch):
+def test_tracking_gui_select_arm_hide(tmp_path,monkeypatch, tk_cleanup):
     import base64
     import io
     from queue import Queue

@@ -10,7 +10,7 @@ import pytest
 from bt.control import Console, ROOT
 
 
-def test_operator_demo_preview_and_movie(monkeypatch):
+def test_operator_demo_preview_and_movie(monkeypatch, tk_cleanup):
     tk = pytest.importorskip("tkinter")
     try:
         window = tk.Tk()
@@ -61,7 +61,7 @@ def test_operator_demo_preview_and_movie(monkeypatch):
         finally:
             app.close()
 
-def test_live_events_while_processing(tmp_path, monkeypatch):
+def test_live_events_while_processing(tmp_path, monkeypatch, tk_cleanup):
     import os
     import json
     from test_capture_zed import write_calib

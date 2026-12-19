@@ -30,11 +30,52 @@ async function main(){
   offset=clock.elapsed-(before+now())/2;
  }
  await sync();
+ const sound=$("sound");
+ let audio,buffer,playing,anchor=0;
+ sound.hidden=!stage.audio;
+ function silence(){
+  if(playing){playing.stop();playing.disconnect();playing=null}
+  sound.textContent="♫ 소리 켜기";
+  sound.setAttribute("aria-pressed","false");
+ }
+ function align(){
+  if(!audio||!buffer||closed)return;
+  silence();
+  const start=audio.currentTime+.045;
+  const elapsed=now()+offset+.045+(audio.outputLatency||0);
+  anchor=elapsed-start;
+  playing=audio.createBufferSource();
+  playing.buffer=buffer; playing.loop=true;
+  playing.connect(audio.destination);
+  playing.start(start,elapsed%stage.duration);
+  sound.textContent="Ⅱ 소리 끄기";
+  sound.setAttribute("aria-pressed","true");
+ }
+ sound.onclick=async()=>{
+  if(playing){silence();return}
+  sound.disabled=true;
+  sound.textContent="음원 준비 중";
+  try{
+   audio??=new AudioContext();
+   await audio.resume();
+   if(!buffer)buffer=await audio.decodeAudioData(await (await get("music.wav")).arrayBuffer());
+   await sync();
+   align();
+  }catch{sound.textContent="음원 재시도"}
+  finally{sound.disabled=closed}
+ };
+ window.addEventListener("pagehide",silence);
  const timer=setInterval(async()=>{
-  try{await sync();failed=0}
+  try{
+   await sync();failed=0;
+   if(playing&&audio.state==="running"){
+    const drift=(audio.currentTime+anchor)-(now()+offset+(audio.outputLatency||0));
+    if(Math.abs(drift)>.065)align();
+   }
+  }
   catch{
    if(++failed>=2){
-    closed=true;clearInterval(timer);$("room").textContent="연결 종료";
+    closed=true;silence();sound.disabled=true;clearInterval(timer);$("room").textContent="연결 종료";
     msg.textContent="관람방이 종료되었거나 연결이 끊겼습니다.";
     canvas.width=1;
    }

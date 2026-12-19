@@ -32,7 +32,7 @@ def test_modes_and_missing_frame(scene):
     assert "rear-fusion" in outputs(DUAL) and "rear-fusion" not in outputs(DUAL,live=True)
 
 
-def test_render_dialog(scene,monkeypatch):
+def test_render_dialog(scene,monkeypatch, tk_cleanup):
     import tkinter as tk
     from tkinter import ttk
     from bt.control import Console

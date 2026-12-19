@@ -37,3 +37,8 @@ footer{font-size:13px;margin-top:18px}
 
 .demo:after{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:radial-gradient(ellipse at 20% 70%,#ff398b55,transparent 38%),radial-gradient(ellipse at 85% 70%,#398bff55,transparent 38%),linear-gradient(0deg,#cc408a30,transparent 45%)}
 .demo #view{position:relative;z-index:-2}
+
+#sound{font-size:14px;border:1px solid #655475;border-radius:24px;padding:7px 15px;margin-right:auto;color:#f4d6ea}
+#sound[aria-pressed=true]{background:#46233d;color:#ff92b9;border-color:#e86398}
+@media(max-width:520px){.tools{gap:5px}.tools h2{font-size:14px}#sound{padding:7px 9px;font-size:12px}select{margin-left:2px;padding:6px;max-width:98px}}
+@media(max-width:365px){.tools h2{display:none}}

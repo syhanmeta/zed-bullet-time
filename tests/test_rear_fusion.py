@@ -132,7 +132,7 @@ def test_failed_inference_leaves_no_result(scene,tmp_path,monkeypatch):
         inputs(root)
 
 
-def test_picker_load_pairs_and_launch(scene,monkeypatch,tmp_path):
+def test_picker_load_pairs_and_launch(scene,monkeypatch,tmp_path, tk_cleanup):
     tk = pytest.importorskip("tkinter")
     from bt.control import Console
     from bt import rear_picker

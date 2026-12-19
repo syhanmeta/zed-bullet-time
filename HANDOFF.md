@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/concert-audio`에 공연용 PCM 음원 준비, 관객별 소리 켜기와 공연 시계 동기화, 스캔 기반 UE 5.8 패키지 내보내기를 추가했습니다. README의 공연 음원과 UE 5.8 시퀀스 절 참고. 생중계, 티켓 인증, 브라우저 자유 카메라 녹화는 미구현입니다.
+
 - `codex/concert`의 Orbit Studio 상단에 3D 재생성과 가상 콘서트 작업 공간이 있습니다. README의 두 가지 작업 공간 절 참고. 촬영 후 3D 관람방과 독립 카메라까지 구현했으며 원격 실시간 공연 서비스는 미구현입니다.
 
 - `codex/mixed-fps`에서 ZED FPS 선택, 두 카메라 시각 정렬, UE 5.8 에디터 실시간 수신을 추가했습니다. README의 다른 FPS 동기화 절을 먼저 읽으세요. 실기 PTZ는 월요일 이후 검증 예정입니다.
@@ -118,6 +120,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/concert-audio · 공연 음원 동기화와 UE 5.8
+- bt/concert_sound.py의 음원 변환은 48kHz 스테레오, 합성 데모는 24kHz 모노입니다. viewer/concert.js는 AudioContext로 방 시각에 맞춰 재생합니다. 데모와 서로 다른 두 브라우저 창의 소리 시작·음소거, 오프라인 HTML, 2초 스캔 반복, 운영자 설정 및 내보내기 버튼을 확인했습니다. 실제 스피커 출력 지연은 미측정입니다.
+- bt/concert_ue.py에서 준비된 스캔과 같은 테이크의 텍스처 메시를 생성하고 unreal/import_concert.py가 전용 맵과 시퀀스를 저장합니다. ~/BulletTime/ConcertQA03/Afterglow.html 및 ue/ue_result.json 참고. 4대 합성 스캔으로 2초, 30fps, 30개 메시, 60개 시퀀스 프레임, 멤버 0 팔로우, +100ms 지연을 반영한 60프레임 음원까지 확인했습니다. 실제 Unreal 5.8 맵 /Game/OrbitConcert/Concert_78a5c0ce46/Stage, 시퀀스 LS_Concert_78a5c0ce46. 에디터 로그 기준 가져오기에 약 3분이 걸렸습니다.
+- 첫 전체 테스트에서 test_doctor_standard_8gb_usb2_fallback의 LaMa 추천 검증이 실패했습니다. 단독 검사에서는 통과하고 전체 실행에서 재현되어 GUI 테스트 종료 뒤 메인 스레드에서 Tk 순환 참조를 정리하도록 했습니다. 최종 Python 302개, Node 21개 통과. UE를 다시 열어 저장된 오디오 범위 0~60(끝 제외), 카메라 위치·회전 6개 채널에 각각 60개 키를 확인했습니다. ue/saved_result.json 참고.
 
 ### Codex · codex/concert · 스캔 기반 가상 카메라 관람
 - 전체 회귀 테스트 Python 299개, Node 21개 통과.

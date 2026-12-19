@@ -8,12 +8,13 @@ uniform mat4 vp;
 uniform float scale;
 uniform float height;
 uniform bool hideWall;
+uniform float pulse;
 out vec3 color;
 void main(){
  gl_Position=vp*vec4(p*scale,1.);
  if(hideWall && p.z < -2.78 && abs(p.x)<5.5 && p.y<3.2) gl_Position=vec4(2.,2.,2.,1.);
  gl_PointSize=clamp(height*diameter* (scale<.01?.002:1.)/max(.1,gl_Position.w),1.3,88.);
- color=rgb;
+ color=rgb*(1.+pulse*float(p.z< -1.75));
 }`;
 const fragment = `#version 300 es
 precision highp float;
@@ -62,9 +63,14 @@ export function renderer(canvas,demo) {
  }
  const scene=layer(!demo),actors=layer(false);
  if(demo)scene.upload(arena());
- const wall=loc("hideWall");
+ const wall=loc("hideWall"),pulse=loc("pulse");
  return {
-  update(data){if(demo)actors.upload(performers(data));else scene.upload(data)},
+  update(data){
+   if(demo){
+    gl.uniform1f(pulse,.24*Math.exp(-8*(data%.5)));
+    actors.upload(performers(data));
+   }else scene.upload(data);
+  },
   draw(pose,width,h){
    const aspect=width/h;
    const fovy=2*Math.atan(.39*Math.max(1,1.35/aspect));
@@ -110,13 +116,13 @@ function arena(){
 }
 
 export function member(t,i){
- return [(i-1)*1.65+.18*sin(t*1.6+i),.12+.07*cos(5*t+i),i===1?.65:0];
+ return [(i-1)*1.65+.18*sin(t*PI/2+i),.12+.06*cos(4*PI*t+i*.4),i===1?.65:0];
 }
 
 function performers(t){
  const dots=[];
  for(let i=0;i<3;i++){
-  const [x,y,z]=member(t,i),beat=sin(t*2.5+i),sway=sin(t*5+i);
+  const [x,y,z]=member(t,i),beat=sin(t*PI+i),sway=sin(t*2*PI+i);
   const suit=[[.33,.61,1],[1,.68,.83],[.8,.44,1]][i];
   function tube(a,b,r1,r2,c){
    const delta=b.map((v,k)=>v-a[k]);

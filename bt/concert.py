@@ -82,9 +82,12 @@ def register(subparsers):
 
 
 class Room:
-    def __init__(self,folder,title,host="127.0.0.1"):
+    def __init__(self,folder,title,host="127.0.0.1",audio=None):
         self.stage = (json.loads((folder/"stage.json").read_text(encoding="utf8")) if folder else
                       dict(demo=True,count=0,radius=5,az=0,el=3,surround=True,tracks={},duration=24))
+        from .concert_sound import theme
+        audio = theme() if audio is None and not folder else audio
+        self.stage["audio"] = bool(audio)
         self.stage["title"] = title[:80] or "Orbit Concert"
         self.prefix = "/"+secrets.token_urlsafe(18)+"/"
         self.start = time.monotonic()
@@ -104,6 +107,9 @@ class Room:
                     if name=="clock":
                         raw = json.dumps(dict(elapsed=time.monotonic()-room.start)).encode()
                         mime = "application/json"
+                    elif name=="music.wav" and audio:
+                        raw = audio
+                        mime = "audio/wav"
                     elif name=="stage.json":
                         raw = json.dumps(room.stage).encode()
                         mime = "application/json"
