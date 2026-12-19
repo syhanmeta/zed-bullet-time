@@ -60,6 +60,13 @@ def settings(app):
         label(pose,title,9).pack(side="left",padx=2)
         fields[k] = tk.StringVar(win,str((app.canon_config or app.canon_saved or {}).get(k,default)))
         ttk.Entry(pose,width=7,textvariable=fields[k]).pack(side="left")
+    bias = frame(body)
+    bias.pack(fill="x",pady=4)
+    label(bias,"틸트 보정 (±10°)",9).pack(side="left")
+    fields["tilt_bias"] = tk.StringVar(win,str((app.canon_config or app.canon_saved or {}).get("tilt_bias",0)))
+    ttk.Entry(bias,width=7,textvariable=fields["tilt_bias"]).pack(side="left",padx=4)
+    readings = [[tk.StringVar(win,"") for _ in range(5)] for _ in range(4)]
+    button(bias,"실측각 보정",lambda:alignment(win,fields,readings),DARK,LIME).pack(side="right")
     label(body,"기본값은 예시입니다. 실측 후 각도 미리보기를 확인하세요.",9,color=MUTED).pack(fill="x")
     error = label(body,"",9,color="#ffaf88")
     error.pack(fill="x")
@@ -67,7 +74,7 @@ def settings(app):
         try:
             app.canon_config = validate({k:v.get() for k,v in fields.items()}) if enabled else None
         except (ValueError,OSError):
-            error.configure(text="주소·좌표·허용 오차 및 서로 다른 프리셋 두 개(1~100)를 확인하세요.")
+            error.configure(text="주소·좌표·틸트·허용 오차·프리셋 번호(1~100)를 확인하세요.")
             return
         from .camera_profiles import DUAL,SINGLE,configure_capture
         app.canon_saved = app.canon_config
@@ -80,6 +87,75 @@ def settings(app):
     button(row,"오프라인 점검",lambda:preflight(win,fields),DARK,LIME).pack(side="left",padx=8)
     button(row,"다음 LIVE에 적용",lambda:apply(True),LIME,DARK).pack(side="right")
     win.grab_set()
+
+
+def alignment(parent,fields,readings):
+    from .canon_alignment import fit
+    win = tk.Toplevel(parent,bg=WHITE)
+    win.title("Orbit Studio  /  CR-N300 실측각 보정")
+    win.transient(parent)
+    body = frame(win,WHITE,padx=20,pady=16)
+    body.pack(fill="both",expand=True)
+    label(body,"CR-N300    /    라이브 추적 보정",15,True,LIME).pack(anchor="w")
+    label(body,"수평 설치 기준 · ZED 좌표(m)와 각 지점을 화면 중앙에 맞춘 실제 각도(°)를 입력하세요.",
+          9,color=MUTED).pack(anchor="w",pady=6)
+    label(body,"좌·중·우 세 지점으로 보정합니다. 검증점은 별도 위치와 높이를 사용하세요.",
+          9,color=MUTED).pack(anchor="w")
+    table = frame(body)
+    table.pack(pady=10)
+    for j,name in enumerate(("지점","X","Y","Z","실측 팬","실측 틸트","오차 전 → 후")):
+        label(table,name,9,True).grid(row=0,column=j,padx=3)
+    results = []
+    for i,row in enumerate(readings,1):
+        label(table,f"기준 {i}" if i<4 else "검증",9,True,LIME if i==4 else INK).grid(row=i,column=0)
+        for j,value in enumerate(row,1):
+            ttk.Entry(table,width=8,textvariable=value).grid(row=i,column=j,padx=3,pady=4)
+        cell = label(table,"—",9,width=19)
+        cell.grid(row=i,column=6)
+        results.append(cell)
+    summary = label(body,"",10,True,LIME)
+    summary.pack(anchor="w")
+    status = label(body,"",9,color=MUTED)
+    status.pack(anchor="w",pady=6)
+    def calculate():
+        import math
+        mount = {key:fields[key].get() for key in ("x","y","z","yaw","tilt_bias")}
+        try:
+            result = fit(mount,[[v.get() for v in row] for row in readings])
+        except ValueError as exc:
+            for cell in results:
+                cell.configure(text="—")
+            summary.configure(text="측정값 확인")
+            status.configure(text=str(exc),fg="#ffac88")
+            commit.configure(state="disabled")
+            return None
+        for cell,old,new in zip(results,result["errors"],result["residuals"]):
+            cell.configure(text=f"{math.hypot(*old):.2f}° → {math.hypot(*new):.2f}°")
+        summary.configure(text="전체 RMS  {before:.2f}° → {after:.2f}°     팬 0° 방향  {yaw:.3f}°     틸트 보정  {tilt_bias:+.3f}°".format(**result))
+        status.configure(text=result["reason"] or "설정 창에만 반영됩니다. 오프라인 점검 후 다음 LIVE에 적용하세요.",
+                         fg="#ffac88" if result["reason"] else MUTED)
+        commit.configure(state="disabled" if result["reason"] else "normal")
+        return result
+    def close():
+        for var,token in bindings:
+            var.trace_remove("write",token)
+        win.destroy()
+        parent.grab_set()
+    def apply():
+        result = calculate()
+        if result and not result["reason"]:
+            for key in ("yaw","tilt_bias"):
+                fields[key].set(str(result[key]))
+            close()
+    footer = frame(body)
+    footer.pack(fill="x")
+    button(footer,"취소",close,DARK,INK).pack(side="left")
+    commit = button(footer,"설정에 반영",apply,LIME,DARK)
+    commit.pack(side="right")
+    bindings = [(var,var.trace_add("write",lambda *_:calculate())) for row in readings for var in row]
+    win.protocol("WM_DELETE_WINDOW",close)
+    win.grab_set()
+    calculate()
 
 
 def preflight(parent,fields):

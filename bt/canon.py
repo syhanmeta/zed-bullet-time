@@ -44,6 +44,9 @@ def validate(config):
             raise ValueError(key+" 범위를 확인하세요.")
     if c["tolerance"]<1:
         raise ValueError("허용 오차는 1~100ms입니다.")
+    c["tilt_bias"] = float(c.get("tilt_bias",0))
+    if not -10<=c["tilt_bias"]<=10:
+        raise ValueError("Tilt offset outside ±10 degrees")
     c["freed_delay"] = float(c.get("freed_delay",0))
     if not -1000<=c["freed_delay"]<=1000:
         raise ValueError("FreeD delay must be within ±1000 ms")
@@ -67,7 +70,7 @@ def angles(cfg,point):
     if distance < .5:
         return None
     pan = (math.degrees(math.atan2(x,-z))-cfg["yaw"]+180)%360-180
-    tilt = math.degrees(math.atan2(y,distance))
+    tilt = math.degrees(math.atan2(y,distance))+cfg.get("tilt_bias",0)
     if not (-168<=pan<=168 and -29<=tilt<=89):
         return None
     return round(pan,2),round(tilt,2)
