@@ -49,6 +49,14 @@ def validate(config):
     c["freed_port"] = int(c.get("freed_port",0))
     if c["freed_port"] and (not c.get("host") or not 1024<=c["freed_port"]<=65535):
         raise ValueError("FreeD needs Canon IPv4 and UDP port 1024..65535")
+    for key in ("preset_on","preset_off"):
+        value = str(c.get(key,"")).strip()
+        if value and (not value.isascii() or not value.isdigit() or not 1<=int(value)<=100):
+            raise ValueError("Preset number must be 1..100")
+        c[key] = int(value) if value else ""
+    if c["preset_on"] or c["preset_off"]:
+        if not c.get("host") or not c["preset_on"] or not c["preset_off"] or c["preset_on"]==c["preset_off"]:
+            raise ValueError("Two different ON and OFF presets required")
     return c
 
 
@@ -71,7 +79,6 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 def canon_move(cfg,position):
     # Canon XC control.cgi sessionless absolute position. Positive right and up.
-    host = cfg["host"]
     if position is None:
         values = {"c.1.pan":"stop","c.1.tilt":"stop"}
     else:
@@ -79,7 +86,11 @@ def canon_move(cfg,position):
         if not (-168<=pan<=168 and -29<=tilt<=89):
             raise ValueError("PTZ limit")
         values = {"c.1.pan":round(100*pan),"c.1.tilt":round(100*tilt)}
-    base = "http://"+host+"/-wvhttp-01-/"
+    xc(cfg,values)
+
+
+def xc(cfg,values):
+    base = "http://"+cfg["host"]+"/-wvhttp-01-/"
     auth = request.HTTPPasswordMgrWithDefaultRealm()
     auth.add_password(None,base,cfg.get("user",""),cfg.get("password",""))
     client = request.build_opener(request.ProxyHandler({}),NoRedirect(),
@@ -88,6 +99,9 @@ def canon_move(cfg,position):
         body = reply.read(8192).decode("ascii","replace")
         if reply.headers.get("Livescope-Status")!="0" or "==?" in body:
             raise RuntimeError("XC rejected command")
+        if "p" in values and not any(line.strip() in ("p="+str(values["p"]),"p:="+str(values["p"]))
+                                     for line in body.splitlines()):
+            raise RuntimeError("XC did not acknowledge the requested preset")
 
 
 def match_frames(stamps,frames,delay,tolerance):
@@ -159,6 +173,10 @@ class Hybrid:
         self.aim = None
         self.control = "idle"
         self.armed = False
+        self.mode = "fixed"
+        self.pending = None
+        self.heartbeat = 0
+        self.command_lock = threading.Lock()
         self.freed = None
         self.freed_error = False
         if self.cfg["freed_port"]:
@@ -229,7 +247,7 @@ class Hybrid:
                 error = delta
         return dict(skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
                     target=aim[1] if aim and time.monotonic()-aim[0]<.5 else None,
-                    control=self.control,armed=self.armed,
+                    control=self.control,armed=self.armed,mode=self.mode,
                     freed=self.freed.latest() if self.freed else None,
                     freed_state="bind error" if self.freed_error else "waiting" if self.freed else "off")
 
@@ -238,43 +256,27 @@ class Hybrid:
         target = angles(self.cfg,xyz) if xyz else None
         self.aim = (tick.received,target) if target else None
 
+    def command(self,cmd):
+        from .canon_tracking import parse_ptz
+        cmd = parse_ptz(cmd)
+        if not cmd or not self.cfg.get("host"):
+            return
+        if cmd=="ptz hold":
+            self.aim = None
+            return
+        self.heartbeat = time.monotonic()
+        if cmd=="ptz ping":
+            return
+        with self.command_lock:
+            # A stop takes priority even when button presses occur in one tick.
+            if self.pending not in ("ptz off","ptz fixed","ptz native-off"):
+                self.pending = cmd
+        if cmd in ("ptz off","ptz fixed"):
+            self.aim = None
+
     def drive(self):
-        previous = None
-        while True:
-            closing = self.stop.wait(.15)
-            aim = self.aim
-            if (closing or not self.armed or not aim or time.monotonic()-aim[0]>.45
-                    or not self.preview or time.monotonic()-self.preview[0]>.5):
-                if previous is not None:
-                    try:
-                        canon_move(self.cfg,None)
-                    except Exception:
-                        self.armed = False
-                        self.control = "XC error"
-                    previous = None
-                if closing:
-                    return
-                if self.armed:
-                    self.control = "hold"
-                continue
-            pos = aim[1]
-            if previous:
-                # Do not slew across the mechanical pan stop.
-                if abs(pos[0]-previous[0])>90:
-                    self.armed = False
-                    self.control = "limit"
-                    continue
-                pos = tuple(a+max(-5,min(5,(b-a)*.55)) for a,b in zip(previous,pos))
-                if math.dist(pos,previous)<.4:
-                    continue
-            try:
-                if self.armed and self.cfg.get("host"):
-                    previous = pos
-                    canon_move(self.cfg,pos)
-                    self.control = "tracking"
-            except Exception:
-                self.armed = False
-                self.control = "XC error"
+        from .canon_tracking import Driver
+        Driver(self).run()
 
     def snapshot(self):
         with self.lock:

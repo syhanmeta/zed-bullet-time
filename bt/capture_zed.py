@@ -260,8 +260,9 @@ def command_for_line(line: str) -> str:
     s = line.strip().lower()
     if s in ("", "s", "save"):
         return "save"
-    if s in ("ptz on","ptz off","ptz hold"):
-        return s
+    if s.startswith("ptz "):
+        from .canon_tracking import parse_ptz
+        return parse_ptz(s) or "help"
     if s.startswith("aim "):
         from .director import parse_mark
         fields = s.split()
@@ -2020,12 +2021,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                         feed.submit(tick, units, ring)
                 cmd = poll() if not stop.is_set() else None
                 if hybrid and cmd and cmd.startswith("ptz "):
-                    if cmd=="ptz hold":
-                        hybrid.aim = None
-                    else:
-                        hybrid.armed = cmd=="ptz on" and bool(hybrid.cfg.get("host"))
-                        hybrid.aim = None
-                        hybrid.control = "hold" if hybrid.armed else "idle"
+                    hybrid.command(cmd)
                 elif hybrid and cmd and cmd.startswith("aim "):
                     _,seq,*box = cmd.split()
                     back = ring.pushed-int(seq)

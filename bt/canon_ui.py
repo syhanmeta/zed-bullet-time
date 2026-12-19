@@ -1,5 +1,6 @@
 """Opt-in Canon monitoring. No motion until a visible player is selected and tracking enabled."""
 import tkinter as tk
+import time
 from tkinter import ttk, filedialog
 
 from .canon import validate
@@ -13,7 +14,7 @@ def settings(app):
     win = tk.Toplevel(app.root,bg=WHITE)
     win.title("Orbit Studio  /  Canon CR-N300")
     win.transient(app.root)
-    body = frame(win,WHITE,padx=22,pady=16)
+    body = frame(win,WHITE,padx=20,pady=8)
     body.pack()
     fields = {}
     label(body,"HYBRID CAMERA    /    CR-N300",14,True,LIME).pack(fill="x")
@@ -21,7 +22,7 @@ def settings(app):
 
     def entry(key,title,default=""):
         row = frame(body)
-        row.pack(fill="x",pady=2)
+        row.pack(fill="x")
         label(row,title,width=21).pack(side="left")
         var = tk.StringVar(win,str((app.canon_config or app.canon_saved or {}).get(key,default)))
         fields[key] = var
@@ -32,6 +33,8 @@ def settings(app):
         if path:
             fields["source"].set(path)
             fields["host"].set("")
+            fields["preset_on"].set("")
+            fields["preset_off"].set("")
     entry("source","RTSP 주소 (입력 숨김)")
     button(body,"테스트 영상 선택  ·  반복 재생",choose,DARK,LIME).pack(fill="x")
     entry("delay","후면 지연 보정 (ms)",0)
@@ -42,10 +45,21 @@ def settings(app):
     entry("freed_delay","FreeD 지연 ±1000 ms",0)
     entry("user","XC 사용자")
     entry("password","XC 비밀번호")
+    label(body,"내장 추적 · 펌웨어 1.8.0 / 카메라에 연동한 프리셋만 입력",9,color=LIME).pack(fill="x")
+    presets = frame(body)
+    presets.pack(fill="x")
+    for key,title in (("preset_on","시작 프리셋"),("preset_off","종료 프리셋")):
+        label(presets,title).pack(side="left",padx=6)
+        fields[key] = tk.StringVar(win,str((app.canon_config or app.canon_saved or {}).get(key,"")))
+        ttk.Entry(presets,width=6,textvariable=fields[key]).pack(side="left",padx=5)
+    label(body,"미사용 시 모두 비움 · 프리셋 호출 시 화각이 바뀔 수 있습니다.",9,color=MUTED).pack(fill="x")
     label(body,"수평 정립 설치  ·  ZED가 원점, 오른쪽 +X, 위 +Y, 전방 −Z",9,color=MUTED).pack(fill="x",pady=5)
-    for k,title,default in (("x","카메라 X (m)",0),("y","카메라 Y (m)",0),
-                            ("z","카메라 Z (m)",-6),("yaw","팬 0° 방향 (°)",180)):
-        entry(k,title,default)
+    pose = frame(body)
+    pose.pack(fill="x")
+    for k,title,default in (("x","X m",0),("y","Y m",0),("z","Z m",-6),("yaw","팬 0°",180)):
+        label(pose,title,9).pack(side="left",padx=2)
+        fields[k] = tk.StringVar(win,str((app.canon_config or app.canon_saved or {}).get(k,default)))
+        ttk.Entry(pose,width=7,textvariable=fields[k]).pack(side="left")
     label(body,"기본값은 예시입니다. 실측 후 각도 미리보기를 확인하세요.",9,color=MUTED).pack(fill="x")
     error = label(body,"",9,color="#ffaf88")
     error.pack(fill="x")
@@ -53,7 +67,7 @@ def settings(app):
         try:
             app.canon_config = validate({k:v.get() for k,v in fields.items()}) if enabled else None
         except (ValueError,OSError):
-            error.configure(text="영상 주소, IP, 설치 좌표 및 허용 오차(1~100ms)를 확인하세요.")
+            error.configure(text="주소·좌표·허용 오차 및 서로 다른 프리셋 두 개(1~100)를 확인하세요.")
             return
         from .camera_profiles import DUAL,SINGLE,configure_capture
         app.canon_saved = app.canon_config
@@ -74,33 +88,100 @@ class Tracking:
         self.enabled = False
         self.last = -1
         self.bound = False
+        self.active = self.actual = "fixed"
+        self.ping = 0
+        cfg = monitor.app.canon_config
+        bar = frame(monitor.window,WHITE)
+        bar.pack(side="bottom",fill="x",padx=6,pady=2)
+        self.modes = {"ZED 인물 추적":"on","수동 PTZ":"manual","현재 구도 고정":"fixed"}
+        if cfg.get("preset_on") and cfg.get("preset_off"):
+            self.modes.update({"Canon 내장 추적":"canon","하이브리드":"hybrid"})
+        self.choice = ttk.Combobox(bar,state="readonly",width=16,values=list(self.modes))
+        self.choice.current(0)
+        self.choice.pack(side="left",padx=4)
+        self.choice.bind("<<ComboboxSelected>>",self.caption)
+        self.manual = frame(bar,WHITE)
+        self.pan,self.tilt = tk.StringVar(bar,"0"),tk.StringVar(bar,"0")
+        for title,var in [("팬°",self.pan),("틸트°",self.tilt)]:
+            label(self.manual,title,9).pack(side="left")
+            ttk.Entry(self.manual,width=6,textvariable=var).pack(side="left")
         self.text = label(bar,"CAM 01에서 사람을 우클릭",9,color=LIME)
         self.text.pack(side="left",padx=6)
+        self.stop = button(bar,"정지",self.halt,DARK,"#ff906b")
+        self.stop.pack(side="right",padx=4)
+        if cfg.get("preset_on") and cfg.get("preset_off"):
+            button(bar,"종료 프리셋",self.native_off,DARK,INK).pack(side="right",padx=4)
         self.toggle = button(bar,"추적 켜기",self.switch,DARK,LIME)
         self.toggle.pack(side="right")
-        if not monitor.app.canon_config.get("host"):
+        if not cfg.get("host"):
+            self.choice.configure(state="disabled")
+            self.stop.configure(state="disabled")
             self.toggle.configure(state="disabled",text="각도 미리보기")
 
-    def switch(self):
-        if not self.enabled and self.selected is None:
-            self.text.configure(text="먼저 CAM 01에서 선수를 우클릭하세요.")
+    def caption(self,event=None):
+        if not self.monitor.app.canon_config.get("host"):
             return
-        if not self.enabled:
-            packet = self.monitor.director.packet
-            if not packet["canon"]["image"] or packet["canon"]["target"] is None:
-                self.text.configure(text="후면 영상과 예상 각도를 확인하세요.")
+        mode = self.modes[self.choice.get()]
+        if mode=="manual":
+            self.manual.pack(side="left",before=self.text)
+        else:
+            self.manual.pack_forget()
+        name = {"manual":"각도 이동","fixed":"고정 적용","canon":"시작 프리셋 호출"}.get(mode,"추적 켜기")
+        if self.enabled:
+            name = "제어 종료"
+        if self.actual=="verify":
+            name = "내장 OFF 확인"
+        elif self.actual=="fault":
+            name = "정지 재시도"
+        self.toggle.configure(text=name)
+
+    def native_off(self):
+        self.enabled = False
+        self.active = "fixed"
+        self.monitor.app.signal("ptz native-off\n")
+        self.caption()
+
+    def halt(self):
+        self.enabled = False
+        self.active = "fixed"
+        self.monitor.app.signal("ptz off\n")
+        self.caption()
+
+    def switch(self):
+        if self.actual=="verify":
+            self.monitor.app.signal("ptz confirm\n")
+            return
+        mode = self.modes[self.choice.get()]
+        if self.enabled or self.actual=="fault" or mode=="fixed":
+            self.halt()
+            return
+        info = (self.monitor.director.packet or {}).get("canon",{})
+        if not info.get("image"):
+            self.text.configure(text="후면 영상을 확인하세요.")
+            return
+        if mode in ("on","hybrid") and (self.selected is None or info.get("target") is None):
+            self.text.configure(text="CAM 01에서 사람을 우클릭하고 예상 각도를 확인하세요.")
+            return
+        cmd = "ptz "+mode
+        if mode=="manual":
+            from .canon_tracking import parse_ptz
+            cmd = parse_ptz(f"ptz manual {self.pan.get()} {self.tilt.get()}")
+            if not cmd:
+                self.text.configure(text="팬 ±168°, 틸트 −29~89°")
                 return
-        self.enabled = not self.enabled
-        self.monitor.app.signal("ptz on\n" if self.enabled else "ptz off\n")
-        self.toggle.configure(text="추적 끄기" if self.enabled else "추적 켜기")
+        self.enabled,self.active = True,mode
+        self.monitor.app.signal(cmd+"\n")
+        self.caption()
 
     def clear(self):
-        if self.enabled:
-            self.switch()
+        if self.enabled or self.actual in ('canon','fault'):
+            self.halt()
         self.selected = None
         self.monitor.app.signal("ptz hold\n")
 
     def select(self,event):
+        if self.active in ("manual","canon") or self.actual in ("canon","fault","verify"):
+            return
         d = self.monitor.director
         x,y,w,h = d.bounds
         u,v = (event.x-x)/w,(event.y-y)/h
@@ -116,15 +197,44 @@ class Tracking:
         if not self.bound:
             canvas.bind("<Button-3>",self.select)
             self.bound = True
-        if self.enabled and info["control"] in ("XC error","limit"):
+        old,self.actual = self.actual,info.get("mode","fixed")
+        if self.enabled and self.active in ("hybrid","canon") and time.monotonic()-self.ping>.4:
+            self.monitor.app.signal("ptz ping\n")
+            self.ping = time.monotonic()
+        if self.actual in ("verify","fault") or info["control"] in ("XC error","limit","no preview","no presets"):
             self.enabled = False
-            self.toggle.configure(text="추적 켜기")
+            self.active = "fixed"
+            self.selected = None
+            self.caption()
+            self.text.configure(text="카메라에서 추적 종료를 확인한 뒤 OFF 확인" if self.actual=="verify"
+                                else "제어 중단 · 카메라 확인  "+info["control"])
+            return
+        if self.actual=="request":
+            self.text.configure(text="Canon 프리셋 응답 대기")
+            return
+        if self.actual=="canon":
+            self.selected = None
+            self.text.configure(text="Canon 시작 요청 접수 · 실제 추적은 후면 영상 확인")
+            return
+        if old!=self.actual:
+            if self.actual=="fixed":
+                self.enabled,self.active = False,"fixed"
+            self.caption()
+        mode = self.active if self.enabled else self.modes[self.choice.get()]
+        if mode in ("manual","canon","fixed"):
+            self.text.configure(text={"manual":"절대각 · "+info["control"],"canon":"호출 시 화각이 이동할 수 있습니다",
+                                      "fixed":"자동 제어 중지 · 현재 구도 유지"}[mode])
+            return
         if self.selected is None:
-            self.text.configure(text="CAM 01에서 사람을 우클릭")
+            self.text.configure(text="ZED 소실 · Canon 전환 대기" if self.enabled else "CAM 01에서 사람을 우클릭")
             return
         box = dict(d.tracks).get(self.selected)
         if not box or packet["clock"]-d.updated>.45:
-            self.clear()
+            if self.enabled and self.active=="hybrid":
+                self.selected = None
+                self.monitor.app.signal("ptz hold\n")
+            else:
+                self.clear()
             self.text.configure(text="대상 소실 · 재선택")
             return
         if self.last!=d.detected_seq:
