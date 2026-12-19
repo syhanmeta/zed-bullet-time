@@ -42,6 +42,9 @@ def validate(config):
             raise ValueError(key+" 범위를 확인하세요.")
     if c["tolerance"]<1:
         raise ValueError("허용 오차는 1~100ms입니다.")
+    c["freed_port"] = int(c.get("freed_port",0))
+    if c["freed_port"] and (not c.get("host") or not 1024<=c["freed_port"]<=65535):
+        raise ValueError("FreeD needs Canon IPv4 and UDP port 1024..65535")
     return c
 
 
@@ -96,7 +99,7 @@ def match_frames(stamps,frames,delay,tolerance):
         yield (j if abs(error)<=tolerance else None),round(error,3)
 
 
-def save_pair(root,ticks,index,frames,config):
+def save_pair(root,ticks,index,frames,config,telemetry=None):
     folder = root/"canon"
     folder.mkdir()
     stamps = [tick.received for tick in ticks]
@@ -110,6 +113,16 @@ def save_pair(root,ticks,index,frames,config):
                 (folder/name).write_bytes(frames[j][1])
                 saved.add(j)
         rows.append(dict(frame=i,file=name,skew_ms=error,elapsed_ms=round((stamps[i]-stamps[0])*1000,3)))
+    if telemetry:
+        times = [stamp for stamp,_ in telemetry]
+        for row in rows:
+            if not row["file"]:
+                continue
+            t = stamps[row["frame"]]+row["skew_ms"]/1000
+            i = bisect.bisect_left(times,t)
+            j = min((max(0,i-1),min(i,len(times)-1)),key=lambda k:abs(times[k]-t))
+            if abs(times[j]-t)<=.05:
+                row["freed"] = dict(telemetry[j][1],dt_ms=round((times[j]-t)*1000,3))
     meta = dict(source="RTSP" if config["source"].lower().startswith("rtsp://") else "simulation",
                 basis="host monotonic receive time",delay_ms=config["delay"],
                 tolerance_ms=config["tolerance"],event_frame=index,event_matched=bool(rows[index]["file"]),
@@ -135,6 +148,14 @@ class Hybrid:
         self.aim = None
         self.control = "idle"
         self.armed = False
+        self.freed = None
+        self.freed_error = False
+        if self.cfg["freed_port"]:
+            from .freed import Receiver
+            try:
+                self.freed = Receiver(self.cfg["host"],self.cfg["freed_port"])
+            except OSError:
+                self.freed_error = True
         self.threads = [threading.Thread(target=f,daemon=True) for f in (self.receive,self.drive)]
         for thread in self.threads:
             thread.start()
@@ -186,7 +207,9 @@ class Hybrid:
         aim = self.aim
         return dict(image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
                     target=aim[1] if aim and time.monotonic()-aim[0]<.5 else None,
-                    control=self.control,armed=self.armed)
+                    control=self.control,armed=self.armed,
+                    freed=self.freed.latest() if self.freed else None,
+                    freed_state="bind error" if self.freed_error else "waiting" if self.freed else "off")
 
     def point(self,cam,tick,box):
         xyz = focus(cam,tick.depth_mm[0],box)
@@ -238,6 +261,8 @@ class Hybrid:
     def close(self):
         self.armed = False
         self.stop.set()
+        if self.freed:
+            self.freed.close()
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
         for thread in self.threads:

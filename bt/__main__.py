@@ -13,6 +13,7 @@ import sys
 
 STAGES = [
     "fusion",
+    "rear_fusion",
     "render_fusion",
     "virtual_rig",
     "rig_quality",

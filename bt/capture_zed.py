@@ -1939,7 +1939,8 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                 if wait>0:
                     time.sleep(wait)
                 rear.extend(row for row in hybrid.snapshot() if not rear or row[0]>rear[-1][0])
-                report = save_pair(root,ticks,index,rear,hybrid.cfg)
+                report = save_pair(root,ticks,index,rear,hybrid.cfg,
+                                   hybrid.freed.snapshot() if hybrid.freed else None)
                 _log("CR-N300 matched %d/%d"%(report["matched"],len(ticks)))
             except Exception as exc:
                 _log("CR-N300 save failed: "+type(exc).__name__)

@@ -38,6 +38,7 @@ def settings(app):
     entry("tolerance","매칭 허용 오차 (ms)",40)
     label(body,"XC 제어  ·  영상만 사용할 때는 IP를 비워두세요.",10,True,LIME).pack(fill="x",pady=(12,4))
     entry("host","카메라 IPv4")
+    entry("freed_port","FreeD UDP (0 = 끔)",0)
     entry("user","XC 사용자")
     entry("password","XC 비밀번호")
     label(body,"수평 정립 설치  ·  ZED가 원점, 오른쪽 +X, 위 +Y, 전방 −Z",9,color=MUTED).pack(fill="x",pady=5)

@@ -33,6 +33,18 @@ def prepare(root, mesh, out, seconds=3, degrees=None):
     if (len(xyz), len(faces)) != (info["vertices"], info["triangles"]):
         raise ValueError("fusion geometry and report disagree")
     mode = "sweep" if len(take.cameras) == 1 and not info.get("pose_replay") else "orbit"
+    rear_offset = None
+    if info.get("rear_camera") and degrees is None:
+        from .geometry import orbit_params
+        from .bundle import CameraInfo
+        rear_cam = CameraInfo(**info["rear_camera"])
+        r,az,el = orbit_params(take.cameras[0].position,take.pivot)
+        rr,ra,re = orbit_params(rear_cam.position,take.pivot)
+        signed = (ra-az+180)%360-180
+        if min(r,rr)<.1 or abs(signed)<1:
+            raise ValueError("invalid camera baseline for an orbit")
+        mode,degrees = "orbit",abs(signed)
+        rear_offset = (signed/degrees,re-el,rr/r)
     if degrees is None:
         degrees = 18 if mode == "sweep" else 360
     cam = take.cameras[0]
@@ -40,7 +52,14 @@ def prepare(root, mesh, out, seconds=3, degrees=None):
     for shot in bullet_time_plan(take.frame_count, frame, mode=mode, orbit_deg=degrees,
                                  fps=take.fps, orbit_seconds=seconds,
                                  include_pre=False, include_post=False):
-        pose = orbit_from_reference(cam.pose, info.get("pose_pivot",take.pivot), shot.yaw_deg, shot.pitch_deg)
+        if rear_offset:
+            from dataclasses import replace
+            sign,elevation,ratio = rear_offset
+            fraction = shot.yaw_deg/degrees
+            shot = replace(shot,yaw_deg=shot.yaw_deg*sign,pitch_deg=fraction*elevation)
+            pose = orbit_from_reference(cam.pose,take.pivot,shot.yaw_deg,shot.pitch_deg,1+fraction*(ratio-1))
+        else:
+            pose = orbit_from_reference(cam.pose, info.get("pose_pivot",take.pivot), shot.yaw_deg, shot.pitch_deg)
         key = camera_to_ue(pose)
         if plan:
             for axis in ("yaw", "roll"):
@@ -56,14 +75,15 @@ def prepare(root, mesh, out, seconds=3, degrees=None):
     out.mkdir(parents=True, exist_ok=False)
     write_glb(out / "Fused.glb", [dict(positions=xyz, colors=colors, indices=faces,
               normals=vertex_normals(xyz, faces))], mesh_name="Fused")
-    if mesh.name == "scene.glb" and info.get("objects"):
+    if (mesh.name=="combined.glb" and info.get("rear_camera")) or (mesh.name=="scene.glb" and info.get("objects")):
         import numpy as np
         import re
         from .virtual_rig import read_source
         from .object_layers import join
-        names = ["background"] + [r["name"] for r in info["objects"]]
-        if len(set(names)) != len(names) or any(
-                not re.fullmatch(r"[0-9]+_(plane|surface)", n) for n in names[1:]):
+        names = (["front","rear"] if mesh.name=="combined.glb" else
+                 ["background"] + [r["name"] for r in info["objects"]])
+        if mesh.name!="combined.glb" and (len(set(names)) != len(names) or any(
+                not re.fullmatch(r"[0-9]+_(plane|surface)", n) for n in names[1:])):
             raise ValueError("invalid object names")
         parts = [read_source(mesh.with_name(n+".glb")) for n in names]
         merged = join(parts)

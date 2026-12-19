@@ -162,7 +162,7 @@ python -m bt object-layers --take $p --mesh "$p/quality01/best.glb" --plane 408 
 5. 실제 제어가 필요하면 촬영을 종료하고 카메라의 XC 제어 IPv4, 사용자 및 비밀번호를 로컬 설정에 입력합니다. 다시 LIVE를 시작하고 선수를 우클릭한 다음 **추적 켜기**를 누릅니다. 카메라가 회전할 수 있으니 첫 기동 전 가동 영역과 방향을 확인하세요. XC는 HTTP Digest, 기본 HTTP 포트 80 및 절대각 명령을 사용합니다. 신뢰하는 촬영망에서만 사용하세요. 버튼으로 추적을 끄거나 모니터를 숨기면 추적을 해제합니다. 깊이·영상이 오래되면 이동을 중단하고 정지 명령을 시도합니다. 통신 장애 시 물리적 정지는 보장할 수 없습니다. 표시 각도는 명령 목표이며 실제 엔코더 값이 아닙니다.
 6. **ZED + Canon · 듀얼 리플레이**를 선택해 F8 또는 후보 승인으로 저장합니다. 진입 → 선택 순간 정지 → 이후 동작을 양쪽에서 비교합니다. **ZED + Canon · UE 회전 삽입**은 같은 편집 중간에 ZED 기반 ±18° UE 5.8 회전을 삽입합니다. Auto 모드도 같은 경로를 사용합니다. 저장 후 자동 불릿타임을 껐다면 기본값은 원본만 저장입니다.
 
-후면 영상은 별도 OpenCV 프로세스에서 수신·재연결합니다. BT_DIRECTOR_PYTHON 환경에 OpenCV가 필요합니다. 입력은 가로 최대 1920px JPEG로 변환하며 RAM 버퍼는 최대 400MB 또는 설정 길이+4초입니다. 긴 고해상도 구간에서는 오래된 후면 프레임이 먼저 만료될 수 있습니다. 일반 ZED 원본은 기존 형식 그대로 보존합니다. 테이크의 `canon/sync.json`에 정면 프레임별 후면 파일과 보정 후 수신 시각 차이를, `canon/*.jpg`에 대응 영상을 기록합니다. 매칭되지 않은 후면은 NO MATCHED FRAME으로 표시합니다. **후면 RGB를 깊이로 간주하지 않습니다.** FreeD 수신, 자동 외부 보정, 후면 RGB의 3D 융합은 이번 구현 범위에 포함하지 않았습니다.
+후면 영상은 별도 OpenCV 프로세스에서 수신·재연결합니다. BT_DIRECTOR_PYTHON 환경에 OpenCV가 필요합니다. 입력은 가로 최대 1920px JPEG로 변환하며 RAM 버퍼는 최대 400MB 또는 설정 길이+4초입니다. 긴 고해상도 구간에서는 오래된 후면 프레임이 먼저 만료될 수 있습니다. 일반 ZED 원본은 기존 형식 그대로 보존합니다. 테이크의 `canon/sync.json`에 정면 프레임별 후면 파일과 보정 후 수신 시각 차이를, `canon/*.jpg`에 대응 영상을 기록합니다. 매칭되지 않은 후면은 NO MATCHED FRAME으로 표시합니다. **후면 RGB를 깊이로 간주하지 않습니다.** 저장 후 아래 **후면 통합**에서 두 시점을 보정하고 후면 깊이를 추정할 수 있습니다.
 
 ~~~powershell
 python -m tools.check_canon_rtsp
@@ -172,6 +172,27 @@ python -m bt highlight --take "테이크경로" --mode dual-ue --out "다른새�
 ~~~
 
 재생성할 때는 실제 경로로 바꾸세요. 첫 명령은 FFmpeg로 만든 H.264를 루프백 RTSP에서만 송수신합니다. 프로토콜 참고 문서는 [Canon 제품 안내](https://www.usa.canon.com/shop/p/cr-n300) 및 [XC 사양서](https://output.nl/u/images/canon-xc-control-protocol-specifications-005.pdf)입니다.
+
+## Canon 후면 통합 · FreeD, 공간 보정, AI 깊이와 UE
+
+1. **FreeD 선택 설정** — CR-N300에서 FreeD D1의 전송 목적지를 촬영 PC와 UDP 포트로 지정합니다. Orbit Studio의 CR-N300 설정에서 송신 카메라의 IPv4와 동일한 포트(1024~65535)를 입력하세요. 0은 끔입니다. LIVE에서 각도와 원시 줌 값 또는 대기·포트 오류를 표시합니다. 지정한 IP의 29바이트 D1 패킷만 받으며 체크섬을 검사합니다. [D1 패킷 형식 참고](https://github.com/Aboutdept/AbotuDEPT_Omniverse_Tracking_Extensions/blob/main/README.en.md). 보정한 후면 수신 시각 기준 50ms 이내에 도착한 패킷만 canon/sync.json의 해당 프레임에 저장합니다. 자세 데이터만으로 설치 위치나 렌즈 왜곡이 결정되지는 않습니다.
+2. **촬영** — ZED 한 대와 Canon이 같은 공간을 촬영해야 합니다. 각 카메라를 고정하고 초점과 줌을 유지한 상태에서 시작하세요. 두 화면 모두에서 보이는 고정 표식을 바닥과 벽, 높이가 다른 구조물에 넓게 분산합니다. 장면이 서로 다른 테스트 영상은 보정에 사용할 수 없습니다.
+3. **공간 보정** — 동기화 테이크를 선택한 후 상단 **후면 통합**을 누릅니다. 명시한 정지 프레임이 없으면 이벤트 프레임을 씁니다. 왼쪽 ZED에서 깊이가 유효한 점, 오른쪽 Canon에서 동일한 점을 순서대로 10쌍 이상(권장 20쌍 이상) 지정합니다. **오차 확인**으로 일치점과 픽셀 오차를 검토합니다. 정면 3D와 후면 2D로 핀홀 카메라 내부·외부 파라미터를 추정합니다. 한 평면에 집중된 점, 과도한 오차, 누락된 프레임은 거부합니다. 줌 변경·강한 왜곡·심한 움직임이 있으면 새로 보정하세요.
+4. **실행** — MoGe-2가 설치된 로컬 ComfyUI를 실행하세요. 필요하면 **UE 회전 렌더**를 체크하고 **후면 통합 시작**을 누릅니다. 작업 폴더는 테이크 아래 canon/Reconstruction_*입니다. 실행 전 저장한 같은 이름의 JSON이나 결과 안의 calibration.json은 **보정 불러오기**로 재사용할 수 있습니다. 같은 프레임은 입력 일치 검사를 합니다. 다른 프레임은 같은 테이크, 같은 카메라 ID와 줌, 양쪽 FreeD 기록이 필요합니다. 회전 중심 고정 가정으로 팬·틸트 차이를 적용하며 보정점이 움직이면 오차가 발생합니다.
+5. **검토** — combined.glb와 combined.json은 통합 결과입니다. front.glb, rear.glb를 같은 폴더에 유지하면 UE에서 별도 액터로 불러옵니다. UE 기본 경로는 피벗을 바라보며 정면에서 후면 카메라 위치로 짧은 방향으로 회전합니다. 렌즈 화각은 ZED 기준입니다. 두 카메라로 전 방향의 실측 정보를 확보할 수는 없습니다.
+
+원본 MoGe 깊이(raw_depth_m.npy)를 ZED 대응점으로 미터 단위 보정하고 정면 영상과 색·깊이가 맞는 공통 표면을 우선합니다. 피사체 마스크가 유효하면 정면 실루엣 뒤의 연속된 영역으로 후면 깊이를 제한합니다. 좁은 배경 공백은 양쪽 깊이가 비슷할 때만 보간합니다. rear_depth_m.npy는 보정한 추정 깊이, shared.png는 공통 표면, rear_used.png는 삼각형 제거 전 후면 후보입니다. 정면 메시를 보존하고 정면에서 새로 15mm 초과 충돌이 발생하면 거부합니다. 이 검사는 후면 형상 정확도를 보장하지 않습니다.
+
+~~~powershell
+python -m tools.mock_canon captures/rear_demo
+python -m bt rear-fusion --take captures/rear_demo --pairs captures/rear_demo/pairs.json --out captures/rear_result --render D:/UnrealProjects58/ZedBulletTime/ZedBulletTime.uproject
+python -m pytest tests/test_rear_fusion.py
+~~~
+
+--render를 생략하면 GLB까지만 생성합니다. --pairs는 원본 픽셀 단위 [ZED x, ZED y, Canon x, Canon y] 배열의 목록입니다. --calibration을 대신 사용할 수 있습니다. 시뮬레이터는 120° 떨어진 카메라의 정답 깊이로 공통 가시점을 골라 대응점을 생성합니다. 재구성 코드는 truth.npy를 읽지 않습니다. 이 장면으로 알고리즘을 조정했으므로 아래 수치는 제어된 개발 사례이며 실전 성능 추정치가 아닙니다.
+
+- 합성 후면 시점에서 정면 메시만 사용한 화면 채움률 40.84%, 통합 후 97.09%. 검은 공백을 채워도 깊이가 틀릴 수 있습니다.
+- 피사체와 공에 해당하는 픽셀 중 정답과 15cm 이내인 비율은 초기 통합 8.18%, 보완 후 64.44%입니다. 보완 후 절대 깊이 오차 중앙값은 5.92cm입니다. 중간 시점의 벽 잔상, 바닥 경계와 팔다리 결손이 남습니다. 실제 CR-N300과 실제 경기 검증은 별도입니다.
 
 ## LIVE DIRECTOR · 하이라이트 리플레이
 
@@ -562,10 +583,11 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
+| Canon 후면 통합 | 베타 | FreeD 루프백 및 합성 120° 대응점, 실제 ComfyUI와 UE 5.8 90프레임 렌더 확인 |
 | Canon CR-N300 | 베타 | ZED 실기 + 모의 후면 60/60 매칭. 로컬 RTSP 수신, 모의 XC, UE 45프레임 삽입 확인. 실제 Canon 제어 및 광학 동기화 미검증 |
 | LIVE DIRECTOR | 베타 | 실제 ZED 2i VGA 47프레임 저장과 MP4 출력, 실촬영 AI 리그, 합성 4대 및 관절 360° UE 출력 확인. 실제 경기 감지율은 미측정 |
 | 객체 분리 β | 실험 | 실촬영 모니터 분리 및 UE 별도 액터 렌더 완료. 색 변화 한도 초과로 기본 적용 보류 |
-| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 274개 + `node` 21개 통과) |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 281개 + `node` 21개 통과) |
 | 환경 진단·USB 토폴로지·캘리브레이션 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·카메라별 USB 2.0/3.x(`PID_F880` UVC 기준)·PCI xHCI 컨트롤러 토폴로지 + `--calib` ZED360 360° 커버리지·광축 교차점 점검 + 실물 ZED 2i `--usb2-fallback` 실촬영 통과 |
 | 멀티 ZED 성능 & 4캠 리그 기능 (`capture_zed.py`) | ✅ | pytest 59개 통과(노출/WB 통일 잠금·3D 월드 원통 매트·혼합 해상도/FPS 가드·`--max-skew-ms`/`--drop-skewed`·`--body-cameras all` 3D 융합+ID 유지·`--workers`) + **실물 ZED 2i `--stream-save`·`--matte auto-fixed`·`--body BODY_38` 실검증 통과** |
 | **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 6개 통과(360° AI 순환 보간·원거리 쉘 통합) + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |

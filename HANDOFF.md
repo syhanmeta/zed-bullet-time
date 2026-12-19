@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/canon-reconstruct`의 FreeD UDP, 대응점 보정, 후면 MoGe-2 보정, 통합 GLB 및 UE 카메라 경로를 README의 Canon 후면 통합 절에 정리했습니다. 합성 장면 검증을 마쳤고 실기 Canon은 미검증입니다.
+
 - `codex/canon-hybrid`에 ZED 2i + CR-N300 선택 입력, XC 추적, 듀얼 리플레이 및 UE 회전 삽입을 구현했습니다. 실제 Canon 연결 정보가 없어 하드웨어 시험은 남아 있습니다. README의 Canon 절을 먼저 확인하세요.
 
 - `codex/live-director`에 감지·후보 승인·자동 저장·리플레이 출력 및 선택 송출을 연결했습니다. 시작은 README의 LIVE DIRECTOR 절을 따르세요. BT_DIRECTOR_PYTHON 별도 환경을 사용합니다.
@@ -74,7 +76,7 @@
 
 ## 다음 할 일 (우선순위)
 
-- CR-N300 실기 RTSP 및 XC HTTP Digest 응답을 확인하고 공통 점멸로 지연을 측정하세요. 현장 좌표를 입력하고 좌우 예상각을 확인한 뒤에만 모터 추적을 켜세요. FreeD 텔레메트리와 후면 투영을 위한 내부·외부 보정은 다음 단계입니다.
+- CR-N300 실기 RTSP 및 XC HTTP Digest 응답을 확인하고 공통 점멸로 지연을 측정하세요. 현장 좌표를 입력하고 좌우 예상각을 확인한 뒤에만 모터 추적을 켜세요. 실제 FreeD 회전 부호와 줌 값, 렌즈 왜곡, PTZ 헤드 회전 중심 오프셋을 실측하세요. 독립 촬영본으로 사람·공 실루엣과 바닥, 잔상 및 가림 해소 정확도를 재검증하세요.
 
 - 농구 실제 경기에서 덩크·일반 점프·레이업·득점 실패를 라벨링하고 검출률, 오탐, 정점 시간 오차를 측정하세요. BODY_18 선수가 있는 실촬영, NDI/Spout 외부 수신, 실제 동기화 멀티캠 회전은 추가 검증이 필요합니다.
 
@@ -110,6 +112,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/canon-reconstruct · 후면 통합
+- bt/freed.py는 송신 IP·D1 체크섬을 검사하고 bt/canon.py에서 수신 시각을 맞춥니다. bt/rear_picker.py와 rear_calibration.py는 대응점 보정, rear_fusion.py는 로컬 MoGe와 정면 실측을 사용합니다. 기본적으로 캡처 후 운영자가 대응점을 지정합니다. 사용법은 README 참고.
+- ~/BulletTime/RearQA01 아래 take는 합성 120° 장면, result는 첫 통합, verified는 최종 결과, quality.json은 각 시도 지표입니다. verified/compare.mp4는 초기(왼쪽)와 최종(오른쪽) 비교입니다. UE 맵 /Game/BulletTime/Fusion_001676804f/Map_Fusion_001676804f. 분리 액터 2개, 1280×720 30fps 90프레임입니다. 중간 버전 final 폴더 대신 verified를 사용하세요.
+- 정면 15mm 초과 새 충돌 0, 후면 채움률 97.09%, 합성 인물·공 영역에서 정답 깊이 ±15cm 비율 64.44%. 실제 카메라에서는 미검증이며 동일한 합성 장면에서 튜닝한 수치입니다. Python 281개, Node 21개 통과. ComfyUI 테스트 서버를 종료했습니다.
 
 ### Codex · codex/canon-hybrid · ZED + CR-N300
 - bt/canon.py, canon_ui.py, dual_replay.py, tools/canon_feed.py와 LIVE/DIRECTOR를 연결했습니다. ZED 원본과 후면은 별도 파일입니다. 제어 IP를 비워두면 각도만 미리 봅니다. 실제 후면 RGB로 3D를 생성하지 않습니다.

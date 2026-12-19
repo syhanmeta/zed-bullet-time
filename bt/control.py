@@ -127,6 +127,13 @@ class Console:
         except (ValueError, OSError, KeyError) as exc:
             self.status.set("테이크와 정지 프레임을 확인하세요. " + str(exc))
             return
+        if mode=="rear-fusion":
+            from .rear_picker import pick
+            try:
+                pick(self,path,frame if self.freeze.get().strip() else None)
+            except (ValueError,OSError,IndexError,KeyError,TypeError) as exc:
+                self.status.set("Canon 동기화 테이크를 확인하세요. "+str(exc))
+            return
         if mode in ("object-layers","render-fusion","virtual-rig","refine-rig"):
             from tkinter import filedialog
             if mode=="refine-rig":
@@ -256,6 +263,7 @@ class Console:
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
                          "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
                          "highlight":"하이라이트 렌더링 중",
+                         "rear-fusion":"Canon 후면 깊이 추정 및 메시 통합 중",
                          "object-layers":"객체 분리 및 배경 복원 중",
                          "virtual-rig":"가상 카메라 12대 · AI 복원 실험 중",
                          "refine-rig":"저장된 리그 · 품질 검사 및 보정 중",

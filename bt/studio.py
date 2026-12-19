@@ -74,6 +74,9 @@ class Studio:
             logo.create_oval(3+offset,9,28+offset,34,outline=LIME,width=2)
         tk.Label(mast,text="Orbit Studio",font=("Segoe UI",19,"bold"),bg=WHITE,fg=INK).pack(side="left")
         from .canon_ui import settings
+        rear = self.action(mast,"후면 통합",lambda:app.process("rear-fusion"),DARK,LIME)
+        rear.pack(side="right",padx=4)
+        self.processing.append(rear)
         self.action(mast,"CR-N300",lambda:settings(app),DARK,LIME).pack(side="right",padx=6)
         self.action(mast,"장치 진단",lambda:app.start(["doctor"]),WHITE,INK).pack(side="right",padx=20)
         body = frame(root)

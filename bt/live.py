@@ -141,7 +141,10 @@ class Monitor:
         for i, view in enumerate(views[:4]):
             picture, info = self.cells[i]
             if "control" in view:
-                info.configure(text="CR-N300    /    "+view["state"]+"    ·    "+view["control"])
+                fd = view.get("freed")
+                status = ("%.1f° / %.1f°   Z %d"%(fd["pan"],fd["tilt"],fd["zoom"])
+                          if fd else view.get("freed_state","off"))
+                info.configure(text="CR-N300   "+view["state"]+"   ·   "+view["control"]+"   ·   FreeD "+status)
                 if not view["image"]:
                     picture.delete("all")
                     picture.create_text(20,32,text="후면 영상 대기 중",anchor="w",fill=LIME)
