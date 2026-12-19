@@ -118,7 +118,7 @@ class Console:
         except (ValueError, OSError, KeyError) as exc:
             self.status.set("테이크와 정지 프레임을 확인하세요. " + str(exc))
             return
-        args = {"web":["export-web"],"ai":["comfy","inpaint","--backend","auto"],"ue":["export-unreal"],"video":["export-video"]}[mode]
+        args = {"fusion":["fuse"],"web":["export-web"],"ai":["comfy","inpaint","--backend","auto"],"ue":["export-unreal"],"video":["export-video"]}[mode]
         args += ["--take",str(path),"--freeze",str(frame)]
         if mode == "video":
             args += ["--out",str(path / ("replay_%s.mp4" % uuid.uuid4().hex[:8]))]

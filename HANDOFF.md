@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- 추가 브랜치 `codex/multiview`에서 정지 프레임 3D 통합을 지원합니다. README의 3D 통합 절과 아래 세션 로그 참조.
+
 - **기준 브랜치**: `main` · 마지막 갱신: 2026-12-18 · Antigravity (Gemini 4 Neon) — **4× ZED 2i 360° 리그 대비 5대 핵심 업그레이드 구현 + 2차 독립 QA 리뷰/수정 및 전 파이프라인 검증 완료**
 - **실제 환경으로 검증 완료**
   - **ZED 2i 실촬영 완료(2026-12-18)**:
@@ -54,6 +56,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- 실물 다중 ZED의 동기화·보정 오차와 융합 결과를 검증하고 Unreal에서 정점 색상 표시를 확인합니다.
+
 > **실제 운용 PC(예정)**: Lenovo ThinkStation P8: Threadripper PRO 7985WX, **RTX 6000 Ada 48GB**, RAM 128GB.
 > P8 이전은 `setup/README_P8_SETUP.md`와 GitHub Release `p8-setup-v1`으로 원클릭 재현 가능합니다.
 
@@ -82,6 +86,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/multiview · 정지 프레임 융합
+- 전체 테스트 Python 214개, Node 21개 통과.
+- `bt/fusion.py`, GLB COLOR_0, Studio 3D 통합 버튼, `tests/test_fusion.py` 추가. 기존 UE 경로와 독립적입니다.
+- ring4 합성 4대 30번 프레임에서 공유 격자점 12,509개. 실물 orbitA01 22번에서 실측 정점 26,232개의 위치와 색상 모두 유지. 좌우 MoGe 스케일 보정 후 겹침 구간 중앙 상대 오차 3.93%, 4.42%. 실측 51,094 → 보완 61,762 삼각형. 모델은 사용자 BulletTime/captures/orbitA01/fusion 아래에 두었으며 Git에 포함하지 않았습니다.
+
 
 ### Codex · LIVE 리플레이 · `codex/live-replay`
 

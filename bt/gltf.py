@@ -84,6 +84,11 @@ def glb_bytes(primitives: Sequence[Dict[str, Any]], generator: str = "zed-bullet
             raise ValueError("primitive %d: index out of range" % i)
         name = str(p.get("name") or "prim%d" % i)
         attrs = {"POSITION": add_accessor(pos, FLOAT, "VEC3", ARRAY_BUFFER, minmax=True)}
+        if "colors" in p:
+            colors = np.ascontiguousarray(p["colors"], dtype="<f4").reshape(-1, 3)
+            if len(colors) != len(pos) or not ((colors >= 0) & (colors <= 1)).all():
+                raise ValueError("invalid linear vertex colors")
+            attrs["COLOR_0"] = add_accessor(colors, FLOAT, "VEC3", ARRAY_BUFFER)
         normals = p.get("normals")
         if normals is not None:
             nrm = np.ascontiguousarray(normals, dtype="<f4").reshape(-1, 3)

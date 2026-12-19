@@ -12,6 +12,7 @@ import importlib
 import sys
 
 STAGES = [
+    "fusion",
     "control",
     "doctor",         # doctor    : check Python, GPU, ZED USB link, ComfyUI, UE5, FFmpeg
     "mock_capture",   # mock      : synthetic take, no hardware
