@@ -21,6 +21,7 @@ class Concert:
         self.broadcasting = self.stopping = False
         self.room = self.folder = self.workspace = self.music = None
         self.track_name = ""
+        self.surround = False
         self.keys = []
         self.page = frame(app.root)
         header = frame(self.page)
@@ -292,12 +293,45 @@ class Concert:
             webbrowser.open(out.as_uri())
         self.app.start(args,done)
 
+    def ue_panel(self):
+        url = self.link.get()
+        win = tk.Toplevel(self.page,bg=WHITE)
+        win.title("Orbit Concert · UE 5.8")
+        win.transient(self.app.root)
+        panel = frame(win,WHITE,padx=24,pady=18)
+        panel.pack()
+        label(panel,"UE 5.8  ·  가상 공연장",15,True,PINK).pack(anchor="w")
+        views = {"무대 정면":"front","객석 2층":"balcony"}
+        if self.surround:
+            views.update({"무대 측면":"wing","무대 후면":"back","자동 회전 · 12초":"orbit"})
+        views["원본 전체 · 무대 끄기"] = "raw"
+        label(panel,"시작 시점",10,True).pack(anchor="w",pady=(16,4))
+        choice = ttk.Combobox(panel,state="readonly",values=list(views),width=36)
+        choice.pack(fill="x")
+        choice.current(0)
+        label(panel,"공연자 영역 반경 (m)",10,True).pack(anchor="w",pady=(14,0))
+        radius = tk.Scale(panel,from_=.4,to=4,resolution=.1,orient="horizontal",
+                          bg=WHITE,fg=INK,highlightthickness=0,length=340)
+        radius.set(1.4)
+        radius.pack(fill="x")
+        choice.bind("<<ComboboxSelected>>",lambda _:radius.configure(
+            state="disabled" if views[choice.get()]=="raw" else "normal"))
+        label(panel,"빈 레벨의 원점에 임시 무대를 만듭니다.\n수동 시점은 우클릭 + WASD · 같은 명령으로 종료"+
+              ("" if self.surround else "\n단방향 입력은 뒤쪽 정보가 없습니다."),10,color=MUTED).pack(anchor="w",pady=14)
+        def copy():
+            script = Path(__file__).resolve().parents[1]/"unreal/concert_cloud.py"
+            command = f'py "{script.as_posix()}" "{url}" {views[choice.get()]} {radius.get():.1f}'
+            win.destroy()
+            if self.broadcasting and url==self.link.get():
+                self.page.clipboard_clear()
+                self.page.clipboard_append(command)
+                self.app.status.set("UE 5.8 출력 로그 콘솔에 붙여넣으세요. LiDAR Point Cloud 플러그인이 필요합니다.")
+        button(panel,"UE 수신 명령 복사",copy,PINK,DARK).pack(fill="x")
+        win.grab_set()
+
     def live_options(self):
         if self.broadcasting:
-            script = Path(__file__).resolve().parents[1]/"unreal/concert_cloud.py"
-            self.page.clipboard_clear()
-            self.page.clipboard_append(f'py "{script.as_posix()}" "{self.link.get()}"')
-            self.app.status.set("UE 5.8 출력 로그 콘솔에 붙여넣으세요. LiDAR Point Cloud 플러그인이 필요합니다.")
+            self.ue_panel()
             return
         win = tk.Toplevel(self.page,bg=WHITE)
         win.title("Orbit Concert · 실시간 3D 송출")
@@ -343,6 +377,7 @@ class Concert:
     def progress(self,info):
         if not self.broadcasting or self.stopping: return
         if info["kind"]=="ready":
+            self.surround = info.get("surround",False)
             self.link.set(info["url"])
             self.state.configure(text="●   "+("리허설" if info["source"]=="rehearsal" else "ZED LIVE"))
             self.controls()

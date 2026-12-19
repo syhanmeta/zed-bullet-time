@@ -5,11 +5,17 @@ import ipaddress
 import json
 import struct
 import sys
+from pathlib import Path
+import runpy
+import math
 import threading
 import time
 from urllib import parse,request
 
 import unreal
+
+
+stage = runpy.run_path(str(Path(__file__).with_name("concert_stage.py")))
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -18,7 +24,11 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 
 class LiveCloud:
-    def __init__(self,url):
+    def __init__(self,url,view="raw",radius=1.4):
+        if (view not in ("raw","orbit") and view not in stage["VIEWS"]) or not .4<=radius<=4:
+            raise ValueError("Invalid stage view or radius")
+        self.view,self.radius = view,radius
+        self.scenery = self.background = self.original = None
         target = parse.urlsplit(url)
         if target.scheme!="http" or not ipaddress.ip_address(target.hostname).is_private:
             raise ValueError("Expected a local Orbit Studio room")
@@ -52,8 +62,51 @@ class LiveCloud:
             except (OSError,ValueError,KeyError,struct.error):
                 self.stop.wait(.3)
 
+    def aim(self,view):
+        self.view = view
+        if view=="orbit":
+            self.angle = 0.0
+            view = "front"
+        self.place(stage["VIEWS"][view])
+
+    def place(self,position):
+        eye = unreal.Vector(*position)
+        editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+        if self.original is None:
+            self.original = editor.get_level_viewport_camera_info()
+        target = unreal.Vector(0,0,120)
+        eye = unreal.Vector(eye.x,eye.y,eye.z+120)
+        editor.set_level_viewport_camera_info(eye,unreal.MathLibrary.find_look_at_rotation(eye,target))
+
+    def decorate(self,subsystem):
+        self.scenery = subsystem.spawn_actor_from_class(unreal.LidarPointCloudActor,
+                        unreal.Vector(0,0,120),unreal.Rotator(),transient=True)
+        self.scenery.set_actor_label("Orbit LED Arena")
+        self.background = unreal.LidarPointCloud()
+        self.background.set_data(self.convert(stage["venue"]()))
+        comp = self.scenery.get_component_by_class(unreal.LidarPointCloudComponent)
+        comp.set_point_cloud(self.background)
+        comp.set_editor_property("point_size",1.0)
+        self.aim(self.view)
+
+    @staticmethod
+    def convert(rows):
+        points = []
+        for x,y,z,r,g,b in rows:
+            p = unreal.LidarPointCloudPoint()
+            p.location = unreal.Vector3f(x,y,z)
+            p.color = unreal.Color(r=r,g=g,b=b,a=255)
+            points.append(p)
+        return points
+
     def tick(self,dt):
         try:
+            if self.actor and not unreal.SystemLibrary.is_valid(self.actor):
+                self.close()
+                return
+            if self.view=="orbit" and self.actor:
+                self.angle += math.tau*min(dt,.25)/12
+                self.place((340*math.sin(self.angle),340*math.cos(self.angle),22))
             if not self.queue:
                 if time.monotonic()-self.last>4:
                     unreal.log_warning("Orbit live input stopped")
@@ -69,20 +122,25 @@ class LiveCloud:
                 self.actor.set_actor_label("Orbit Live Stage")
                 comp = self.actor.get_component_by_class(unreal.LidarPointCloudComponent)
                 comp.set_point_cloud(self.cloud)
-                comp.set_editor_property("point_size",2.5)
+                comp.set_editor_property("point_size",2.5 if self.view=="raw" else 1.85)
+                if self.view!="raw":
+                    self.decorate(subsystem)
             self.actor.set_is_temporarily_hidden_in_editor(not raw)
             self.last = time.monotonic()
             if not raw:
                 return
             # Bound work per editor tick and keep only the latest received frame.
-            step = max(1,(len(raw)//10+5999)//6000)
-            points = []
-            for i in range(0,len(raw),10*step):
-                x,y,z,r,g,b = struct.unpack_from("<hhhBBB",raw,i)
-                p = unreal.LidarPointCloudPoint()
-                p.location = unreal.Vector3f(x*.1,z*.1,y*.1)
-                p.color = unreal.Color(r=r,g=g,b=b,a=255)
-                points.append(p)
+            if self.view=="raw":
+                step = max(1,math.ceil(len(raw)/60000))
+                rows = ((x*.1,z*.1,y*.1,r,g,b) for x,y,z,r,g,b in
+                        (struct.unpack_from("<hhhBBB",raw,i) for i in range(0,len(raw),10*step)))
+            else:
+                rows = list(stage["performers"](raw,self.radius))
+                if not rows:
+                    self.actor.set_is_temporarily_hidden_in_editor(True)
+                    return
+                rows = rows[::math.ceil(len(rows)/12000)]
+            points = self.convert(rows)
             self.cloud.set_data(points)
             self.meta = meta
             self.frames += 1
@@ -97,8 +155,12 @@ class LiveCloud:
             return
         self.stop.set()
         unreal.unregister_slate_post_tick_callback(self.handle)
-        if self.actor and unreal.SystemLibrary.is_valid(self.actor):
-            unreal.get_editor_subsystem(unreal.EditorActorSubsystem).destroy_actor(self.actor)
+        for actor in (self.actor,self.scenery):
+            if actor and unreal.SystemLibrary.is_valid(actor):
+                unreal.get_editor_subsystem(unreal.EditorActorSubsystem).destroy_actor(actor)
+        if self.original:
+            unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).set_level_viewport_camera_info(*self.original)
+        self.scenery = self.background = None
         self.actor = self.cloud = None
 
 
@@ -106,6 +168,7 @@ if getattr(builtins,"orbit_cloud",None) and not builtins.orbit_cloud.stop.is_set
     builtins.orbit_cloud.close()
     unreal.log("Orbit cloud disconnected")
 elif len(sys.argv)>1:
-    builtins.orbit_cloud = LiveCloud(sys.argv[1])
+    builtins.orbit_cloud = LiveCloud(sys.argv[1],sys.argv[2] if len(sys.argv)>2 else "raw",
+                                     float(sys.argv[3]) if len(sys.argv)>3 else 1.4)
 else:
     unreal.log_warning("Use the UE command from Orbit Studio's live concert panel")

@@ -83,7 +83,7 @@ class Broadcast:
     def start(self,cameras,pivot,source):
         self.live = LiveStage(cameras,pivot,source,self.args.detail)
         self.room = Room(None,self.args.title,self.args.host,live=self.live)
-        event("ready",url=self.room.url,source=source)
+        event("ready",url=self.room.url,source=source,surround=self.live.stage["surround"])
 
     def rehearsal(self):
         take = Take.load(self.args.take)

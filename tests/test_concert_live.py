@@ -86,6 +86,17 @@ def test_operator_broadcast(zed,tmp_path,monkeypatch,tk_cleanup):
         info = json.loads(get(urls[0]+"stage.json"))
         assert info["source"]==("zed" if zed else "rehearsal")
         assert info["surround"]!=zed
+        assert ui.surround==info["surround"]
+        copied = []
+        monkeypatch.setattr(ui.page,"clipboard_clear",lambda:None)
+        monkeypatch.setattr(ui.page,"clipboard_append",copied.append)
+        ui.live_options()
+        window = ui.page.grab_current()
+        widgets = window.winfo_children()[0].winfo_children()
+        choice = next(w for w in widgets if w.winfo_class()=="TCombobox")
+        assert len(choice["values"])==(3 if zed else 6)
+        widgets[-1].invoke()
+        assert copied[0].endswith('"'+urls[0]+'" front 1.4')
         frame = unpack(get(urls[0]+"live/0"))
         assert frame["tracks"] and frame["points"]>0
         assert unpack(get(urls[0]+"live/"+str(frame["seq"])))["seq"]>frame["seq"]
@@ -101,3 +112,12 @@ def test_operator_broadcast(zed,tmp_path,monkeypatch,tk_cleanup):
             ui.stop()
             wait(lambda:app.proc is None)
         app.close()
+
+
+def test_stage_filter_and_axes():
+    from unreal.concert_stage import performers,venue
+    raw = b''.join(struct.pack("<hhhBBBB",x,y,z,1,2,3,15)
+                   for x,y,z in [(300,500,-200),(0,-990,0),(1200,0,1200),(0,3000,0)])
+    assert list(performers(raw,1.4))==[(30,-20,50,1,2,3)]
+    assert len(list(performers(raw,2)))==2
+    assert 20000<len(list(venue()))<50000
