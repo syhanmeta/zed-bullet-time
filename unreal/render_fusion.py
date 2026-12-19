@@ -38,15 +38,33 @@ def run():
     component = actors[label].static_mesh_component
     # Keep measured high-frequency vertex colour on nearly planar surfaces.
     subsystem = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
-    mesh = component.static_mesh
-    nanite = subsystem.get_nanite_settings(mesh)
-    result["nanite_import"] = nanite.get_editor_property("enabled")
-    if result["nanite_import"]:
-        nanite.set_editor_property("enabled", False)
-        subsystem.set_nanite_settings(mesh, nanite, True)
-        unreal.EditorAssetLibrary.save_loaded_asset(mesh, False)
-    result["nanite_render"] = subsystem.get_nanite_settings(mesh).get_editor_property("enabled")
-    component.set_material(0, material)
+    components = [component]
+    if m.get("object_layers"):
+        layers = importer.import_frames({"frames": m["object_layers"]}, root, dest)
+        result["layer_actors"] = []
+        for i, entry in enumerate(m["object_layers"]):
+            if i == 0:
+                actor = actors[label]
+                component.set_static_mesh(layers[i])
+                if component.static_mesh != layers[i]:
+                    raise RuntimeError("Unable to assign background")
+            else:
+                actor = importer.spawn_from_object(layers[i], importer._vec((0,0,0)), importer._rot())
+                components.append(actor.static_mesh_component)
+            name = "BT_%s_%s" % (m["take"], entry["name"])
+            importer.label_actor(actor, name, m["take"])
+            result["layer_actors"].append(name)
+    result["nanite_import"] = result["nanite_render"] = False
+    for comp in components:
+        mesh = comp.static_mesh
+        nanite = subsystem.get_nanite_settings(mesh)
+        if nanite.get_editor_property("enabled"):
+            result["nanite_import"] = True
+            nanite.set_editor_property("enabled", False)
+            subsystem.set_nanite_settings(mesh, nanite, True)
+            unreal.EditorAssetLibrary.save_loaded_asset(mesh, False)
+        result["nanite_render"] |= subsystem.get_nanite_settings(mesh).get_editor_property("enabled")
+        comp.set_material(0, material)
     camera = actors[result["camera"]].get_cine_camera_component()
     pp = camera.get_editor_property("post_process_settings")
     for key, value in [("auto_exposure_method", unreal.AutoExposureMethod.AEM_MANUAL),

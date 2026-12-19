@@ -56,6 +56,26 @@ def prepare(root, mesh, out, seconds=3, degrees=None):
     out.mkdir(parents=True, exist_ok=False)
     write_glb(out / "Fused.glb", [dict(positions=xyz, colors=colors, indices=faces,
               normals=vertex_normals(xyz, faces))], mesh_name="Fused")
+    if mesh.name == "scene.glb" and info.get("objects"):
+        import numpy as np
+        import re
+        from .virtual_rig import read_source
+        from .object_layers import join
+        names = ["background"] + [r["name"] for r in info["objects"]]
+        if len(set(names)) != len(names) or any(
+                not re.fullmatch(r"[0-9]+_(plane|surface)", n) for n in names[1:]):
+            raise ValueError("invalid object names")
+        parts = [read_source(mesh.with_name(n+".glb")) for n in names]
+        merged = join(parts)
+        if not all(np.array_equal(merged[k], a) for k,a in
+                   (("positions",xyz), ("colors",colors), ("indices",faces))):
+            raise ValueError("object layers disagree with scene")
+        manifest["object_layers"] = []
+        for i,(name,part) in enumerate(zip(names,parts)):
+            part["normals"] = vertex_normals(part["positions"], part["indices"])
+            file = "Layer_"+name+".glb"
+            write_glb(out/file, [part], mesh_name="Layer_"+name)
+            manifest["object_layers"].append(dict(capture_frame=i,file=file,name=name))
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf8")
     return manifest
 

@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- `codex/object-layers`에서 Orbit Studio 객체 분리 β, SlimSAM 프롬프트, 실측 보호, UE 개별 액터를 추가했습니다. 기본 결과는 유지합니다. README의 객체 분리 절을 참조하세요.
+
 - `codex/rig-quality`에서 새 AI 리그의 선택적 보정과 저장된 리그용 `refine-rig`를 추가했습니다. README의 품질 보정 절을 확인하세요.
 
 - `codex/rig-expansion`에서 2단계 확장과 동일 경로 3종 검증을 추가했습니다. README의 2단계 확장 실험 참조.
@@ -68,6 +70,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- 객체 분리는 실제 옆면 대조 촬영 후 배경 평면과 모니터 뒷판 위치를 교정하세요. 기존 색상 검사 한도를 유지하고 선택 영역 안팎의 잔차를 별도로 측정하세요.
+
 - 실물 다중 ZED의 동기화·보정 오차와 융합 결과를 검증하고 실측 다중 시점으로 360° 렌더 테스트를 진행합니다.
 
 > **실제 운용 PC(예정)**: Lenovo ThinkStation P8: Threadripper PRO 7985WX, **RTX 6000 Ada 48GB**, RAM 128GB.
@@ -98,6 +102,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/object-layers · 객체 분리와 UE 개별 액터
+- `bt/object_layers.py`, `bt/object_picker.py`, `tools/slimsam_boxes.py` 추가. 앱에서 드래그한 상자 좌표를 명령으로 전달하는 것까지 확인했습니다. 실제 생성은 CLI로 실행했습니다. ComfyUI 테스트 서버를 종료했습니다.
+- ~/BulletTime/captures/orbitA01/quality01/best.glb 기준. objects02는 2개 패널, objects03은 1개, objects05는 실측 보호 후 1개입니다. 최종본은 objects02/01_plane.png와 objects03/background.png를 재사용했습니다. UE 맵 /Game/BulletTime/Fusion_7347f878aa/Map_Fusion_7347f878aa. objects05에는 comparison.mp4, qa.json, scene.glb와 분리 파일이 있습니다.
+- Python 248개, Node 21개 통과. 렌더 비교는 기존 색상 기준 탈락, 후방 오차 증가. README에 수치와 재현 방법을 기록했습니다. 일반 곡면은 합성 테스트만 완료했습니다.
 
 ### Codex · codex/rig-quality · 품질 보정 2회
 - `bt/rig_quality.py`와 Studio 보정 횟수 및 저장된 리그 보정 버튼을 추가했습니다. 기존 실행은 보정 0회입니다. `tests/test_rig_quality.py`에 고립 면, 카메라 배치, 회귀 감지, 자동 복구, 색 변화와 면 ID 검사가 있습니다.

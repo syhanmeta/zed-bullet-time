@@ -131,6 +131,26 @@ python -m bt refine-rig --take $p --rig "$p/rig45" --passes 2 --project "D:/Unre
 - 승인 조건은 평균 점유율 +0.1%p 이상, 각 시점 기존 가시 영역 손실이 화면의 0.5% 이하, 점유율 감소 0.2%p 이하, 기존 영역 RGB 평균 절대 변화 1.5/255 이하입니다. 98% 도달 또는 거부 시 중지하고 직전 승인본을 유지합니다. 왕복 영상에서는 원래 안정적이던 픽셀의 큰 색상 잔차 변화 비율도 검사합니다(0.2% 초과 시 보정 전 기준으로 복구). 움직이는 물체의 실제 잔상이나 가려진 면의 정확성을 증명하는 검사는 아닙니다.
 - orbitA01 22번 실험에서 고정 12시점 평균 88.78% → 91.43% → 92.04%, ±45° 60프레임 왕복 평균 89.53% → 92.52%였습니다. 우측 모니터 뒤의 빈 공간과 늘어난 형상이 남습니다.
 
+## 객체 분리 β · 단일 카메라용 선택 기능
+
+1. Orbit Studio에서 촬영한 테이크를 고르고 재생 바의 **객체 분리 β**를 클릭합니다. 같은 테이크의 통합 GLB 또는 AI 리그 보정본 `best.glb`와 같은 이름의 JSON이 필요합니다. 앱은 메시의 정지 프레임을 엽니다. 다른 촬영본도 프레임 번호가 같을 수 있으니 원본을 확인하세요.
+2. 모니터처럼 평평한 물체는 기본 상태에서, 사람이나 가구는 **일반 물체**를 체크한 뒤 각각 드래그합니다. 겹치면 평면이 먼저이고 같은 종류는 먼저 선택한 영역이 우선입니다. **평면 뒷판 12mm**는 모든 평면에 가상의 어두운 뒷면과 옆면을 붙입니다. 벽에는 끄세요.
+3. **분리 시작**을 누릅니다. 기본 배경 보정은 로컬 ComfyUI(127.0.0.1:8188)의 LaMa를 사용합니다. 서버가 없으면 **ComfyUI 없이 채우기**를 선택하세요. 이 옵션도 드래그 분할에는 SlimSAM이 필요합니다.
+4. 결과 폴더의 PNG를 확인하고 **UE 렌더**에서 `scene.glb`를 선택합니다. 같은 폴더의 `scene.json`, `background.glb`, 번호별 GLB를 유지하세요. 각 메시를 합쳐 원본 장면과 일치하는지 검사하고 UE에 개별 액터로 만듭니다. 조정은 렌더 후 생성된 맵에서 하세요. 결과는 새 폴더에 저장하며 기존 AI 리그 결과를 교체하지 않습니다.
+
+SlimSAM은 [고정 버전](https://huggingface.co/Zigeng/SlimSAM-uniform-77/tree/79c09c1ce6b4ae51f00634ed171d9b8e888f6911)의 config.json, preprocessor_config.json, model.safetensors를 `~/BulletTime/models/SlimSAM-77`에 둡니다. 별도 Python 환경에 torch, transformers(테스트 5.24.1), numpy, Pillow가 필요합니다. 기본값은 D:/ComfyUI/venv/Scripts/python.exe이며 BT_SAM_PYTHON으로 변경할 수 있습니다. 기본 가중치는 SHA-256 검사 후 오프라인으로 로드합니다.
+
+~~~powershell
+$p = "$HOME/BulletTime/captures/orbitA01"
+python -m bt object-layers --take $p --mesh "$p/quality01/best.glb" --plane 408 207 671 375 --panel-mm 12 --out "$p/object_new"
+~~~
+
+좌표는 원본 RGB의 왼쪽 위 기준 픽셀입니다. `--surface x1 y1 x2 y2`는 일반 물체입니다. `--plane` 대신 `--mask plane mask.png` 또는 `--mask surface mask.png`로 원본 크기의 흰색 전경 마스크를 주면 SlimSAM을 생략할 수 있습니다. `--local-fill`은 배경을 주변 색으로 채웁니다. 출력 경로는 새 폴더여야 합니다.
+
+- 평면 내부의 유효 깊이가 60% 미만이면 기존 메시에서 평면을 추정합니다. 일반 물체에는 실측 깊이를 우선 사용합니다. 배경은 주변 40픽셀에서 단일 평면을 추정하므로 벽과 바닥이 함께 보이거나 가려진 영역이 크면 잘못될 수 있습니다. 전경은 원본 RGB, LaMa는 가려진 배경의 색만 담당합니다. 사람의 뒷모습이나 완전한 360° 형상을 복원하지 않습니다.
+- 정면에서 유효한 깊이보다 15mm 이상 앞을 가리는 새 면은 제거합니다. `scene.json`의 reference_depth에 전후 깊이 통계를 기록합니다. 화면 채움률은 MRQ 알파 기준이며 실측 정확도와 다릅니다.
+- orbitA01 22번 프레임, UE 5.8.4, 1280×720, ±45°, 60프레임 비교에서 모니터 하나만 분리한 결과는 평균 92.52% → 94.74%였습니다. 모니터 38,018픽셀 중 유효 깊이는 2,166개뿐이어서 메시로 평면을 추정했습니다. 정면 15mm 초과 앞쪽 오차 8 → 4개, 뒤쪽 오차 1,128 → 1,366개, 미표현 3,464 → 2,940개입니다. 기존 리그의 색 차이 한도를 34프레임에서 초과해 자동 채택하지 않았습니다. 뒤 패널까지 분리하면 95.05%지만 떠 보이는 문제가 있어 단일 모니터 결과부터 비교하세요.
+
 ## LIVE와 이벤트 리플레이
 
 1. 해상도와 촬영 길이(이벤트 전 버퍼 초)를 설정합니다. 여러 대를 사용할 때는 촬영 · 출력 설정에서 멀티 ZED 리그와 ZED360 JSON을 지정합니다.
@@ -481,11 +501,12 @@ pytest 전체(코어, 캡처는 가짜 pyzed로, ComfyUI는 가짜 서버로, �
 - **AI 채우기 품질**: 원거리 쉘 + 화각 커버리지 정책(`--outside fill`) + 배경 연장 프롬프트 개선으로 SD1.5/LaMa의 화각 밖 환각 문제를 해결했습니다(실물 GPU 검증 완료). ThinkStation P8(48GB)에서는 `FLUX.1 Fill [dev]`와 `TRELLIS.2`/`Hunyuan3D` 등 대형 로컬 3D 모델로 추가 고품질화가 가능합니다. 아래 검증 현황 표를 참고하세요.
 - 다음 후보: 실물 ZED 2i 촬영 후 전 단계 재검증, `zed-UE5` Live Link 실시간 프리뷰, 4DGS 학습기(gsplat/4DGaussians) 연동, MV-Performer류 다시점 생성 모델.
 
-## 검증 현황 (2026-12-18 기준, 이 표는 실제 검증이 늘어날 때마다 갱신)
+## 검증 현황 (2026-12-19 기준, 이 표는 실제 검증이 늘어날 때마다 갱신)
 
 | 항목 | 상태 | 어떻게 확인했나 |
 |---|---|---|
-| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 201개 + `node` 20개 통과, Python 3.8 AST 통과, 독립 QA 2차 검증 완료) |
+| 객체 분리 β | 실험 | 실촬영 모니터 분리 및 UE 별도 액터 렌더 완료. 색 변화 한도 초과로 기본 적용 보류 |
+| 코어·전체 파이프라인 | ✅ | `python tools/handoff.py check` **ALL GREEN** (`pytest` 248개 + `node` 21개 통과) |
 | 환경 진단·USB 토폴로지·캘리브레이션 (`doctor`, `capture`) | ✅ | 실PC `bt doctor`로 RTX 3070 8GB·FFmpeg 9.1·UE5·카메라별 USB 2.0/3.x(`PID_F880` UVC 기준)·PCI xHCI 컨트롤러 토폴로지 + `--calib` ZED360 360° 커버리지·광축 교차점 점검 + 실물 ZED 2i `--usb2-fallback` 실촬영 통과 |
 | 멀티 ZED 성능 & 4캠 리그 기능 (`capture_zed.py`) | ✅ | pytest 59개 통과(노출/WB 통일 잠금·3D 월드 원통 매트·혼합 해상도/FPS 가드·`--max-skew-ms`/`--drop-skewed`·`--body-cameras all` 3D 융합+ID 유지·`--workers`) + **실물 ZED 2i `--stream-save`·`--matte auto-fixed`·`--body BODY_38` 실검증 통과** |
 | **영상 / GIF 출력 (`export-video`)** | ✅ | pytest 6개 통과(360° AI 순환 보간·원거리 쉘 통합) + 실물 ZED 2i `bullet_pc.mp4`·`bullet_ai.mp4`·`lama_compare.mp4`/`.gif` + 실UE 5.8.4 MRQ PNG→`ue5_mrq_zed_live.mp4` 생성 검증 |

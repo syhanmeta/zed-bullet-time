@@ -118,7 +118,7 @@ class Console:
         except (ValueError, OSError, KeyError) as exc:
             self.status.set("테이크와 정지 프레임을 확인하세요. " + str(exc))
             return
-        if mode in ("render-fusion","virtual-rig","refine-rig"):
+        if mode in ("object-layers","render-fusion","virtual-rig","refine-rig"):
             from tkinter import filedialog
             if mode=="refine-rig":
                 mesh = filedialog.askdirectory(title="rig.glb와 before, after가 있는 AI 리그 폴더 선택",
@@ -128,6 +128,14 @@ class Console:
                     title="이 테이크의 통합 메시 선택 (같은 이름의 JSON 필요)",
                     initialdir=str(path / "fusion"), filetypes=[("Fusion GLB", "*.glb")])
             if not mesh:
+                return
+            if mode == "object-layers":
+                from .object_picker import pick
+                out = self.library / "renders" / ("Objects_" + uuid.uuid4().hex[:8])
+                try:
+                    pick(self, path, Path(mesh), out)
+                except (ValueError, OSError, KeyError, IndexError, TypeError) as exc:
+                    self.status.set("메시와 테이크를 확인하세요. " + str(exc))
                 return
             project = Path(os.environ.get("BT_UE_PROJECT",
                            "D:/UnrealProjects58/ZedBulletTime/ZedBulletTime.uproject"))
@@ -226,6 +234,7 @@ class Console:
         self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
                          "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
+                         "object-layers":"객체 분리 및 배경 복원 중",
                          "virtual-rig":"가상 카메라 12대 · AI 복원 실험 중",
                          "refine-rig":"저장된 리그 · 품질 검사 및 보정 중",
                          "render-fusion":"Unreal 통합 메시 렌더링 중",

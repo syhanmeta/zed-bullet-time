@@ -16,6 +16,7 @@ STAGES = [
     "render_fusion",
     "virtual_rig",
     "rig_quality",
+    "object_layers",
     "control",
     "doctor",         # doctor    : check Python, GPU, ZED USB link, ComfyUI, UE5, FFmpeg
     "mock_capture",   # mock      : synthetic take, no hardware
