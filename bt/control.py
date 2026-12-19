@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import json
+from collections import deque
 from pathlib import Path
 import queue
 import shutil
@@ -25,11 +27,16 @@ class Console:
         self.library.mkdir(exist_ok=True, parents=True)
         if capture_dir is None:
             self.imported.update(p.parent for p in (ROOT / "captures").glob("*/take.json"))
-        self.proc = self.server = None
+        self.proc = None
+        self.servers = {}
         self.events = queue.Queue()
         self.buttons = []
+        self.live_proc = self.monitor = None
+        self.latest = None
+        self.auto_queue = deque()
         self.replay = False
         self.ui = Studio(self)
+        root.bind("<F8>", lambda e: self.save_button.invoke())
         self.refresh()
         self.controls()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -65,8 +72,12 @@ class Console:
             b.configure(state="disabled" if self.proc else "normal")
         for b in self.ui.processing:
             b.configure(state="normal" if self.take.get() and not self.proc else "disabled")
-        for b in (self.save_button, self.stop_button):
-            b.configure(state="normal" if self.proc and self.replay else "disabled")
+        if self.live_proc:
+            for b in self.ui.capture_buttons:
+                b.configure(state="disabled")
+        self.save_button.configure(state="normal" if self.replay and self.monitor and self.monitor.save["state"] == "normal" else "disabled")
+        self.stop_button.configure(state="normal" if self.replay else "disabled")
+        self.ui.show_live.configure(state="normal" if self.monitor else "disabled")
 
     def capture(self, mode):
         try:
@@ -89,10 +100,12 @@ class Console:
                     return
                 args += ["--serials","all","--calib",self.calib.get()]
             args += ["--replay-buffer",str(seconds)] if mode == "replay" else ["--stream-save","--seconds",str(seconds)]
+        if mode == "replay":
+            self.live_path = path
+            args += ["--live-monitor", "--max-skew-ms", "15"]
         def selected():
-            saved = sorted(path.glob("*/take.json"))
-            self.refresh(str(saved[-1].parent.relative_to(self.library)) if mode == "replay" and saved else name)
-        self.start(args, selected, mode == "replay")
+            self.refresh(name)
+        self.start(args, selected if mode != "replay" else None, mode == "replay")
 
     def process(self, mode):
         from .bundle import Take
@@ -113,19 +126,35 @@ class Console:
                 args += ["--use-ai"]
         self.start(args, lambda: self.preview(path) if mode == "web" else None)
 
-    def preview(self, path):
+    def saved_event(self, path):
+        from .bundle import Take
+        take = Take.load(path)
+        name = str(path.relative_to(self.library))
+        self.refresh(name)
+        self.append("저장 완료 · " + name)
+        if self.monitor:
+            self.monitor.message.configure(text="저장 완료 · " + path.name)
+        if self.ui.auto.get():
+            self.auto_queue.append((path, take.extra["capture"]["event_frame"]))
+
+    def preview(self, path, autoplay=False):
         from .preview import start_server
         assets = path / "web" / "operator-viewer"
         assets.mkdir(exist_ok=True)
         for source in (ROOT / "viewer").iterdir():
             if source.is_file():
                 shutil.copyfile(source, assets / source.name)
-        if self.server:
-            self.server.shutdown()
-            self.server.server_close()
-        self.server, self.port = start_server(path, port=0)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        address = "http://127.0.0.1:%d/web/operator-viewer/index.html?take=../manifest.json" % self.port
+        from urllib.parse import quote
+        directory = self.library if self.library in path.parents else path
+        if directory not in self.servers:
+            server, port = start_server(directory, port=0)
+            self.servers[directory] = server
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        server = self.servers[directory]
+        page = (assets / "index.html").relative_to(directory).as_posix()
+        address = "http://127.0.0.1:%d/%s?take=../manifest.json" % (server.server_port, quote(page))
+        if autoplay:
+            address += "&play=1"
         self.append(address)
         webbrowser.open(address)
 
@@ -142,7 +171,13 @@ class Console:
         except OSError as exc:
             self.status.set(str(exc))
             return
-        self.proc, self.replay = proc, replay
+        if replay:
+            from .live import Monitor
+            self.live_proc = proc
+            self.replay = True
+            self.monitor = Monitor(self)
+        else:
+            self.proc = proc
         self.status.set({"capture":"리플레이 버퍼 실행 중" if replay else "카메라 촬영 중",
                          "mock":"합성 장면 준비 중", "doctor":"장치 확인 중", "comfy":"AI 채우는 중",
                          "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
@@ -153,8 +188,18 @@ class Console:
         def reader():
             with proc.stdout:
                 for line in proc.stdout:
-                    self.events.put(("log",line.rstrip()))
-            self.events.put(("end",(proc.wait(),done)))
+                    if replay and line.startswith("@live "):
+                        self.latest = line[6:]
+                    elif replay and line.strip() == "@busy":
+                        self.events.put(("busy", "저장 대기 3건 · 새 요청 거절됨"))
+                    elif replay and line.startswith("[capture] error: saving"):
+                        self.events.put(("busy","저장 실패 · 작업 기록 확인"))
+                        self.events.put(("log",line.rstrip()))
+                    elif replay and line.startswith("@saved "):
+                        self.events.put(("saved",self.live_path / line[7:].strip()))
+                    else:
+                        self.events.put(("log",line.rstrip()))
+            self.events.put(("live_end" if replay else "end",(proc.wait(),done)))
         threading.Thread(target=reader, daemon=True).start()
 
     def append(self, msg):
@@ -166,10 +211,11 @@ class Console:
         self.log.configure(state="disabled")
 
     def signal(self, command):
-        if self.proc and self.replay:
+        if self.live_proc and self.replay:
             try:
-                self.proc.stdin.write(command)
-                self.proc.stdin.flush()
+                self.live_proc.stdin.write(command)
+                self.live_proc.stdin.flush()
+                self.monitor.message.configure(text="저장 중…" if command.strip() == "" else "종료 중…")
                 if command.startswith("q"):
                     self.replay = False
                     self.controls()
@@ -178,6 +224,14 @@ class Console:
                 self.append(str(exc))
 
     def poll(self):
+        self.root.after(80,self.poll)
+        if self.latest and self.monitor:
+            packet, self.latest = self.latest, None
+            try:
+                self.monitor.show(json.loads(packet))
+            except (ValueError, OSError) as exc:
+                self.append(str(exc))
+            self.controls()
         for _ in range(150):
             try:
                 kind, value = self.events.get_nowait()
@@ -185,11 +239,25 @@ class Console:
                 break
             if kind == "log":
                 self.append(value)
+            elif kind == "busy":
+                self.monitor.message.configure(text=value)
+            elif kind == "saved":
+                try:
+                    self.saved_event(value)
+                except (OSError, ValueError, KeyError) as exc:
+                    self.append(str(exc))
+            elif kind == "live_end":
+                self.live_proc.stdin.close()
+                self.live_proc = self.latest = None
+                self.monitor.window.destroy()
+                self.monitor = None
+                self.replay = False
+                self.controls()
+                self.status.set("LIVE 종료" if not value[0] else "LIVE 실패 · 작업 기록 확인")
             else:
                 code, done = value
                 self.proc.stdin.close()
                 self.proc = None
-                self.replay = False
                 self.controls()
                 self.status.set("완료" if code == 0 else "실패 · 작업 기록을 확인하세요")
                 if not code and done:
@@ -197,17 +265,20 @@ class Console:
                         done()
                     except Exception as exc:
                         self.status.set(str(exc))
-        self.root.after(80,self.poll)
+        if not self.proc and self.auto_queue:
+            path, index = self.auto_queue.popleft()
+            self.start(["export-web","--take",str(path),"--freeze",str(index)],
+                       lambda: self.preview(path, autoplay=True))
 
     def close(self):
-        if self.proc:
+        if self.proc or self.live_proc or self.auto_queue:
             if self.replay:
                 self.signal("q\n")
             self.status.set("작업 종료 후 창을 닫을 수 있습니다.")
             return
-        if self.server:
-            self.server.shutdown()
-            self.server.server_close()
+        for server in self.servers.values():
+            server.shutdown()
+            server.server_close()
         self.root.destroy()
 
 

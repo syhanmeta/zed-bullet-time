@@ -137,11 +137,18 @@ class Studio:
         label(settings,"촬영 길이 (초)",9,color=MUTED).pack(side="left")
         ttk.Spinbox(settings,from_=1,to=60,width=4,textvariable=app.seconds).pack(side="right")
         ttk.Combobox(rail,textvariable=app.resolution,values=("VGA","HD720","HD1080","HD2K"),state="readonly").pack(fill="x",pady=(0,10))
+        first_capture = len(app.buttons)
         self.action(rail,"●   ZED 촬영",lambda:app.capture("capture"),"#ff786f",DARK).pack(fill="x",ipady=3)
         self.action(rail,"합성 장면으로 연습",lambda:app.capture("mock"),"#2b3038").pack(fill="x",pady=(6,12))
         frame(rail,LINE,height=1).pack(fill="x")
         label(rail,"인스턴트 리플레이",11,True).pack(fill="x",pady=(10,5))
-        self.action(rail,"리플레이 시작",lambda:app.capture("replay"),"#2b3038").pack(fill="x")
+        self.action(rail,"LIVE · 리플레이 시작",lambda:app.capture("replay"),"#2b3038").pack(fill="x")
+        self.capture_buttons = app.buttons[first_capture:]
+        self.auto = tk.BooleanVar(value=True)
+        tk.Checkbutton(rail,text="저장 후 자동 불릿타임",variable=self.auto,bg=WHITE,fg=INK,
+                       selectcolor=DARK,activebackground=WHITE,activeforeground=LIME).pack(anchor="w")
+        self.show_live = button(mast,"LIVE 모니터",lambda:app.monitor.window.deiconify(),WHITE,LIME)
+        self.show_live.pack(side="right")
         replay = frame(rail)
         replay.pack(fill="x",pady=4)
         app.save_button = button(replay,"최근 구간 저장",lambda:app.signal("\n"),padx=6)
@@ -206,7 +213,10 @@ class Studio:
                 self.clip=take
                 self.angles["values"]=["CAM %02d"%(i+1) for i in range(len(take.cameras))]
                 self.angles.current(0)
-                self.current=take.frame_count//2
+                marker = take.extra.get("capture", {}).get("event_frame")
+                if isinstance(marker, int) and 0 <= marker < take.frame_count:
+                    a.freeze.set(str(marker))
+                self.current=int(a.freeze.get() or take.frame_count//2)
                 self.switch_camera()
             except (OSError,ValueError,KeyError,IndexError,TypeError):
                 self.details="미리보기를 읽을 수 없습니다."

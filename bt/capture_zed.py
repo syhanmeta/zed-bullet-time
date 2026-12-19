@@ -417,6 +417,8 @@ class _TakeWriter(object):
             except Exception as exc:  # keep capturing even if one save fails
                 self.failed.append(job[0])
                 _err("saving %s failed: %s" % (job[0], exc))
+            finally:
+                del job  # release snapshot while waiting for the next event
 
     def close(self) -> None:
         self._q.put(None)
@@ -1900,15 +1902,41 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     guard = _SkewGuard(getattr(args, "max_skew_ms", None), bool(getattr(args, "drop_skewed", False)), len(units))
     body_tracks: Dict[int, np.ndarray] = {}
 
-    def save(root: Path, ticks: list) -> None:
+    def save(root: Path, event) -> None:
+        index, ticks = event
         cap_meta = dict(extra, replay_buffer_s=args.replay_buffer)
         cap_meta.update(guard.extra_fields())
+        cap_meta["event_frame"] = index
+        cap_meta["camera_timestamps_ms"] = [[float(ts) for ts in tick.ts_ms] for tick in ticks]
         write_take(root, ticks, [u.cam for u in units], source=source, fps=fps, matte=matte,
                    pivot=pivot, body_info=body_info,
                    extra={"capture": cap_meta},
                    workers=getattr(args, "workers", None))
 
+        if feed:
+            print("@saved " + root.name, flush=True)
+
+    feed = None
+    if getattr(args, "live_monitor", False):
+        from .live import LiveFeed
+        feed = LiveFeed()
     writer = _TakeWriter(save)
+    pending_events = []
+    post_frames = round(fps) if feed else 0
+    submitted = 0
+
+    def flush_events(final=False):
+        nonlocal submitted
+        while pending_events:
+            index, frames = pending_events[0]
+            if not final and len(frames) <= index + post_frames:
+                break
+            pending_events.pop(0)
+            root = new_take_dir(out)
+            _log("saving the last %.1f s (%d frames) -> %s" % (len(frames) / fps, len(frames), root))
+            writer.submit(root, (index, frames))
+            submitted += 1
+
     if poll is None:
         poll = stdin_poller()
     per_tick = sum(u.cam.width * u.cam.height * 5 for u in units)
@@ -1945,15 +1973,21 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                     fails = 0
                 if not guard.should_drop(tick):
                     ring.push(tick)
+                    for _, frames in pending_events:
+                        frames.append(tick)
+                    flush_events()
+                    if feed:
+                        feed.submit(tick, units, ring)
                 cmd = poll() if not stop.is_set() else None
                 if cmd == "save":
                     snap = ring.snapshot()
                     if not snap:
                         _log("replay buffer is empty; wait for frames before saving")
+                    elif feed and submitted + len(pending_events) - len(writer.written) - len(writer.failed) >= 3:
+                        print("@busy", flush=True)
                     else:
-                        root = new_take_dir(out)
-                        _log("saving the last %.1f s (%d frames) -> %s" % (len(snap) / fps, len(snap), root))
-                        writer.submit(root, snap)
+                        pending_events.append((len(snap)-1, snap))
+                        flush_events()
                 elif cmd == "quit":
                     break
                 elif cmd == "help":
@@ -1961,7 +1995,10 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     finally:
         for u in units:
             u.close()
+        flush_events(final=True)
         writer.close()  # wait for pending saves
+        if feed:
+            feed.close()
     _log("saved %d take(s)%s" % (len(writer.written), " (%d failed)" % len(writer.failed) if writer.failed else ""))
     return 1 if writer.failed else 0
 
@@ -2200,6 +2237,7 @@ def register(subparsers) -> None:
     length.add_argument("--frames", type=int, default=None, help="frames to capture (0 = until Ctrl+C / end of SVO)")
     length.add_argument("--seconds", type=float, default=None, help="seconds to capture (default %.0f)" % DEFAULT_SECONDS)
     p.add_argument("--record-svo", default=None, metavar="PATH", help="also record an H264 SVO while capturing")
+    p.add_argument("--live-monitor", action="store_true", help="emit operator preview with --replay-buffer")
     p.add_argument("--replay-buffer", type=float, default=None, metavar="SECONDS",
                    help="instant replay: keep the last SECONDS in RAM, Enter saves them as a new take")
     p.add_argument("--stream-save", action="store_true",

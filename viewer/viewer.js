@@ -881,6 +881,7 @@ async function main() {
   }
   setupScene(m);
   await loadAll();
+  if (new URLSearchParams(location.search).get('play') === '1') startBullet();
 }
 
 main().catch((e) => showMessage("오류 · error", String((e && e.stack) || e)));

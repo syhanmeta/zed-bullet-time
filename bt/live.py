@@ -1,0 +1,131 @@
+"""Bounded, lossy preview channel independent of the full-resolution replay buffer."""
+import base64
+import io
+import json
+import queue
+import threading
+import time
+
+from PIL import Image
+
+
+class LiveFeed:
+    def __init__(self):
+        self.pending = queue.Queue(maxsize=1)
+        self.last = 0
+        self.thread = threading.Thread(target=self.encode, daemon=True)
+        self.thread.start()
+
+    def submit(self, tick, units, ring):
+        now = time.monotonic()
+        if now - self.last < 0.16 or self.pending.full():
+            return
+        self.last = now
+        self.pending.put_nowait((tick, [(u.cam.serial, u.dropped()) for u in units],
+                                 len(ring), ring.capacity, ring.pushed, now))
+
+    def encode(self):
+        previous = None
+        while True:
+            item = self.pending.get()
+            if item is None:
+                return
+            tick, devices, count, capacity, pushed, now = item
+            views = []
+            try:
+                for i, (rgb, depth, ts) in enumerate(zip(tick.rgb, tick.depth_mm, tick.ts_ms)):
+                    stride = max(1, rgb.shape[0] // 200)
+                    im = Image.fromarray(rgb[::stride, ::stride].copy())
+                    im.thumbnail((360, 202))
+                    data = io.BytesIO()
+                    im.save(data, "JPEG", quality=75)
+                    serial, drops = devices[i]
+                    elapsed = ts - previous[2][i] if previous else 0
+                    rate = (pushed - previous[0]) * 1000 / elapsed if elapsed > 0 else 0
+                    views.append(dict(serial=str(serial), drops=drops, timestamp=float(ts), fps=round(rate, 1),
+                                      valid=round(100 * (depth[::8, ::8] > 0).mean()),
+                                      image=base64.b64encode(data.getvalue()).decode("ascii")))
+                record = dict(views=views, filled=count, capacity=capacity,
+                              fps=round((pushed - previous[0]) / (now - previous[1]), 1) if previous else 0)
+                previous = (pushed, now, tick.ts_ms)
+                print("@live " + json.dumps(record), flush=True)
+            except Exception as exc:
+                print("Preview unavailable:", exc, flush=True)
+
+    def close(self):
+        self.pending.put(None)
+        self.thread.join()
+
+
+class Monitor:
+    def __init__(self, app):
+        import tkinter as tk
+        from .studio import frame, label, button, DARK, INK, LIME, WHITE
+        self.app = app
+        self.window = tk.Toplevel(app.root)
+        self.window.title("Orbit Studio   /   LIVE")
+        self.window.geometry("850x600")
+        self.window.minsize(680, 480)
+        self.window.configure(bg=DARK)
+        self.window.protocol("WM_DELETE_WINDOW", self.window.withdraw)
+        self.header = label(self.window, "카메라 연결 중", 12, True, LIME)
+        self.header.pack(fill="x", padx=16, pady=10)
+        bar = frame(self.window, WHITE)
+        bar.pack(side="bottom", fill="x")
+        self.save = button(bar, "●  이벤트 저장   F8", lambda: app.signal("\n"), LIME, DARK)
+        self.save.pack(side="left", padx=8, pady=8)
+        self.save.configure(state="disabled")
+        self.message = label(bar, "", 9)
+        self.message.pack(side="left")
+        button(bar, "촬영 종료", lambda: app.signal("q\n"), WHITE, INK).pack(side="right")
+        self.panel = frame(self.window)
+        self.panel.pack(fill="both", expand=True)
+        self.cells = []
+        self.last = time.monotonic()
+        self.window.bind("<F8>", lambda e: self.save.invoke())
+        self.watch()
+
+    def watch(self):
+        if time.monotonic() - self.last > 3:
+            self.header.configure(text="영상 수신 대기 중 · 연결을 확인하세요", fg="#ff966f")
+            self.save.configure(state="disabled")
+            self.app.save_button.configure(state="disabled")
+        self.window.after(1000, self.watch)
+
+    def show(self, packet):
+        import tkinter as tk
+        from PIL import ImageTk
+        from .studio import frame, label, WHITE, LIME
+        self.last = time.monotonic()
+        views = packet["views"]
+        times = [v["timestamp"] for v in views]
+        skew = max(times) - min(times)
+        warn = min(times) <= 0 or skew > 15
+        sync = "시각 없음" if min(times) <= 0 else "시차 %.1f ms" % skew
+        self.header.configure(text="LIVE    %d CAM    /    %s    /    %.1f fps    /    버퍼 %d / %d" %
+                              (len(views), sync, packet["fps"], packet["filled"], packet["capacity"]),
+                              fg="#ff966f" if warn else LIME)
+        if self.app.replay:
+            self.save.configure(state="normal")
+        while len(self.cells) < min(len(views), 4):
+            i = len(self.cells)
+            cell = frame(self.panel, WHITE)
+            cell.grid(row=i//2, column=i%2, sticky="nsew", padx=4, pady=4)
+            self.panel.rowconfigure(i//2, weight=1, uniform="r")
+            self.panel.columnconfigure(i%2, weight=1, uniform="c")
+            info = label(cell, "", 9, True)
+            info.pack(side="bottom", fill="x", padx=6, pady=4)
+            picture = tk.Canvas(cell, width=1, height=1, bg="#070909", highlightthickness=0)
+            picture.pack(fill="both", expand=True)
+            self.cells.append((picture, info))
+        self.panel.update_idletasks()
+        for i, view in enumerate(views[:4]):
+            picture, info = self.cells[i]
+            info.configure(text="CAM %02d   %s    %.1f fps   |   깊이 %d%%   |   누락 %d" %
+                           (i+1, view["serial"], view["fps"], view["valid"], view["drops"]))
+            w, h = picture.winfo_width(), picture.winfo_height()
+            im = Image.open(io.BytesIO(base64.b64decode(view["image"])))
+            scale = min(w/im.width, h/im.height)
+            picture.photo = ImageTk.PhotoImage(im.resize((max(1,int(im.width*scale)), max(1,int(im.height*scale)))))
+            picture.delete("all")
+            picture.create_image(w/2,h/2,image=picture.photo)
