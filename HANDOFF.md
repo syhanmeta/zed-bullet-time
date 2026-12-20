@@ -5,6 +5,9 @@
 
 ## 현재 상태
 
+- codex/p8-training-studio에서 P8 개인 이전용 01~05 ZIP과 설치기를 준비했습니다. 이 PC의 사용자 홈 Orbit-P8-Transfer를 통째로 복사하세요. 소스만 Git에 포함합니다. P8-START.md 참고.
+- 상단 AI 학습 또는 P8 메뉴 9에서 종료 세션과 외부 영상·사진을 검수하고 명시적으로 두 기준 모델을 학습·비교합니다. docs/TRAINING-STUDIO.md 참고. 기존 LIVE 수집은 자동 학습하지 않습니다.
+
 - codex/training-capture에서 LIVE DIRECTOR → 학습 수집에 선택형 CAM 01 표본 수집, 후보 검수 및 확인된 정점 내보내기를 추가했습니다. docs/LIVE-DIRECTOR.md 참고. 학습·업로드는 실행하지 않습니다.
 
 - codex/live-latency에서 LIVE CAM 01 샘플링·최신 대기 프레임 처리·SSDLite 후처리·후보 큐 확인을 최적화하고 분석 Hz, P95, 교체 수를 표시합니다. docs/LIVE-DIRECTOR.md 참고.
@@ -181,7 +184,7 @@
 
 ## 다음 할 일 (우선순위)
 
-- 별도 세션 검수 화면에서 과거 후보의 전후 이미지 재생, 분류 수정, AI가 놓친 장면의 수동 정점 지정을 지원하세요. 실제 경기별 학습·평가 분리와 데이터 이용 권한 확인이 필요합니다.
+- P8에서 짧은 경로에 설치하고 메뉴 1·3·5/8·4·7·2·6·9를 검증하세요. 사용 권한이 확인된 여러 경기에서 같은 경기의 구간별 ID를 통일하고 검수 후 평가하세요. 전후 시계열을 활용하는 분류와 경기 전체 이벤트 누락률·오탐 평가를 후속으로 분리하세요.
 
 - ZED 2i 라이브와 UE 5.8 동시 부하에서 후보 판정 → mark 요청 → 클립 저장 시각 및 최대 표본 공백을 점검하세요. 실제 림 좌표와 덩크·슛 정답 영상으로 누락률과 오탐을 따로 검증하세요.
 
@@ -255,6 +258,8 @@
 
 ## 열린 질문 / 결정 필요
 
+- P8 실제 드라이버·USB 대역폭·UE 동시 실행 성능과 경기별 정답 데이터의 사용 범위는 현장에서 확인해야 합니다. 정점 기준 모델의 실제 경기 성능은 미측정입니다.
+
 - 고정 영상 초반 600개 표본으로 정한 경계가 경기 후반 원거리 선수까지 보존하는지는 확인이 필요합니다.
 
 - 선수 높이 기준 18%가 원거리 카메라에서도 적절한지 미확인입니다. 작은 인물의 누락과 관중 오탐 사이의 균형을 검토해야 합니다.
@@ -279,6 +284,38 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-21 · Codex · branch `codex/p8-training-studio` @ c921be2
+- **요약**: 기존 미커밋 P8 이주 작업을 이어받아 Core·설치기 누락과 긴 경로에서 NumPy 네이티브 모듈 누락을 수정했습니다. AI Training Studio에서 검수·수동 정점·품질 검사·경기 분리 평가·기록 보기를 제공합니다.
+- **변경 파일**:
+    .gitignore                                    |  11 ++
+     Orbit-P8.cmd                                  |  18 ++
+     P8-START.md                                   |  53 ++++++
+     README.md                                     |   6 +-
+     Start-Control.cmd                             |   4 +
+     bt/doctor.py                                  |  16 +-
+     bt/render_fusion.py                           |   9 +-
+     bt/rig_quality.py                             |   3 +-
+     bt/studio.py                                  |   2 +
+     bt/training_index.py                          |   7 +-
+     bt/training_review.py                         | 215 +++++++++++++++++++++
+     bt/training_studio.py                         | 261 ++++++++++++++++++++++++++
+     bt/training_ui.py                             |   3 +
+     bt/ue58.py                                    |  24 +++
+     bt/virtual_rig.py                             |   3 +-
+     docs/TRAINING-STUDIO.md                       |  20 ++
+     setup/P8/ZedBulletTime/ZedBulletTime.uproject |  40 ++++
+     setup/install_p8.in                           |  42 +++++
+     setup/p8_lama.py                              |  21 +++
+     setup/p8_run.py                               | 148 +++++++++++++++
+     setup/pack_p8.py                              |  57 ++++++
+     tests/test_p8.py                              |  58 ++++++
+     tests/test_training_studio.py                 | 116 ++++++++++++
+     23 files changed, 1116 insertions(+), 21 deletions(-)
+- **테스트**: pytest : PASS  (632 passed, 2 skipped in 85.77s (0:01:25)) / node   : PASS  (pass 21 fail 0)
+- **규약 변경**: 없음
+- **검증 안 됨 / 주의**: 개발 PC RTX 3070에서 02~05 CRC, 5종 설치와 수정 Core 재추출, Tk·웹·GLB·H.264, LIVE·관절·심판 추론, 오프라인 ComfyUI LaMa 256×256 통과. 실제 P8·ZED·UE 실행, SD15 생성, 실경기 학습은 미검증입니다.
+- **다음 작업자에게**: 개인용 런타임과 02~05 ZIP이 있는 원본 개발 폴더에서만 python setup/pack_p8.py로 재패킹합니다. 새 01과 설치기를 반드시 함께 교체하고 전송 폴더도 갱신하세요. 카메라와 UE 5.8 현장 테스트를 이어가세요.
 
 ### Codex · codex/training-capture · 이전 기준 5e0257e
 - 수집은 기본 꺼짐, CAM 01 분석 JPEG 재사용, 일반 초당 최대 한 장 및 유사 프레임 제외, 후보 전후 각 1초 수집. 저장 요청과 검수 결과를 분리하고 tools/training_index.py로 종료한 세션을 내보냅니다.
