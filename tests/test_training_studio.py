@@ -44,6 +44,7 @@ def test_holdout_and_preserve(tmp_path):
     with pytest.raises(OSError):
         a.export()
     assert dest.read_bytes()==before
+    assert "손상 1장" in a.audit()
 
 
 def test_candidate_time_zero_and_mismatch(tmp_path):
@@ -98,9 +99,18 @@ def test_workspace(tmp_path):
         w.events.selection_set(0)
         w.select()
         assert w.i==1 and w.timer is None
+        w.audit()
+        wait()
         w.export()
         wait()
         assert Review(s.folder).labels=={1:"block"}
+        w.history().destroy()
+        other = session(tmp_path/"training","other",["red","black"])
+        other.edit("different",0,"dunk")
+        other.edit("different",1,"block")
+        compare(tmp_path/"training",s.folder.name)
+        report = w.history()
+        assert "1NN" in report.winfo_children()[0].winfo_children()[-1].get("1.0","end")
         w.close()
     finally:
         root.destroy()

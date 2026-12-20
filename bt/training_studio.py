@@ -1,5 +1,7 @@
 """Dedicated offline training workspace."""
 from concurrent.futures import ThreadPoolExecutor
+import json
+from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -29,6 +31,7 @@ class Workspace(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW",self.close)
         top = frame(self)
         top.pack(fill="x")
+        button(top,"평가 기록",self.history).pack(side="right",padx=3)
         label(top,"AI Training Studio",17,True,LIME).pack(side="left")
         for text,cmd in [("새로고침",self.refresh),("이미지 폴더",lambda:self.add(False)),
                          ("영상 가져오기",lambda:self.add(True))]:
@@ -50,6 +53,7 @@ class Workspace(tk.Toplevel):
                                 relief="flat",font=("Malgun Gothic",10),height=6,exportselection=False)
         self.events.pack(fill="both",expand=True)
         self.events.bind("<<ListboxSelect>>",self.select)
+        button(rail,"손상 · 중복 검사",self.audit).pack(fill="x")
         button(rail,"검수본 내보내기",self.export).pack(fill="x",pady=5)
         button(rail,"이 경기로 평가 · 모델 학습 비교",self.train,LIME,DARK).pack(fill="x")
         main = frame(self)
@@ -143,6 +147,7 @@ class Workspace(tk.Toplevel):
         self.game.insert(0,session.data["game"])
         self.scale.configure(to=len(session.rows)-1)
         self.list_events()
+        self.status.configure(text=session.header.get("source",session.folder.name)+"  ·  "+str(session.end.get("reason") or ""))
         self.update_idletasks()
         self.seek(0)
 
@@ -179,11 +184,13 @@ class Workspace(tk.Toplevel):
             self.after_cancel(self.timer)
             self.timer = None
 
-    def advance(self,i,end):
+    def advance(self,i,end,peak=None):
         self.seek(i)
         if i+1<end:
             delay = self.session.times[i+1]-self.session.times[i]
-            self.timer = self.after(max(15,min(1000,round(delay*1000))),self.advance,i+1,end)
+            self.timer = self.after(max(15,min(1000,round(delay*1000))),self.advance,i+1,end,peak)
+        elif peak is not None:
+            self.timer = self.after(200,self.seek,peak)
 
     def play(self):
         if self.timer is not None:
@@ -193,7 +200,7 @@ class Workspace(tk.Toplevel):
             self.advance(self.i if self.i+1<end else 0,end)
 
     def clip(self):
-        self.advance(*self.session.bounds(self.i))
+        self.advance(*self.session.bounds(self.i),peak=self.i)
 
     def edit(self,key):
         if self.ready():
@@ -207,6 +214,10 @@ class Workspace(tk.Toplevel):
             self.seek(self.i)
             self.status.configure(text="저장 완료 · "+str(self.session.path))
 
+    def audit(self):
+        if self.ready():
+            self.run(self.session.audit,lambda msg:self.status.configure(text=msg))
+
     def export(self):
         if self.ready():
             self.run(self.session.export,lambda n:self.status.configure(
@@ -215,8 +226,36 @@ class Workspace(tk.Toplevel):
     def train(self):
         if self.ready():
             game = self.session.data["game"]
-            if not messagebox.askokcancel("경기 분리 확인",game+" 평가 · 나머지 모든 종료 세션 학습\n같은 경기의 ID를 모두 저장했나요?",parent=self):
+            if self.session.raw is None or game != self.game.get().strip():
+                self.status.configure(text="평가 경기 ID를 먼저 저장하세요")
+                return
+            if not messagebox.askokcancel("경기 분리 확인",game+" 평가 · 다른 경기의 Studio 저장 세션 학습\n같은 경기의 ID를 모두 저장했나요?",parent=self):
                 return
             self.run(lambda:compare(self.root_dir,game),lambda r:self.status.configure(
                 text="정점 분류  ·  학습 %d / 평가 %d  ·  평균 중심 %.1f%%   최근접 %.1f%%  ·  training/run-*"%
                 (r["train"],r["test"],100*r["scores"]["centroid"],100*r["scores"]["1NN"])))
+
+    def history(self):
+        from tkinter.scrolledtext import ScrolledText
+        report = tk.Toplevel(self,bg=DARK)
+        report.title("정점 분류 평가 기록  /  실제 → 예측")
+        box = ScrolledText(report,bg=DARK,fg=INK,font=("Malgun Gothic",11),width=72,height=24,padx=16,pady=12)
+        box.pack(fill="both",expand=True)
+        paths = sorted(self.root_dir.glob("run-*/metrics.json"),key=lambda p:p.stat().st_mtime,reverse=True)
+        if not paths:
+            box.insert("end","아직 평가 기록이 없습니다.")
+        for path in paths:
+            try:
+                r = json.loads(path.read_text(encoding="utf8"))
+                stamp = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+                box.insert("end","%s    %s    %s\n학습 %d장  /  평가 %d장\n"%(
+                    stamp,path.parent.name,r["game"],r["train"],r["test"]))
+                for model,score in r["scores"].items():
+                    box.insert("end","%s    %.1f%%\n"%(model,score*100))
+                    for pair,n in r["confusion"][model].items():
+                        box.insert("end","    %s    %d\n"%(pair,n))
+                box.insert("end","\n")
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                box.insert("end","읽기 실패 · "+str(path)+"\n")
+        box.configure(state="disabled")
+        return report

@@ -15,6 +15,7 @@ $source=Split-Path -LiteralPath $env:P8_SELF
 $parent=$env:P8_PARENT
 if (!$parent) { $parent=$env:USERPROFILE }
 $parent=(Get-Item -LiteralPath $parent).FullName
+if ($parent.Length -gt 70) { Write-Warning 'Use a short parent path, e.g. D:\, to avoid Windows path limits.' }
 $target=Join-Path $parent OrbitP8
 if (Test-Path -LiteralPath $target) { throw "Already exists: $target" }
 $selected=@()
@@ -29,7 +30,7 @@ foreach ($name in $hashes.Keys) {
 if (!($selected -like '*01-Core.zip')) { throw 'Missing 01 Core' }
 if (($selected -like '*04-ComfyUI.zip') -and !($selected -like '*03-LiveAI.zip')) { throw '04 requires 03' }
 if (($selected -like '*05-SD15.zip') -and !($selected -like '*04-ComfyUI.zip')) { throw '05 requires 04' }
-$temp=Join-Path $parent ('Orbit-stage-'+[guid]::NewGuid())
+$temp=Join-Path $parent ('P8-'+[guid]::NewGuid().ToString('N').Substring(0,12))
 [IO.Directory]::CreateDirectory($temp) | Out-Null
 foreach ($zip in $selected) {
     Write-Host "Extracting $zip"

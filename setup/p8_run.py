@@ -105,8 +105,17 @@ def main(action):
            "--seconds",3,"--resolution","HD720","--fps",30)
     elif action=="8":
         run(sys.executable,"-B",ROOT/"setup/p8_lama.py")
+    elif action=="9":
+        from bt.training_studio import Workspace
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.wait_window(Workspace(root,Path.home()/"BulletTime/captures/training"))
+        finally:
+            root.destroy()
     else:
-        raise ValueError("Choose 1-8")
+        raise ValueError("Choose 1-9")
 
 
 if __name__=="__main__":
@@ -120,6 +129,7 @@ if __name__=="__main__":
  6  Open UE 5.8 project (external UE 5.8 required)
  7  Record ZED 2i for 3 seconds (02 installed)
  8  Local LaMa test (start 5 in another window)
+ 9  AI Training Studio (offline)
  0  Exit
 """
     if len(sys.argv)>1:

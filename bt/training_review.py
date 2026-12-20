@@ -29,6 +29,7 @@ class Review:
     def __init__(self, folder):
         self.folder = folder
         header, frames, events, self.end, self.rows, self.times = read_session(folder)
+        self.header = header
         self.window = header["window_seconds"]
         if not self.rows or not all(math.isfinite(t) for t in self.times) or self.window != 1:
             raise ValueError("빈 세션 또는 잘못된 시간 정보")
@@ -95,13 +96,28 @@ class Review:
                 (len(self.rows),short,self.invalid,self.end["dropped"],
                  max((b-a for a,b in zip(self.times,self.times[1:])),default=0)))
 
+    def audit(self):
+        seen = set()
+        broken, duplicates = [], []
+        for i,row in enumerate(self.rows):
+            try:
+                key = hashlib.sha256(self.image(i).tobytes()).digest()
+            except OSError:
+                broken.append(row["seq"])
+                continue
+            if key in seen:
+                duplicates.append(row["seq"])
+            seen.add(key)
+        save(self.folder/"quality.json",dict(source=self.key,broken=broken,duplicates=duplicates))
+        return "손상 %d장 · 동일 픽셀 중복 %d장 · quality.json"%(len(broken),len(duplicates))
+
     def confirmed(self):
         for i,kind in sorted(self.labels.items()):
             if kind in ("pending","reject"):
                 continue
             a,b = self.bounds(i)
             yield i,dict(session=self.folder.name,game=self.data["game"],label=kind,
-                         seq=self.rows[i]["seq"],time=self.times[i],original=self.original.get(i,[]),
+                         source=self.header, seq=self.rows[i]["seq"],time=self.times[i],original=self.original.get(i,[]),
                          frames=[dict(file=r["file"],seq=r["seq"],offset_s=r["clock"]-self.times[i])
                                  for r in self.rows[a:b]])
 
@@ -111,7 +127,8 @@ class Review:
             count = 0
             with path.open("w",encoding="utf8") as f:
                 for i,item in self.confirmed():
-                    self.image(i)
+                    for row in item["frames"]:
+                        self.image(self.positions[row["seq"]])
                     f.write(json.dumps(item,ensure_ascii=False)+"\n")
                     count += 1
             if not count:
@@ -158,12 +175,16 @@ def compare(root, selected):
     """Compare nearest centroid and nearest neighbour on the same held-out game."""
     train, test = [], []
     seen = {}
+    sources = {}
     for path in sorted(root.glob("*/samples.jsonl")):
-        if path.parent.name.startswith("tmp"):
+        if not (path.parent/"studio.json").is_file():
             continue
         session = Review(path.parent)
+        sources[path.parent.name] = session.data
         game = session.data["game"].casefold()
         for i,item in session.confirmed():
+            if len(train)+len(test)>=10000:
+                raise ValueError("비교 실행당 확정 정점 10,000건 이하로 나누세요")
             image = session.image(i)
             key = hashlib.sha256(image.tobytes()).digest()
             if seen.setdefault(key,game) != game:
@@ -176,7 +197,7 @@ def compare(root, selected):
     x = np.stack([v for v,_,_ in train])
     y = np.array([k for _,k,_ in train])
     centers = np.stack([x[y==k].mean(axis=0) for k in classes])
-    result = dict(game=selected, training_games=sorted({g for _,_,g in train}),
+    result = dict(sessions=sources, game=selected, training_games=sorted({g for _,_,g in train}),
                   train=len(train),test=len(test),scores={},confusion={})
     for name,features,labels in (("centroid",centers,classes),("1NN",x,y)):
         pairs = Counter()
