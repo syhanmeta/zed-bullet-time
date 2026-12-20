@@ -137,6 +137,13 @@ def test_team_dialog(tmp_path,monkeypatch):
         assert root.getboolean(root.getvar(pose["variable"]))
         pose.invoke()
         assert not root.getboolean(root.getvar(team["variable"]))
+        recover = buttons["선수 누락 복구 (실험)"]
+        recover.invoke()
+        assert root.getboolean(root.getvar(pose["variable"]))
+        assert not root.getboolean(root.getvar(team["variable"]))
+        pose.invoke()
+        assert not root.getboolean(root.getvar(recover["variable"]))
+        recover.invoke()
         reid = buttons["가림 후 ID 복원 (실험)"]
         reid.invoke()
         assert root.getboolean(root.getvar(team["variable"]))
@@ -145,11 +152,12 @@ def test_team_dialog(tmp_path,monkeypatch):
         reid.invoke()
         buttons["분석 후 후보 클립 등록"].invoke()
         args,complete = calls[0]
-        assert {"--teams","--court","--pose","--reid"}<=set(args)
+        assert {"--teams","--court","--pose","--reid","--recover-players"}<=set(args)
         out = Path(args[args.index("--out")+1])
         out.mkdir(parents=True)
-        (out/"report.json").write_text('{"teams":{"observations":{"B":3},"reconnections":2}}')
+        (out/"report.json").write_text('{"teams":{"observations":{"B":3},"reconnections":2},"recovered_players":4}')
         complete()
+        assert "복구 4건" in logs[-3]
         assert "A팀 0 · B팀 3 · 미분류 0" in logs[-2]
         assert "재연결 2건" in logs[-1]
     finally:

@@ -68,7 +68,8 @@ def enrich(event, levels):
             event["importance"] = min(100,event["importance"]+5)
 
 
-def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False, teams=False):
+def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False, teams=False,
+           recover=False):
     from .court import Confirmation
     if court:
         from .director_worker import court_weights
@@ -79,6 +80,8 @@ def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False
     args = FF+["-i",str(video),"-an","-vf",f"fps={hz}:start_time=0,scale=640:-2",
                "-f","image2pipe","-vcodec","ppm","pipe:1"]
     flags = ["--court","--pose"] if pose else ["--court"] if court else []
+    if recover:
+        flags.append("--recover-players")
     if roles:
         from .director_worker import role_weights
         if not role_weights().is_file():
@@ -142,6 +145,8 @@ def run(args):
         polygon(args.zone)
         if not args.court:
             raise ValueError("--zone requires --court")
+    if args.recover_players and not (args.pose and args.court):
+        raise ValueError("--recover-players requires --court --pose")
     if args.reid and not args.teams:
         raise ValueError("--reid requires --teams")
     if args.teams and not (args.pose and args.court):
@@ -193,10 +198,20 @@ def analyze(args,board,labels,stage):
         options.extend([args.roles,True])
     elif args.roles:
         options.append(True)
+    recovery = None
+    if args.recover_players:
+        from .player_recovery import PlayerRecovery
+        recovery = PlayerRecovery()
+        options[6:] = [args.roles,args.teams,True]
     with ((stage/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
         for count,row in enumerate(detect(*options),1):
             now = (count-1)/args.hz
             obs = row.pop("court",None)
+            if recovery:
+                for b in row["players"]:
+                    if len(b)!=5 or not all(math.isfinite(x) for x in b) or not (
+                            0<=b[0]<b[2]<=1 and 0<=b[1]<b[3]<=1 and 0<=b[4]<=1):
+                        raise ValueError("invalid recovery candidate")
             if args.roles:
                 scores = obs.pop("referee_scores",None) if obs else None
                 if not isinstance(scores,list) or len(scores)!=len(row["players"]) or any(
@@ -233,8 +248,20 @@ def analyze(args,board,labels,stage):
                 obs["referees"] = refs
                 referee_count += len(refs)
             if sideline:
-                row["players"],obs["sideline"] = sideline.split(now,row["players"],by_box)
+                row["players"],obs["sideline"] = sideline.split(
+                    now,row["players"],by_box,.80 if recovery else 0)
                 sideline_count += len(obs["sideline"])
+            if recovery:
+                obs["_weak"] = []
+                for b in row["players"]:
+                    if .40<=b[4]<.80:
+                        candidate = dict(box=b,joints={},keypoints=by_box[id(b)])
+                        if jerseys:
+                            candidate["team"] = None
+                        if args.roles:
+                            candidate["referee_score"] = role_by_box[id(b)]
+                        obs["_weak"].append(candidate)
+                row["players"] = [b for b in row["players"] if b[4]>=.80]
             if jerseys:
                 jerseys.observe(row.pop("image"),row["players"],by_box)
                 row["jerseys"] = jerseys
@@ -260,9 +287,12 @@ def analyze(args,board,labels,stage):
                 pending.append(dict(sample=count,time=now,**obs))
                 if obs["ball"] is not None:
                     restore_gaps(pending)
-                while len(pending)>1 and (obs["ball"] is not None or
-                                         now-pending[0]["time"]>.2+1e-9):
-                    stream.write(json.dumps(pending.pop(0))+"\n")
+                delay = recovery.window if recovery else (.2 if obs["ball"] is None else 0)
+                while len(pending)>1 and now-pending[0]["time"]>delay+1e-9:
+                    item = pending.pop(0)
+                    if recovery:
+                        recovery.finish(item,pending)
+                    stream.write(json.dumps(item)+"\n")
             people += bool(row["players"])
             balls += bool(row["balls"])
             if event:
@@ -273,7 +303,10 @@ def analyze(args,board,labels,stage):
                 events.append(event)
             if count%(args.hz*30)==0:
                 print("Analyzed %d s, %d candidates"%(count//args.hz,len(events)),flush=True)
-        for item in pending:
+        while pending:
+            item = pending.pop(0)
+            if recovery:
+                recovery.finish(item,pending)
             stream.write(json.dumps(item)+"\n")
     if not count:
         raise ValueError("no decodable video samples")
@@ -282,6 +315,9 @@ def analyze(args,board,labels,stage):
                   samples_with_players=people,samples_with_ball=balls,
                   samples_with_hoop=hoops,samples_predicted=predicted,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
+    if recovery:
+        report["recovered_players"] = recovery.recovered
+        report["samples_with_players"] += recovery.extra_samples
     if jerseys:
         report["teams"] = jerseys.report()
     if labels is not None:
@@ -315,6 +351,7 @@ def register(sub):
     p.add_argument("--zone",type=float,nargs=8,metavar="N",help="Four normalized court corners in perimeter order")
     p.add_argument("--teams",action="store_true",help="Group jersey colours with --court --pose")
     p.add_argument("--reid",action="store_true",help="Reconnect briefly occluded players with --teams")
+    p.add_argument("--recover-players",action="store_true",help="Fill short pose gaps with lower-score detections")
     p.add_argument("--sideline",action="store_true",help="Suppress likely spectators with --court --pose")
     p.add_argument("--roles",action="store_true",help="Exclude high-confidence referees with --court")
     p.add_argument("--pose",action="store_true",help="Use cached Keypoint R-CNN with --court")

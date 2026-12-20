@@ -35,7 +35,7 @@ def infer(model,prepare,image,finder):
     return boxes
 
 
-def infer_pose(model,prepare,image,finder,names):
+def infer_pose(model,prepare,image,finder,names,minimum=.80):
     from court_net import locate
     device = next(model.parameters()).device
     result = model([prepare(image).to(device)])[0]
@@ -43,7 +43,7 @@ def infer_pose(model,prepare,image,finder,names):
     players,poses = [],[]
     for box,score,points,scores in zip(*(result[k].tolist() for k in
             ("boxes","scores","keypoints","keypoints_scores"))):
-        if score < .80:
+        if score < minimum:
             continue
         players.append(restore(box+[score],(0,0,w,h),image.size))
         poses.append({name:[x/w,y/h,s] for name,(x,y,_),s in zip(names,points,scores)
@@ -80,7 +80,8 @@ def main():
     with torch.inference_mode():
         for line in sys.stdin:
             image = Image.open(io.BytesIO(base64.b64decode(line))).convert("RGB")
-            boxes = (infer_pose(model,prepare,image,finder,weights.meta["keypoint_names"])
+            boxes = (infer_pose(model,prepare,image,finder,weights.meta["keypoint_names"],
+                                .40 if "--recover-players" in sys.argv else .80)
                      if pose else infer(model,prepare,image,finder))
             if finder:
                 gray = np.asarray(image.convert("L"))

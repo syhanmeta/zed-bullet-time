@@ -256,6 +256,7 @@ class Panel:
         sideline = tk.BooleanVar(master=dialog)
         teams = tk.BooleanVar(master=dialog)
         reid = tk.BooleanVar(master=dialog)
+        recover = tk.BooleanVar(master=dialog)
         def enable_court():
             sport.current(0)
             court.set(True)
@@ -269,6 +270,7 @@ class Panel:
                 sideline.set(False)
                 teams.set(False)
                 reid.set(False)
+                recover.set(False)
         def select_reid():
             if reid.get():
                 teams.set(True)
@@ -276,7 +278,7 @@ class Panel:
         def select_tracking():
             if not teams.get():
                 reid.set(False)
-            if sideline.get() or teams.get():
+            if sideline.get() or teams.get() or recover.get():
                 pose.set(True)
                 enable_court()
         tk.Checkbutton(options,text="관절 · 이동 추적",variable=pose,
@@ -293,6 +295,8 @@ class Panel:
         zone_bar.pack(fill="x",padx=12,pady=(0,8))
         tk.Checkbutton(zone_bar,text="가림 후 ID 복원 (실험)",variable=reid,
                        command=select_reid,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
+        tk.Checkbutton(zone_bar,text="선수 누락 복구 (실험)",variable=recover,
+                       command=select_tracking,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
         button(zone_bar,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
         button(zone_bar,"영역 해제",picker.clear,DARK,INK).pack(side="left")
         rim = []
@@ -343,6 +347,8 @@ class Panel:
                     args.append("--teams")
                 if reid.get():
                     args.append("--reid")
+                if recover.get():
+                    args.append("--recover-players")
                 if sideline.get():
                     args.append("--sideline")
                 if picker.coords:
@@ -355,11 +361,14 @@ class Panel:
                 for clip in clips:
                     self.lib.register(clip)
                 self.app.append(str(out/"report.json"))
-                if "--teams" in args and (out/"report.json").is_file():
+                if ("--teams" in args or "--recover-players" in args) and (out/"report.json").is_file():
                     report = json.loads((out/"report.json").read_text(encoding="utf8"))
-                    counts = report.get("teams",{}).get("observations",{})
-                    self.app.append("유니폼 관측 수 · A팀 %d · B팀 %d · 미분류 %d"%
-                                    tuple(counts.get(k,0) for k in ("A","B","unknown")))
+                    if "--recover-players" in args:
+                        self.app.append("선수 관측 복구 %d건"%report["recovered_players"])
+                    if "--teams" in args:
+                        counts = report.get("teams",{}).get("observations",{})
+                        self.app.append("유니폼 관측 수 · A팀 %d · B팀 %d · 미분류 %d"%
+                                        tuple(counts.get(k,0) for k in ("A","B","unknown")))
                     if "--reid" in args:
                         self.app.append("가림 후 ID 재연결 %d건"%
                                         report["teams"]["reconnections"])
