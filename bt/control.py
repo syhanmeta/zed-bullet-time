@@ -36,6 +36,13 @@ class Console:
         self.latest = None
         self.auto_queue = deque()
         self.pool = self.library/"renders"/("session_"+uuid.uuid4().hex)
+        if len(str(self.pool.resolve()))>174:
+            import tempfile
+            self.pool = Path(tempfile.gettempdir())/"Orbit58Pool"/self.pool.name
+        from .highlight_library import Library
+        self.highlights = Library(self.library)
+        self.air = self.library_panel = None
+        self.last_heartbeat = 0
         self.sender = self.last_clip = None
         self.replay = False
         self.ui = Studio(self)
@@ -275,6 +282,7 @@ class Console:
             env["BT_HYBRID_SESSION"] = json.dumps(config)
         if args[0]=="highlight":
             env["BT_DIRECTOR_POOL"] = str(self.pool)
+            env["BT_ORBIT_LIBRARY"] = str(self.highlights.folder)
         try:
             proc = subprocess.Popen([sys.executable,"-u","-m","bt"]+args, cwd=str(ROOT),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -353,6 +361,16 @@ class Console:
 
     def poll(self):
         self.root.after(80,self.poll)
+        if self.live_proc:
+            import time
+            now = time.monotonic()
+            if now-self.last_heartbeat>10:
+                self.last_heartbeat = now
+                try:
+                    if self.pool.is_dir():
+                        (self.pool/"live").touch()
+                except OSError:
+                    pass
         if self.latest and self.monitor:
             packet, self.latest = self.latest, None
             try:
@@ -365,7 +383,12 @@ class Console:
                 kind, value = self.events.get_nowait()
             except queue.Empty:
                 break
-            if kind == "concert":
+            if kind == "air_ready":
+                self.start_send(value)
+            elif kind == "air_error":
+                self.air = None
+                self.status.set(value)
+            elif kind == "concert":
                 self.ui.concert.progress(value)
             elif kind == "log":
                 self.append(value)
@@ -411,36 +434,81 @@ class Console:
                             "--out",str(out)],lambda:self.finished_clip(out/"Highlight.mp4"))
 
     def finished_clip(self,path):
+        try:
+            self.highlights.register(path)
+        except Exception as exc:
+            self.append("하이라이트 등록 실패 · "+str(exc))
         self.last_clip = path
         if self.monitor:
             self.monitor.director.last_clip.configure(state="normal")
         webbrowser.open(path.resolve().as_uri())
 
-    def broadcast(self,protocol):
+    def open_library(self):
+        from .highlight_ui import Panel
+        if self.library_panel and self.library_panel.win.winfo_exists():
+            self.library_panel.win.lift()
+        else:
+            self.library_panel = Panel(self)
+        return self.library_panel
+
+    def broadcast(self,protocol,path=None):
         from tkinter import filedialog
-        from .director_worker import worker
-        if self.sender and self.sender.poll() is None:
-            self.monitor.message.configure(text="송출 중입니다.")
+        if self.air:
+            self.status.set("이미 송출 중입니다.")
             return
-        path = filedialog.askopenfilename(title=protocol+"로 한 번 송출할 영상 선택",
+        if not path:
+            path = filedialog.askopenfilename(title=protocol+"로 한 번 송출할 영상 선택",
                 initialdir=str(self.library),filetypes=[("MP4","*.mp4")])
-        if path and self.monitor:
+        if not path or self.air:
+            return
+        try:
+            key = self.highlights.register(path)
+        except Exception as exc:
+            self.status.set(str(exc))
+            return
+        self.air = (key,uuid.uuid4().hex,protocol)
+        self.status.set(protocol+" 송출본 준비 중")
+        def prepare():
             try:
-                self.sender = worker("director_send.py",protocol,path)
-                self.status.set(protocol+" 송출 중")
-                self.root.after(300,self.check_sender)
-            except OSError as exc:
-                self.status.set(str(exc))
+                archive = self.highlights.archive_path(key)
+                if archive.is_file() and Path(path).resolve()!=archive:
+                    import filecmp
+                    if not filecmp.cmp(path,archive,shallow=False):
+                        raise ValueError("이 경로는 기존 송출본과 다릅니다. 새 파일명으로 등록하세요.")
+                self.events.put(("air_ready",self.highlights.archive(key)))
+            except Exception as exc:
+                self.events.put(("air_error","송출본 준비 실패 · "+str(exc)))
+        threading.Thread(target=prepare,daemon=True).start()
+
+    def start_send(self,path):
+        from .director_worker import worker
+        protocol = self.air[2]
+        try:
+            self.sender = worker("director_send.py",protocol,str(path))
+            self.status.set(protocol+" 송출 중")
+            self.root.after(300,self.check_sender)
+        except OSError as exc:
+            self.air = None
+            self.status.set(str(exc))
 
     def check_sender(self):
         result = self.sender.poll()
         if result is None:
             self.root.after(300,self.check_sender)
         else:
-            self.status.set("송출 완료" if result==0 else "송출 실패 · 드라이버 및 모듈 확인")
+            try:
+                self.highlights.finish(*self.air,result)
+                self.status.set("송출 완료" if result==0 else "송출 실패 · 드라이버 및 모듈 확인")
+            except Exception as exc:
+                self.status.set("송출 이력 저장 실패 · "+str(exc))
+            finally:
+                self.sender = self.air = None
 
 
     def close(self):
+        if self.air:
+            self.status.set("송출 종료 후 닫아 주세요.")
+            return
         if self.ui.concert.broadcasting:
             self.ui.concert.stop()
             self.status.set("송출 종료 후 창을 닫아 주세요.")

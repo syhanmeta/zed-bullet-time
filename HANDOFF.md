@@ -5,6 +5,9 @@
 
 ## 현재 상태
 
+- codex/highlight-library에서 UE 5.8 하이라이트 라이브러리와 고정 맵을 구현했습니다. docs/HIGHLIGHTS.md 참고. Python 515개, Node 21개 통과.
+- 실제 UE 5.8.4 테스트에 모의 영상과 송출 기록을 사용했습니다. 송신 프로세스 성공과 방송 수신 확인을 구분하세요. UE 5.9 변경 및 유료 API·모델 사용 금지.
+
 - 모의 전후면 MP4에 SIMULATION 표시. 모의 입력을 사용한 로컬 미리보기는 captures/Mixed06/preview/Highlight.mp4에 있습니다.
 
 - 최종 코드 a0ef6ac 기준 Python 508개·Node 21개 통과. docs/SYNC-QA.md와 docs/sync-results.json 참고.
@@ -142,6 +145,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- 실제 NDI·Spout 수신 상태와 1~3시간 운용 시 RAM·VRAM·저장 공간을 측정하세요. 슬롯 경로는 고정이지만 메시 임포트와 액터 재생성은 남습니다. 하이라이트 보관 경로는 자동 삭제하지 않습니다.
+
 - docs/CR-N300-FIELD-QA.md의 공통 표시등·팬 정렬·입력 품질·저장 종료·UE 리허설을 실제 장비로 확인하세요. 모의 결과는 docs/SYNC-QA.md에 분리했습니다.
 
 - 공연장 실측 렌즈와 동선을 사용해 추천 배치와 실제 양쪽 전신 가시 인원을 대조하세요. 40명 밀집 예시에서는 두 대 모두에서 전신이 보이는 인원이 0명이므로 인원 배치와 추가 시점을 검토하세요.
@@ -196,6 +201,10 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/highlight-library · UE 5.8 하이라이트
+- 8회 반복 MRQ와 90프레임 단일 카메라 렌더, SQLite 300건 재시작 확인. UE 저장 중 Slate 재진입으로 같은 작업을 두 번 받는 문제를 수정했습니다. 5.8 한국어 시작 자동 테스트 오류 15줄은 기존과 동일.
+- UE 에디터를 다시 열어 3개 Data Asset의 소스와 재생 횟수를 확인하고 별도 데모에서 BP_HighlightPlayer 기본 참조, 1280×720 텍스처 재생 검증. 데모는 로컬 captures/HLQA/OrbitReplay58.zip에 있으며 Git에는 포함하지 않습니다.
 
 ### Codex · codex/optical-sync · 모의 입력 표기
 - 전면 mock + RTSP 리허설의 두 화면에 SIMULATION 표시. 변경 후 관련 33건 및 실제 인코딩 100장·표기 확인. README와 검증표 로컬 링크 확인.
