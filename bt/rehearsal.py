@@ -142,6 +142,8 @@ def run(args):
         polygon(args.zone)
         if not args.court:
             raise ValueError("--zone requires --court")
+    if args.reid and not args.teams:
+        raise ValueError("--reid requires --teams")
     if args.teams and not (args.pose and args.court):
         raise ValueError("--teams requires --court --pose")
     if args.sideline and not (args.pose and args.court):
@@ -187,7 +189,7 @@ def analyze(args,board,labels,stage):
     jerseys = None
     if args.teams:
         from .jersey import Jerseys
-        jerseys = Jerseys()
+        jerseys = Jerseys(reid=args.reid)
         options.extend([args.roles,True])
     elif args.roles:
         options.append(True)
@@ -312,6 +314,7 @@ def register(sub):
     p.add_argument("--court",action="store_true",help="Experimental basketball crops and ball and hoop detection")
     p.add_argument("--zone",type=float,nargs=8,metavar="N",help="Four normalized court corners in perimeter order")
     p.add_argument("--teams",action="store_true",help="Group jersey colours with --court --pose")
+    p.add_argument("--reid",action="store_true",help="Reconnect briefly occluded players with --teams")
     p.add_argument("--sideline",action="store_true",help="Suppress likely spectators with --court --pose")
     p.add_argument("--roles",action="store_true",help="Exclude high-confidence referees with --court")
     p.add_argument("--pose",action="store_true",help="Use cached Keypoint R-CNN with --court")

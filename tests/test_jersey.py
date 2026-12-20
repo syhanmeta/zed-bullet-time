@@ -57,6 +57,7 @@ def test_rehearse_teams(tmp_path,monkeypatch):
                        court=dict(poses=poses,ball=None,hoop=None,predicted=None))
     monkeypatch.setattr(rehearsal,"detect",detect)
     args = ["rehearse","--teams","--video",str(src),"--out",str(out)]
+    assert main(["rehearse","--reid","--court","--pose"]+args[2:])==2
     assert main(args)==2 and not out.exists()
     assert main(args+["--court","--pose"])==0
     rows = [json.loads(line) for line in (out/"tracks.jsonl").read_text().splitlines()]
@@ -64,7 +65,7 @@ def test_rehearse_teams(tmp_path,monkeypatch):
     assert [p["team"] for p in rows[-1]["players"]]==["A","B"]
     assert json.loads((out/"report.json").read_text())["teams"]["observations"]["A"]==2
     saved = (out/"tracks.jsonl").read_bytes()
-    assert main(args+["--court","--pose"])==2
+    assert main(args+["--court","--pose","--reid"])==2
     assert (out/"tracks.jsonl").read_bytes()==saved
 
 
@@ -136,14 +137,67 @@ def test_team_dialog(tmp_path,monkeypatch):
         assert root.getboolean(root.getvar(pose["variable"]))
         pose.invoke()
         assert not root.getboolean(root.getvar(team["variable"]))
+        reid = buttons["가림 후 ID 복원 (실험)"]
+        reid.invoke()
+        assert root.getboolean(root.getvar(team["variable"]))
         team.invoke()
+        assert not root.getboolean(root.getvar(reid["variable"]))
+        reid.invoke()
         buttons["분석 후 후보 클립 등록"].invoke()
         args,complete = calls[0]
-        assert {"--teams","--court","--pose"}<=set(args)
+        assert {"--teams","--court","--pose","--reid"}<=set(args)
         out = Path(args[args.index("--out")+1])
         out.mkdir(parents=True)
-        (out/"report.json").write_text('{"teams":{"observations":{"B":3}}}')
+        (out/"report.json").write_text('{"teams":{"observations":{"B":3},"reconnections":2}}')
         complete()
-        assert "A팀 0 · B팀 3 · 미분류 0" in logs[-1]
+        assert "A팀 0 · B팀 3 · 미분류 0" in logs[-2]
+        assert "재연결 2건" in logs[-1]
     finally:
         root.destroy()
+
+
+def test_reconnect_gates_and_expiry():
+    def simulate(gap,colors,period=.1,enabled=True):
+        teams = Jerseys(reid=enabled)
+        analyst = Analyst(motion=True,sample_period=period)
+
+        def step(n,t,values):
+            boxes = [[.3,.2,.4,.6,.99] for _ in values]
+            teams.labels = {id(b):label for b,(label,c) in zip(boxes,values)}
+            teams.current = {id(b):[c]*3 for b,(_,c) in zip(boxes,values)}
+            tracks,_,event = analyst.update(n,t,boxes,[],teams)
+            teams.record(tracks,analyst.tracks)
+            assert event is None
+            return [k for k,b in tracks]
+
+        for n in range(6):
+            assert step(n,n*period,[("A",20)])==[1]
+        step(6,6*period,[])
+        ids = step(7,5*period+gap,colors)
+        if 1 in ids:
+            assert len(analyst.tracks[1])==1
+            assert teams.report()["reconnections"]==1
+        if gap>1.5:
+            assert 1 not in teams.appearance
+        return ids
+
+    assert simulate(.7,[("A",25)])==[1]
+    assert simulate(1.5,[("A",25)],period=.5)==[1]
+    assert simulate(1.51,[("A",25)])==[2]
+    assert simulate(.7,[("A",25)],enabled=False)==[2]
+    assert simulate(.7,[("B",25)])==[2]
+    assert simulate(.7,[(None,25)])==[2]
+    assert simulate(.7,[("A",95)])==[2]
+    assert simulate(.7,[("A",25),("A",26)])==[2,3]
+
+
+def test_recent_track_preferred_when_positions_are_close():
+    from bt.director import motion_matches
+    old = [.3,.2,.4,.6,.9]
+    recent = [.31,.2,.41,.6,.9]
+    tracks = {1:[(0.,1,old)],2:[(.36,10,recent)]}
+    teams = Jerseys(reid=True)
+    teams.labels = {}
+    assert motion_matches([old],tracks,.4,teams)=={0:2}
+    teams.reid = False
+    assert motion_matches([old],tracks,.4,teams)=={0:1}

@@ -112,9 +112,44 @@ def motion_matches(players,tracks,now,jerseys=None):
                 cost = .85*dist/limit+.15*abs(math.log(ratio))
                 if jerseys:
                     cost = (cost+.1*jerseys.mismatch(box,ident))/1.1
+                    if jerseys.reid:
+                        # Prefer a continuous trajectory over an older, stale prediction.
+                        gap = now-tracks[ident][-1][0]
+                        cost = (cost+.4*gap)/1.2
             row.append(cost)
         costs.append(row)
     return {index:keys[j] for index,j in assign(costs).items()}
+
+
+def reconnect(players,matched,dormant,now,jerseys):
+    """Only accept mutually unambiguous pairs after normal matching."""
+    pairs = []
+    for index,box in enumerate(players):
+        h = box[3]-box[1]
+        if index in matched or h<.08:
+            continue
+        for ident,track in dormant.items():
+            end,_,old = track[-1]
+            start,_,first = next(r for r in list(track)[-5:] if end-r[0]<=.8)
+            ratio = h/(old[3]-old[1])
+            if not .75<ratio<1.33 or not 0<end-start<=.8:
+                continue
+            x,y = centre(old)
+            dx = (x-centre(first)[0])*min(2,(now-end)/(end-start))
+            predicted = x+max(-.1,min(.1,dx)),y
+            limit = min(.18,.65*h)
+            dist = math.dist(centre(box),predicted)
+            if dist>limit:
+                continue
+            color = jerseys.distance(box,ident)
+            if color is not None and color<65:
+                pairs.append((.7*dist/limit+.3*color/65,index,ident))
+    for cost,index,ident in pairs:
+        if cost>.72 or any(c<=cost+.12 and (i==index or k==ident)
+                           and (i,k)!=(index,ident) for c,i,k in pairs):
+            continue
+        matched[index] = ident
+        jerseys.recovered += 1
 
 
 class Analyst:
@@ -132,8 +167,12 @@ class Analyst:
         if now <= self.last:
             return [],None,None
         self.last = now
-        self.tracks = {i:t for i,t in self.tracks.items()
-                       if now-t[-1][0]<.5 or now-t[-1][0]<=self.sample_period}
+        reid = self.motion and jerseys and jerseys.reid
+        active = {i:t for i,t in self.tracks.items()
+                  if now-t[-1][0]<.5 or now-t[-1][0]<=self.sample_period}
+        dormant = {i:t for i,t in self.tracks.items()
+                   if i not in active and now-t[-1][0]<=1.5} if reid else {}
+        self.tracks = {**active,**dormant}
         used = set()
         tagged = []
         events = []
@@ -151,7 +190,9 @@ class Analyst:
                 self.balls.clear()
             self.balls.append((now,*centre(ball)))
         ordered = sorted(players,key=lambda b:-b[4])
-        matched = motion_matches(ordered,self.tracks,now,jerseys) if self.motion else {}
+        matched = motion_matches(ordered,active,now,jerseys) if self.motion else {}
+        if dormant:
+            reconnect(ordered,matched,dormant,now,jerseys)
         for index,box in enumerate(ordered):
             x,y = centre(box)
             height = box[3]-box[1]
@@ -171,6 +212,8 @@ class Analyst:
             used.add(ident)
             tagged.append((ident,box))
             track = self.tracks[ident]
+            if ident in dormant:
+                track.clear()  # Never infer a jump across an unseen interval.
             track.append((now,seq,box))
             rows = [r for r in track if now-r[0] <= 1.6]
             if len(rows)<4 or now-self.triggered < 2.:

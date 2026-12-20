@@ -255,6 +255,7 @@ class Panel:
         roles = tk.BooleanVar(master=dialog)
         sideline = tk.BooleanVar(master=dialog)
         teams = tk.BooleanVar(master=dialog)
+        reid = tk.BooleanVar(master=dialog)
         def enable_court():
             sport.current(0)
             court.set(True)
@@ -267,7 +268,14 @@ class Panel:
             else:
                 sideline.set(False)
                 teams.set(False)
+                reid.set(False)
+        def select_reid():
+            if reid.get():
+                teams.set(True)
+                select_tracking()
         def select_tracking():
+            if not teams.get():
+                reid.set(False)
             if sideline.get() or teams.get():
                 pose.set(True)
                 enable_court()
@@ -283,6 +291,8 @@ class Panel:
                        command=select_tracking,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
         zone_bar = frame(dialog)
         zone_bar.pack(fill="x",padx=12,pady=(0,8))
+        tk.Checkbutton(zone_bar,text="가림 후 ID 복원 (실험)",variable=reid,
+                       command=select_reid,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
         button(zone_bar,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
         button(zone_bar,"영역 해제",picker.clear,DARK,INK).pack(side="left")
         rim = []
@@ -331,6 +341,8 @@ class Panel:
                     args.append("--roles")
                 if teams.get():
                     args.append("--teams")
+                if reid.get():
+                    args.append("--reid")
                 if sideline.get():
                     args.append("--sideline")
                 if picker.coords:
@@ -348,6 +360,9 @@ class Panel:
                     counts = report.get("teams",{}).get("observations",{})
                     self.app.append("유니폼 관측 수 · A팀 %d · B팀 %d · 미분류 %d"%
                                     tuple(counts.get(k,0) for k in ("A","B","unknown")))
+                    if "--reid" in args:
+                        self.app.append("가림 후 ID 재연결 %d건"%
+                                        report["teams"]["reconnections"])
                 if self.win.winfo_exists():
                     self.refresh()
                     self.note.configure(text="리허설 완료 · 후보 %d건 등록"%len(clips))

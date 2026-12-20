@@ -43,7 +43,10 @@ def palette(samples):
 
 
 class Jerseys:
-    def __init__(self):
+    def __init__(self,reid=False):
+        self.reid = reid
+        self.appearance = {}
+        self.recovered = 0
         self.samples = deque(maxlen=80)
         self.colors = None
         self.votes = {}
@@ -54,6 +57,7 @@ class Jerseys:
         rgb = np.asarray(image)
         self.labels = {}
         colors = {id(b):torso(rgb,poses[id(b)]) for b in boxes if b[3]-b[1]>=.08}
+        self.current = colors
         if not self.colors:
             self.samples.extend(c for c in colors.values() if c is not None)
             self.colors = palette(self.samples)
@@ -77,10 +81,15 @@ class Jerseys:
         return bool(label and self.team(ident) not in (None,label))
 
     def record(self,tracks,active):
+        if self.reid:
+            self.appearance = {i:v for i,v in self.appearance.items() if i in active}
         self.votes = {i:v for i,v in self.votes.items() if i in active}
         self.history = {i:v for i,v in self.history.items() if i in active}
         for ident,box in tracks:
             label = self.labels.get(id(box))
+            if self.reid and label:
+                self.appearance.setdefault(ident,deque(maxlen=7)).append(
+                    (label,self.current[id(box)]))
             self.votes.setdefault(ident,deque(maxlen=7)).append(label)
             # Keep the prior for matching, but don't publish it on obscured frames.
             observed = label if label == self.team(ident) else None
@@ -93,4 +102,16 @@ class Jerseys:
         return next((team for n,team in reversed(self.history.get(ident,())) if n==seq),None)
 
     def report(self):
-        return dict(colors_rgb=self.colors,observations=dict(self.counts))
+        result = dict(colors_rgb=self.colors,observations=dict(self.counts))
+        if self.reid:
+            result["reconnections"] = self.recovered
+        return result
+
+    def distance(self,box,ident):
+        label = self.labels.get(id(box))
+        if not label or label!=self.team(ident):
+            return None
+        colors = [c for team,c in self.appearance.get(ident,()) if team==label]
+        if len(colors)<3:
+            return None
+        return math.dist(self.current[id(box)],np.median(colors,axis=0))
