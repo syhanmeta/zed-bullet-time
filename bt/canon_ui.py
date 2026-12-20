@@ -308,6 +308,8 @@ def preflight(parent,fields):
     def close():
         win.destroy()
         parent.grab_set()
+    from .optical_sync_ui import Simulator
+    button(footer,"시차 시험",lambda:Simulator(win),DARK,"#ffc06e",8,6).pack(side="left")
     button(footer,"예시 실행",lambda:run(True),DARK,INK).pack(side="left")
     button(footer,"입력값 점검",lambda:run(False),LIME,DARK).pack(side="left",padx=5)
     copy_button = button(footer,"결과 복사",copy,DARK,LIME)

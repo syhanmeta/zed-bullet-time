@@ -183,6 +183,7 @@ class Hybrid:
         self.motion = None
         from .ptz_feedback import Observer
         self.observer = Observer()
+        self.meter = None
         self.heartbeat = 0
         self.command_lock = threading.Lock()
         self.freed = None
@@ -216,6 +217,9 @@ class Hybrid:
                     data = proc.stdout.read(size)
                     if len(data)!=size:
                         break
+                    meter = self.meter
+                    if meter:
+                        meter.submit(1,stamp,data)
                     with self.lock:
                         self.frames.append((stamp,data))
                         self.size += size
@@ -240,6 +244,15 @@ class Hybrid:
             self.state = "retry"
             self.stop.wait(1)
 
+    def light(self,command):
+        from .optical_sync import Meter,parse_measure
+        if self.meter:
+            self.meter.stop.set()
+            self.meter = None
+        args = parse_measure(command)
+        if args and self.mode=="fixed" and not self.armed:
+            self.meter = Meter(*args)
+
     def metadata(self,stamp=None):
         pic = self.preview
         age = time.monotonic()-pic[0] if pic else 999
@@ -256,7 +269,8 @@ class Hybrid:
             if idx is not None:
                 error = delta
         feedback = self.observer.read(self.freed,self.motion) if self.freed else None
-        return dict(feedback=feedback,skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
+        meter = self.meter
+        return dict(light=meter.progress if meter else None,feedback=feedback,skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
                     target=aim[1] if aim else None,
                     target_seq=aim[2] if aim and len(aim)>2 else None,
                     target_box=aim[3] if aim and len(aim)>3 else None,
@@ -301,6 +315,7 @@ class Hybrid:
     def close(self):
         self.armed = False
         self.stop.set()
+        self.light("light stop")
         if self.freed:
             self.freed.close()
         if self.proc and self.proc.poll() is None:

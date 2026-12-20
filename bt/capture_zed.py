@@ -260,6 +260,9 @@ def command_for_line(line: str) -> str:
     s = line.strip().lower()
     if s in ("", "s", "save"):
         return "save"
+    if s.startswith("light "):
+        from .optical_sync import parse_measure
+        return s if s=="light stop" or parse_measure(s) else "help"
     if s in ("guide on", "guide off"):
         return s
     if s.startswith("ptz "):
@@ -2078,7 +2081,9 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                     if feed:
                         feed.submit(tick, units, ring)
                 cmd = poll() if not stop.is_set() else None
-                if cmd in ("guide on", "guide off"):
+                if hybrid and cmd and cmd.startswith("light "):
+                    hybrid.light(cmd)
+                elif cmd in ("guide on", "guide off"):
                     if feed:
                         feed.guide_enabled = cmd == "guide on"
                 elif hybrid and cmd and cmd.startswith("ptz "):

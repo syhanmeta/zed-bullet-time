@@ -29,6 +29,9 @@ class LiveFeed:
         self.thread.start()
 
     def submit(self, tick, units, ring):
+        meter = getattr(self.hybrid,"meter",None)
+        if meter:
+            meter.submit(0,tick.sync_time,tick.rgb[0])
         if self.bridge:
             self.bridge.submit(tick,ring.pushed)
         now = time.monotonic()
@@ -112,6 +115,7 @@ class Monitor:
         button(bar, "촬영 종료", lambda: app.signal("q\n"), WHITE, INK).pack(side="right")
         from .director_ui import Director
         self.director = Director(self)
+        self.light_panel = None
         self.feedback = None
         self.tracking = None
         if app.canon_config:
@@ -119,6 +123,9 @@ class Monitor:
             self.tracking = Tracking(self,bar)
             from .ptz_feedback_ui import Feedback
             self.feedback = Feedback(self.window,app)
+            from .optical_sync_ui import LightPanel
+            self.light_panel = LightPanel(self)
+            button(top,"영상 시차",self.light_panel.open,WHITE,LIME).pack(side="right")
             button(top,"FreeD 진단",self.feedback.open,WHITE,LIME).pack(side="right")
             self.window.geometry("1280x720")
         self.panel = frame(self.window)
@@ -133,6 +140,7 @@ class Monitor:
             self.tracking.clear()
         if self.feedback:
             self.feedback.close()
+            self.light_panel.close()
         self.guide.close()
         self.window.withdraw()
 
@@ -159,6 +167,7 @@ class Monitor:
         if "canon" in packet:
             if self.feedback:
                 self.feedback.add(packet)
+                self.light_panel.show(packet)
             count += 1
             error = packet["canon"].get("skew_ms")
             sync = "최근 매칭 %+.1f ms"%error if error is not None else "매칭 대기"
