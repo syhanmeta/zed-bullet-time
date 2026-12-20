@@ -9,8 +9,9 @@ def pair(take,frame,rows,simulation,tolerance=100):
     draw = ImageDraw.Draw(im)
     draw.text((32,42),"ORBIT   /   HYBRID REPLAY",fill="#bea9ff")
     draw.text((1120,42),"FRAME   %06d"%frame,fill="#e1e5f1")
-    draw.text((32,125),"01    ZED 2i    /    FRONT",fill="#7eeac4")
-    draw.text((656,125),"02    "+("SIMULATION" if simulation else "CR-N300")+"    /    REAR",fill="#c1b4ff")
+    mock = getattr(take,"source",None)=="mock"
+    draw.text((32,125),"01    "+("SIMULATION" if mock else "ZED 2i")+"    /    FRONT",fill="#7eeac4")
+    draw.text((656,125),"02    "+("SIMULATION" if simulation or mock else "CR-N300")+"    /    REAR",fill="#c1b4ff")
     row = rows[frame]
     front = Image.fromarray(take.read_rgb(take.cameras[0].id,frame))
     im.paste(ImageOps.pad(front,(624,352)),(12,170))

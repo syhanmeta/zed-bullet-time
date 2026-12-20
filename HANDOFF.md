@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- 모의 전후면 MP4에 SIMULATION 표시. 모의 입력을 사용한 로컬 미리보기는 captures/Mixed06/preview/Highlight.mp4에 있습니다.
+
 - 최종 코드 a0ef6ac 기준 Python 508개·Node 21개 통과. docs/SYNC-QA.md와 docs/sync-results.json 참고.
 
 - 후면 RTSP 시작 시각과 FPS 추정 수정. 입력 품질에서 1초 내 재매칭을 별도 표시. 현장 검증표에 결과 기록란 추가.
@@ -194,6 +196,9 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/optical-sync · 모의 입력 표기
+- 전면 mock + RTSP 리허설의 두 화면에 SIMULATION 표시. 변경 후 관련 33건 및 실제 인코딩 100장·표기 확인. README와 검증표 로컬 링크 확인.
 
 ### Codex · codex/optical-sync · 최종 회귀
 - UEQ10 기본 언어 재시험 68개 관측, 67개 응답과 전체 소거 1회. 시작 오류 15줄 재현. 실기 카메라와 모터는 미검증. 시간축 합성·신호 중단·저장본 검사·RTSP 리허설 결과를 docs/SYNC-QA.md에 기록.
