@@ -280,6 +280,25 @@ def test_ring_buffer_threaded_push():
     assert rb.pushed == 4000 and len(rb) == 50
 
 
+def test_analysis_mark_delayed_approval(sl,tmp_path,monkeypatch,capsys):
+    monkeypatch.setenv("BT_ANALYSIS_FEED","1")
+    sl.SCALE = .05
+    ticks = iter(range(1,161))
+    def poll():
+        return {145:"mark 107 save block basketball .3 .2 .7 .9 87 91",150:"quit"}.get(next(ticks))
+
+    args = parse("--out",tmp_path,"--replay-buffer",6,"--live-monitor")
+    assert cz.run(args,sl,poll=poll)==0
+    lines = capsys.readouterr().out.splitlines()
+    for prefix in ("@analysis ","@live "):
+        assert any(json.loads(line[len(prefix):])["seq"]>0 for line in lines if line.startswith(prefix))
+    take = Take.load(next(tmp_path.glob("take_*")))
+    capture = take.extra["capture"]
+    assert take.frame_count==121 and capture["event_frame"]==90
+    assert capture["director"]["importance"]==87
+    assert 0<=capture["director"]["depth_valid_pct"]<=100
+
+
 def test_replay_buffer_saves_last_seconds(sl, tmp_path):
     calls = {"n": 0}
 

@@ -24,6 +24,7 @@ class Panel:
         bar.pack(fill="x")
         label(bar,"하이라이트",16,True,LIME).pack(side="left")
         button(bar,"UE 5.8 연결 명령 복사",self.copy,DARK,LIME).pack(side="right")
+        button(bar,"경기 리허설",self.rehearse,LIME,DARK).pack(side="right",padx=6)
         button(bar,"MP4 등록",self.add,DARK,INK).pack(side="right",padx=6)
         button(bar,"이전 렌더 찾기",self.find,DARK,INK).pack(side="right")
         tools = frame(w,padx=16,pady=12)
@@ -212,6 +213,74 @@ class Panel:
             self.app.ui.seek(r["frame"])
             self.app.ui.mark()
         self.app.root.lift()
+
+    def rehearse(self):
+        if self.app.proc or getattr(self.app,"live_proc",None):
+            self.note.configure(text="진행 중인 작업과 LIVE를 종료한 뒤 실행하세요.")
+            return
+        path = filedialog.askopenfilename(parent=self.win,filetypes=[("MP4","*.mp4")])
+        if not path:
+            return
+        try:
+            data = subprocess.check_output(["ffmpeg","-v","error","-protocol_whitelist","file,pipe",
+                "-i",path,"-frames:v","1","-vf","scale=720:400:force_original_aspect_ratio=decrease",
+                "-f","image2pipe","-vcodec","png","pipe:1"],timeout=8)
+            image = Image.open(io.BytesIO(data))
+        except (OSError,subprocess.SubprocessError):
+            self.note.configure(text="영상 첫 화면을 읽을 수 없습니다. FFmpeg를 확인하세요.")
+            return
+        dialog = tk.Toplevel(self.win,bg=DARK)
+        dialog.title("Orbit Studio   /   경기 리허설")
+        label(dialog,"경기 리허설    ·    "+Path(path).name,13,True,LIME).pack(pady=10)
+        canvas = tk.Canvas(dialog,width=image.width,height=image.height,highlightthickness=0)
+        canvas.photo = ImageTk.PhotoImage(image,master=dialog)
+        canvas.create_image(0,0,image=canvas.photo,anchor="nw")
+        canvas.pack(padx=12)
+        hint = label(dialog,"농구는 림 양 끝을 드래그하세요. 지정하지 않으면 점프만 감지합니다.",10,color=MUTED)
+        hint.pack(pady=6)
+        bar = frame(dialog)
+        bar.pack(fill="x",padx=12,pady=10)
+        sport = ttk.Combobox(bar,values=("농구","배구","댄스"),state="readonly",width=10)
+        sport.current(0)
+        sport.pack(side="left")
+        rim = []
+
+        def select(e):
+            a,b = canvas.start
+            w,h = image.size
+            if 8<=abs(e.x-a)<=w*.5 and 0<=e.x<=w and 0<=e.y<h:
+                rim[:] = [(a+e.x)/(2*w),(b+e.y)/(2*h),abs(a-e.x)/w]
+                canvas.delete("rim")
+                canvas.create_oval(a,(b+e.y)/2-4,e.x,(b+e.y)/2+4,tags="rim",outline=LIME,width=3)
+                hint.configure(text="림 지정 완료  ·  고정된 카메라 영상에서 사용하세요.")
+
+        canvas.bind("<Button-1>",lambda e:setattr(canvas,"start",(e.x,e.y)))
+        canvas.bind("<ButtonRelease-1>",select)
+
+        def launch():
+            if self.app.proc or self.app.live_proc:
+                hint.configure(text="작업 종료 후 다시 시도하세요.")
+                return
+            out = self.lib.folder/"Rehearsals"/str(time.time_ns())
+            args = ["rehearse","--video",path,"--out",str(out),"--clips","--audio",
+                    "--sport",("basketball","volleyball","dance")[sport.current()]]
+            if rim and sport.current()==0:
+                args += ["--rim"]+list(map(str,rim))
+
+            def complete():
+                clips = sorted(out.glob("*/highlight.mp4"))
+                for clip in clips:
+                    self.lib.register(clip)
+                self.app.append(str(out/"report.json"))
+                if self.win.winfo_exists():
+                    self.refresh()
+                    self.note.configure(text="리허설 완료 · 후보 %d건 등록"%len(clips))
+
+            dialog.destroy()
+            self.app.start(args,complete)
+
+        button(bar,"분석 후 후보 클립 등록",launch,LIME,DARK).pack(side="right")
+        dialog.grab_set()
 
     def add(self):
         path = filedialog.askopenfilename(parent=self.win,filetypes=[("MP4","*.mp4")])

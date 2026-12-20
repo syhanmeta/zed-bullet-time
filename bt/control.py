@@ -273,6 +273,8 @@ class Console:
         self.ui.pause()
         self.append("> bt " + subprocess.list2cmdline(args))
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        if replay:
+            env["BT_ANALYSIS_FEED"] = "1"
         if replay and self.ue_preview.get():
             env["BT_UE_PREVIEW"] = "1"
         if replay and self.canon_config:
@@ -304,6 +306,7 @@ class Console:
                          "concert-audio":"공연 음원 맞추는 중", "concert-ue":"UE 공연 패키지 생성 중",
                          "concert":"3D 무대 스캔 중", "export-web":"뷰어 준비 중", "export-video":"영상 저장 중",
                          "highlight":"하이라이트 렌더링 중",
+                         "rehearse":"경기 영상 분석 중 · 리허설",
                          "rear-fusion":"Canon 후면 깊이 추정 및 메시 통합 중",
                          "object-layers":"객체 분리 및 배경 복원 중",
                          "virtual-rig":"가상 카메라 12대 · AI 복원 실험 중",
@@ -318,6 +321,13 @@ class Console:
                 for line in proc.stdout:
                     if args[0]=="concert-live" and line.startswith("@concert "):
                         self.events.put(("concert",json.loads(line[9:])))
+                    elif replay and line.startswith("@analysis "):
+                        detector = self.monitor.director.worker
+                        if detector:
+                            try:
+                                detector.submit(json.loads(line[10:]))
+                            except (ValueError, KeyError):
+                                continue
                     elif replay and line.startswith("@live "):
                         self.latest = line[6:]
                     elif replay and line.strip() == "@expired":
@@ -349,7 +359,7 @@ class Console:
             try:
                 self.live_proc.stdin.write(command)
                 self.live_proc.stdin.flush()
-                if command.startswith(("aim ","ptz ","guide ","light ","align ")):
+                if command.startswith(("aim ","ptz ","guide ", "light ","align ","analysis ")):
                     return
                 self.monitor.message.configure(text="저장 중…" if command.startswith("mark ") else "종료 중…")
                 if command.startswith("q"):
@@ -371,6 +381,8 @@ class Console:
                         (self.pool/"live").touch()
                 except OSError:
                     pass
+        if self.monitor and not self.latest:
+            self.monitor.director.drain()
         if self.latest and self.monitor:
             packet, self.latest = self.latest, None
             try:

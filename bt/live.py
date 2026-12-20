@@ -11,9 +11,51 @@ import time
 from PIL import Image
 
 
+_output = threading.Lock()
+
+
+def emit(line):
+    with _output:
+        print(line,flush=True)
+
+
+class AnalysisFeed:
+    """CAM 01 sampler, independent of preview encoding and Tk refresh."""
+    def __init__(self):
+        self.last = -1
+        self.frames = queue.Queue(1)
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def submit(self, seq, now, rgb):
+        if now-self.last >= .049 and not self.frames.full():
+            self.frames.put_nowait((seq, now, rgb))
+            self.last = now
+
+    def run(self):
+        while True:
+            item = self.frames.get()
+            if item is None:
+                return
+            seq, clock, rgb = item
+            stride = max(1, rgb.shape[0]//360)
+            image = Image.fromarray(rgb[::stride,::stride].copy())
+            image.thumbnail((640,360))
+            data = io.BytesIO()
+            image.save(data,"JPEG",quality=85)
+            packet = dict(seq=seq, clock=clock, views=[dict(image=base64.b64encode(data.getvalue()).decode("ascii"))])
+            emit("@analysis "+json.dumps(packet))
+
+    def close(self):
+        self.frames.put(None)
+        self.thread.join()
+
+
 class LiveFeed:
     def __init__(self,hybrid=None):
         self.hybrid = hybrid
+        self.analysis_enabled = True
+        self.analysis = AnalysisFeed() if os.environ.get("BT_ANALYSIS_FEED")=="1" else None
         self.guide_enabled = False
         self.bridge = None
         if os.environ.pop("BT_UE_PREVIEW","")=="1":
@@ -47,6 +89,8 @@ class LiveFeed:
         if self.bridge:
             self.bridge.submit(tick,ring.pushed)
         now = time.monotonic()
+        if self.analysis and self.analysis_enabled:
+            self.analysis.submit(ring.pushed, now, tick.rgb[0])
         if now - self.last < 0.08 or self.pending.full():
             return
         self.last = now
@@ -95,11 +139,13 @@ class LiveFeed:
                 except Exception as exc:
                     record["quality_error"] = type(exc).__name__
                 previous = (pushed, now, tick.ts_ms)
-                print("@live " + json.dumps(record), flush=True)
+                emit("@live " + json.dumps(record))
             except Exception as exc:
-                print("Preview unavailable:", exc, flush=True)
+                emit("Preview unavailable: "+str(exc))
 
     def close(self):
+        if self.analysis:
+            self.analysis.close()
         if self.bridge:
             self.bridge.close()
         self.pending.put(None)

@@ -24,6 +24,7 @@ STAGES = [
     "concert_sound",
     "concert_ue",
     "highlight",
+    "rehearsal",
     "doctor",         # doctor    : check Python, GPU, ZED USB link, ComfyUI, UE5, FFmpeg
     "mock_capture",   # mock      : synthetic take, no hardware
     "capture_zed",    # capture   : ZED 2i live / SVO -> take

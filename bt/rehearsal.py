@@ -1,0 +1,171 @@
+"""Reproducible local replay of a game file through the live detector."""
+import base64
+import io
+import json
+import math
+from pathlib import Path
+import subprocess
+import time
+
+import numpy as np
+from PIL import Image
+
+from .director import Analyst, PRESETS
+from .director_worker import worker
+
+FF = ["ffmpeg","-nostdin","-v","error","-protocol_whitelist","file,pipe"]
+
+
+def evaluate(events, labels, tolerance=.75):
+    """Ordered one-to-one matching within each class, in seconds."""
+    remaining = sorted(labels,key=lambda e:e["time"])
+    errors = []
+    for event in sorted(events,key=lambda e:e["time"]):
+        for j,label in enumerate(remaining):
+            delta = event["time"]-label["time"]
+            if event["kind"]==label["kind"] and abs(delta)<=tolerance:
+                errors.append(abs(delta))
+                remaining.pop(j)
+                break
+    hits = len(errors)
+    return dict(tp=hits,fp=len(events)-hits,fn=len(remaining),
+                precision=hits/len(events) if events else None,
+                recall=hits/len(labels) if labels else None,
+                mean_abs_seconds=sum(errors)/hits if hits else None)
+
+
+def audio_levels(video):
+    """Half-second RMS dBFS. Never open a microphone."""
+    levels = []
+    with subprocess.Popen(FF+["-i",str(video),"-map","0:a:0","-ac","1","-ar","8000",
+                              "-f","s16le","pipe:1"],stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        while True:
+            samples = proc.stdout.read(8000)
+            if not samples:
+                break
+            x = np.frombuffer(samples,dtype="<i2").astype(float)/32768
+            levels.append(round(10*math.log10(max(1e-10,np.mean(x*x))),1))
+        return levels if proc.wait()==0 else []
+
+
+def enrich(event, levels):
+    i = int(event["time"]*2)
+    before,after = levels[max(0,i-10):i],levels[i:i+4]
+    if len(before)>=4 and after:
+        rise = round(max(after)-float(np.median(before)),1)
+        event["audio_rise_db"] = rise
+        if rise>=6 and max(after)>-45:
+            event["importance"] = min(100,event["importance"]+5)
+
+
+def detect(video, hz, board=None):
+    args = FF+["-i",str(video),"-an","-vf",f"fps={hz}:start_time=0,scale=640:-2",
+               "-f","image2pipe","-vcodec","ppm","pipe:1"]
+    with worker("director_vision.py",stdin=subprocess.PIPE,stdout=subprocess.PIPE) as model:
+        try:
+            with subprocess.Popen(args,stdout=subprocess.PIPE) as proc:
+                try:
+                    sample = 0
+                    while proc.stdout.readline()==b"P6\n":
+                        w,h = map(int,proc.stdout.readline().split())
+                        if proc.stdout.readline().strip()!=b"255":
+                            raise ValueError("invalid PPM")
+                        image = Image.frombytes("RGB",(w,h),proc.stdout.read(w*h*3))
+                        if board:
+                            board.observe(image,sample/hz)
+                        sample += 1
+                        data = io.BytesIO()
+                        image.save(data,"JPEG",quality=85)
+                        model.stdin.write(base64.b64encode(data.getvalue())+b"\n")
+                        model.stdin.flush()
+                        line = model.stdout.readline()
+                        if not line:
+                            raise RuntimeError("local detector stopped, check cached SSDLite weights")
+                        yield json.loads(line)
+                    if proc.wait():
+                        raise ValueError("FFmpeg could not decode video")
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+        finally:
+            model.stdin.close()
+
+
+def export_clip(video,folder,event):
+    folder.mkdir()
+    t = event["time"]
+    start = max(0,t-3)
+    subprocess.run(FF+["-ss",str(start),"-i",str(video),"-t",str(t+1-start),
+                       "-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p","-c:a","aac",
+                       str(folder/"highlight.mp4")],check=True)
+    meta = dict(director=event,mode="rehearsal",video=video.name,offset=t-start)
+    (folder/"highlight.json").write_text(json.dumps(meta,indent=2),encoding="utf8")
+
+
+def run(args):
+    if not args.video.is_file():
+        raise ValueError("select a local game file")
+    if args.rim:
+        x,y,w = args.rim
+        if not (0<w<=.5 and w/2<=x<=1-w/2 and 0<=y<=1):
+            raise ValueError("rim expects normalized center x y and width")
+    labels = json.loads(args.labels.read_text(encoding="utf-8-sig")) if args.labels else None
+    board = None
+    if args.scoreboard:
+        from .scoreboard import Scoreboard
+        board = Scoreboard(args.scoreboard)
+    args.out.mkdir(parents=True,exist_ok=False)
+    analyst = Analyst(args.sport,args.rim)
+    started = time.monotonic()
+    levels = audio_levels(args.video) if args.audio else []
+    events = []
+    count = people = balls = 0
+    for count,row in enumerate(detect(args.video,args.hz,board),1):
+        now = (count-1)/args.hz
+        people += bool(row["players"])
+        balls += bool(row["balls"])
+        _,_,event = analyst.update(count,now,**row)
+        if event:
+            event["decision_seconds"] = round(now-event["time"],3)
+            if board:
+                event["scoreboard"] = board.at(event["time"])
+            enrich(event,levels)
+            events.append(event)
+        if count%(args.hz*30)==0:
+            print("Analyzed %d s, %d candidates"%(count//args.hz,len(events)),flush=True)
+    if not count:
+        raise ValueError("no decodable video samples")
+    report = dict(samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
+                  samples_with_players=people,samples_with_ball=balls,
+                  analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
+    if labels is not None:
+        report["metrics"] = evaluate(events,labels)
+    if args.clips:
+        for i,event in enumerate(events):
+            export_clip(args.video,args.out/("%04d"%i),event)
+    (args.out/"report.json").write_text(json.dumps(report,indent=2),encoding="utf8")
+    print("Analyzed %d samples, %d candidates: %s"%(count,len(events),args.out))
+
+
+def main(args):
+    try:
+        run(args)
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,TypeError,KeyError) as exc:
+        print("Rehearsal failed:",exc)
+        return 2
+    return 0
+
+
+def register(sub):
+    p = sub.add_parser("rehearse",help="Analyze a local sports recording")
+    p.add_argument("--video",type=Path,required=True)
+    p.add_argument("--out",type=Path,required=True)
+    p.add_argument("--sport",choices=PRESETS,default="basketball")
+    p.add_argument("--rim",type=float,nargs=3)
+    p.add_argument("--hz",type=int,choices=range(2,31),default=10)
+    p.add_argument("--scoreboard",type=Path)
+    p.add_argument("--labels",type=Path)
+    p.add_argument("--clips",action="store_true")
+    p.add_argument("--audio",action="store_true")
+    p.set_defaults(func=main)

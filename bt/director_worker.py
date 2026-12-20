@@ -21,13 +21,18 @@ class Detector:
     def __init__(self):
         self.pending = queue.Queue(1)
         self.results = queue.Queue(2)
+        self.events = queue.Queue(16)
+        self.analyst = None
         self.closed = False
         self.proc = worker("director_vision.py",stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         threading.Thread(target=self.run,daemon=True).start()
 
     def submit(self,packet):
         if not self.closed and not self.pending.full():
-            self.pending.put_nowait((packet["seq"],packet["clock"],packet["views"][0]["image"]))
+            try:
+                self.pending.put_nowait((packet["seq"],packet["clock"],packet["views"][0]["image"],self.analyst))
+            except queue.Full:
+                pass
 
     def run(self):
         try:
@@ -35,15 +40,19 @@ class Detector:
                 work = self.pending.get()
                 if work is None:
                     break
-                seq,clock,image = work
+                seq,clock,image,analyst = work
                 self.proc.stdin.write(image+"\n")
                 self.proc.stdin.flush()
                 row = json.loads(self.proc.stdout.readline())
-                if not self.results.full():
-                    self.results.put_nowait((seq,clock,row))
+                if analyst is not None:
+                    tracks,ball,event = analyst.update(seq,clock,**row)
+                    if event:
+                        self.publish((clock,event),self.events)
+                    row = tracks,ball,None
+                self.publish((seq,clock,row))
         except (OSError,ValueError):
             if not self.closed:
-                self.results.put(None)
+                self.publish(None)
         finally:
             for stream in (self.proc.stdin, self.proc.stdout):
                 try:
@@ -53,9 +62,20 @@ class Detector:
                     pass
             self.proc.wait()
 
+    def publish(self, result, target=None):
+        target = self.results if target is None else target
+        if target.full():
+            try:
+                target.get_nowait()
+            except queue.Empty:
+                pass
+        target.put_nowait(result)
+
     def close(self):
         self.closed = True
-        if not self.pending.full():
+        try:
             self.pending.put_nowait(None)
+        except queue.Full:
+            pass
         if self.proc.poll() is None:
             self.proc.terminate()

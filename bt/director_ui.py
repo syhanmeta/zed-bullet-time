@@ -9,7 +9,7 @@ from .director import Analyst, PRESETS
 from .director_worker import Detector
 from .studio import frame, label, button, DARK, WHITE, MUTED, LIME
 
-KINDS = {"jump":"점프", "dunk":"덩크", "spike":"스파이크", "manual":"수동"}
+KINDS = {"shot":"슛","block":"블록","jump":"점프", "dunk":"덩크", "spike":"스파이크", "manual":"수동"}
 
 
 class Director:
@@ -89,6 +89,10 @@ class Director:
                 self.info.configure(text="모델 준비 중")
             except OSError:
                 self.info.configure(text="분석 환경 없음  ·  F8 사용 가능")
+        if getattr(self.app,"live_proc",None):
+            self.app.signal("analysis on\n" if self.worker else "analysis off\n")
+        if self.worker and hasattr(self.worker,"analyst"):
+            self.worker.analyst = self.analyst
         self.hint.configure(text=("림 지정 완료" if self.rim else "CAM 01에서 림을 가로로 드래그")
                             if self.sport.current()==0 else "고정된 카메라를 사용하세요")
 
@@ -134,6 +138,8 @@ class Director:
         line = "mark %d %s %s %s"%(seq,output,kind,self.analyst.sport)
         if event:
             line += " " + " ".join("%.6f"%v for v in event["box"])
+            if "importance" in event:
+                line += " %d %d"%(event["importance"],event["framing"])
         self.app.signal(line+"\n")
 
     def calibrate(self,e):
@@ -157,32 +163,9 @@ class Director:
         x,y = (c.winfo_width()-w)/2,(c.winfo_height()-h)/2
         self.bounds = (x,y,w,h)
         if self.worker:
-            self.worker.submit(p)
-            while self.worker:
-                try:
-                    result = self.worker.results.get_nowait()
-                except Empty:
-                    break
-                if result is None:
-                    self.close()
-                    self.info.configure(text="모델 실행 실패  ·  F8 사용 가능")
-                    break
-                seq,t,row = result
-                if t<self.since or p["clock"]-t>.75:
-                    continue
-                self.tracks,self.ball,event = self.analyst.update(seq,t,**row)
-                self.detected_seq = seq
-                self.updated = t
-                self.info.configure(text="사람 %d    공 %s    지연 %.0f ms"%(
-                    len(self.tracks),"감지" if self.ball else "—",(time.monotonic()-t)*1000))
-                if event:
-                    self.suggestions.appendleft(event)
-                    self.list.insert(0,"  #%d    %s 후보    P%d"%(event["seq"],KINDS[event["kind"]],event["player"]))
-                    self.list.delete(6,"end")
-                    if not self.list.curselection():
-                        self.list.selection_set(0)
-                    if self.mode.current()==2 and self.app.replay:
-                        self.mark(event)
+            if not getattr(self.app,"live_proc",None):
+                self.worker.submit(p)
+        self.drain()
         if self.rim and self.sport.current()==0:
             a,b,r = self.rim
             c.create_oval(x+(a-r/2)*w,y+b*h-4,x+(a+r/2)*w,y+b*h+4,outline="#ff9868",width=3)
@@ -193,3 +176,47 @@ class Director:
                 c.create_rectangle(x+a*w,y+b*h,x+r*w,y+d*h,outline=color,width=2)
                 c.create_text(x+a*w,y+b*h,text=str(ident),fill=color,anchor="sw")
         self.jobs.configure(text="대기 %d건   %s"%(len(self.app.auto_queue),self.app.status.get()))
+
+    def drain(self):
+        p = self.packet
+        if p and self.worker:
+            while hasattr(self.worker,"events"):
+                try:
+                    t,event = self.worker.events.get_nowait()
+                except Empty:
+                    break
+                if t>=self.since:
+                    self.suggest(event)
+            while self.worker:
+                try:
+                    result = self.worker.results.get_nowait()
+                except Empty:
+                    break
+                if result is None:
+                    self.close()
+                    if getattr(self.app,"live_proc",None):
+                        self.app.signal("analysis off\n")
+                    self.info.configure(text="모델 실행 실패  ·  F8 사용 가능")
+                    break
+                seq,t,row = result
+                if t<self.since:
+                    continue
+                tracks,ball,event = row if isinstance(row,tuple) else self.analyst.update(seq,t,**row)
+                if p["clock"]-t>.75 and not event:
+                    continue
+                self.tracks,self.ball = tracks,ball
+                self.detected_seq = seq
+                self.updated = t
+                self.info.configure(text="사람 %d    공 %s    지연 %.0f ms"%(
+                    len(self.tracks),"감지" if self.ball else "—",(time.monotonic()-t)*1000))
+                if event:
+                    self.suggest(event)
+
+    def suggest(self,event):
+        self.suggestions.appendleft(event)
+        self.list.insert(0," #%d  %s  중요 %d · 구도 %d"%(event["seq"],KINDS[event["kind"]],event["importance"],event["framing"]))
+        self.list.delete(6,"end")
+        if not self.list.curselection():
+            self.list.selection_set(0)
+        if self.mode.current()==2 and self.app.replay:
+            self.mark(event)

@@ -46,6 +46,7 @@ import numpy as np
 
 from .bundle import META_NAME, CameraInfo, Take, decode_depth
 from .geometry import CV_TO_GL, subject_pivot, transform_points, unproject_depth
+from .live import emit
 from .matte import auto_band, depth_band_matte
 
 RESOLUTIONS = ("VGA", "HD720", "HD1080", "HD2K")
@@ -99,7 +100,7 @@ class CaptureError(Exception):
 
 
 def _log(msg: str) -> None:
-    print("[capture] " + msg, flush=True)
+    emit("[capture] " + msg)
 
 
 def _err(msg: str) -> None:
@@ -266,7 +267,7 @@ def command_for_line(line: str) -> str:
     if s.startswith("light "):
         from .optical_sync import parse_measure
         return s if s=="light stop" or parse_measure(s) else "help"
-    if s in ("guide on", "guide off"):
+    if s in ("guide on", "guide off", "analysis on", "analysis off"):
         return s
     if s.startswith("ptz "):
         from .canon_tracking import parse_ptz
@@ -1986,6 +1987,9 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
         event_pivot = pivot
         if mark:
             cap_meta["director"] = mark
+            if mark.get("box"):
+                from .director import depth_coverage
+                mark["depth_valid_pct"] = depth_coverage(ticks[index].depth_mm[0],mark["box"])
             if mark.get("box") and pivot is None:
                 from .director import focus
                 event_pivot = focus(units[0].cam,ticks[index].depth_mm[0],mark["box"])
@@ -2005,7 +2009,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
             except Exception as exc:
                 raise CaptureError("ZED saved, CR-N300 save failed: "+type(exc).__name__) from None
         if feed:
-            print("@saved " + root.name, flush=True)
+            emit("@saved " + root.name)
 
     from .frame_sync import MediaClock,lookahead
     sync_clock = MediaClock()
@@ -2032,6 +2036,8 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
             if not final and len(frames) <= index + post_frames:
                 break
             pending_events.pop(0)
+            from .director import clip_window
+            index, frames = clip_window(index, frames, mark, fps)
             root = new_take_dir(out)
             _log("saving the last %.1f s (%d frames) -> %s" % (len(frames) / fps, len(frames), root))
             pair = None
@@ -2089,6 +2095,9 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                     hybrid.align_video(cmd)
                 elif hybrid and cmd and cmd.startswith("light "):
                     hybrid.light(cmd)
+                elif cmd in ("analysis on", "analysis off"):
+                    if feed:
+                        feed.analysis_enabled = cmd == "analysis on"
                 elif cmd in ("guide on", "guide off"):
                     if feed:
                         feed.guide_enabled = cmd == "guide on"
@@ -2108,11 +2117,11 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                     if not snap:
                         _log("replay buffer is empty; wait for frames before saving")
                     elif feed and submitted + len(pending_events) - len(writer.written) - len(writer.failed) >= 3:
-                        print("@busy", flush=True)
+                        emit("@busy")
                     else:
                         index = mark_index(mark, ring.pushed, len(snap))
                         if index is None:
-                            print("@expired",flush=True)
+                            emit("@expired")
                             continue
                         pending_events.append((index, snap, mark))
                         flush_events()

@@ -59,6 +59,12 @@ class Library:
         if type(frame)!=int or not 0<=frame<10**9:
             frame = None
         title = (Path(source).name+" · "+kind) if source else path.stem
+        if meta.get("mode")=="rehearsal" and isinstance(director,dict):
+            title = "%s · %s · %ss"%(meta.get("video","MP4"),kind,director.get("time","?"))
+        if isinstance(director,dict) and "importance" in director:
+            title += " · 중요 %s / 구도 %s"%(director["importance"],director.get("framing","–"))
+            if "depth_valid_pct" in director:
+                title += " / 깊이 %s%%"%director["depth_valid_pct"]
         with self.connect() as db:
             db.execute("""INSERT OR IGNORE INTO clips
                 (id,path,created,title,event,game,mode,source,frame) VALUES(?,?,?,?,?,?,?,?,?)""",

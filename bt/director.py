@@ -8,22 +8,52 @@ PRESETS = {"basketball": .12, "volleyball": .16, "dance": .10}
 
 def parse_mark(line):
     fields = line.split()
-    if len(fields) not in (5,9) or fields[0] != "mark":
+    if len(fields) not in (5,9,11) or fields[0] != "mark":
         return None
     _, seq, output, kind, sport = fields[:5]
     if (not seq.isdecimal() or len(seq)>15 or output not in OUTPUTS
-            or kind not in ("manual","jump","dunk","spike") or sport not in PRESETS):
+            or kind not in ("manual","jump","dunk","spike","shot","block") or sport not in PRESETS):
         return None
     mark = dict(seq=int(seq), output=output, kind=kind, sport=sport)
-    if len(fields)==9:
+    if len(fields)>=9:
         try:
-            x,y,r,b = map(float,fields[5:])
+            x,y,r,b = map(float,fields[5:9])
         except ValueError:
             return None
         if not (0<=x<r<=1 and 0<=y<b<=1):
             return None
         mark["box"] = [x,y,r,b]
+    if len(fields)==11:
+        if not all(v.isascii() and v.isdecimal() and len(v)<=3 and int(v)<=100 for v in fields[9:]):
+            return None
+        mark.update(importance=int(fields[9]), framing=int(fields[10]))
     return mark
+
+
+def clip_window(index, frames, mark, fps):
+    if mark and "importance" in mark:
+        start = max(0, index-round(3*fps))
+        return index-start, frames[start:index+round(fps)+1]
+    return index, frames
+
+
+def score(event, confidence):
+    """Editorial priority and framing suitability. Neither measures depth accuracy."""
+    x,y,r,b = event["box"]
+    base = {"dunk":85,"block":75,"spike":75,"shot":65,"jump":35}[event["kind"]]
+    event["importance"] = min(100,base + round(40*event["gain"]))
+    visible = min(x,y,1-r,1-b) > .01
+    event["framing"] = round(100*min(1,(b-y)/.4)*confidence*(1 if visible else .5))
+    return event
+
+
+def depth_coverage(depth_mm, box):
+    """Percentage of measured pixels in the selected front-view box at freeze."""
+    import numpy as np
+    h,w = depth_mm.shape
+    x,y,r,b = box
+    crop = depth_mm[int(y*h):math.ceil(b*h),int(x*w):math.ceil(r*w)]
+    return round(100*np.count_nonzero(crop>0)/max(1,crop.size))
 
 
 def focus(cam,depth_mm,box):
@@ -58,7 +88,7 @@ class Analyst:
     def __init__(self, sport="basketball", rim=None):
         self.sport, self.rim = sport, rim
         self.tracks = {}
-        self.balls = deque(maxlen=24)
+        self.balls = deque(maxlen=48)
         self.next_id = 1
         self.last = self.triggered = -100.
 
@@ -121,14 +151,34 @@ class Analyst:
                 if (crossed and abs(px-rx)<.42*height and top[0]-rw<rx<top[2]+rw and
                         top[1]-.12*height<ry<py):
                     kind = "dunk"
+                else:
+                    # A remote jump shot needs a release by this player and travel to the rim.
+                    path = [p for p in self.balls if -.35 <= p[0]-peak[0] <= .65]
+                    released = any(abs(bx-px)<.45*height and abs(by-top[1])<.4*height
+                                   and t<=peak[0]+.1 and abs(bx-rx)>rw
+                                   for t,bx,by in path)
+                    if released and abs(px-rx)>rw and len(path)>=3 and ball:
+                        if abs(path[-1][1]-rx)<rw and path[-1][2] >= ry and min(p[2] for p in path)<ry:
+                            kind = "shot"
+                        elif now-peak[0]<.50:
+                            continue
+                    # A reversal near a jumping defender, with a second player present.
+                    if kind=="jump" and ball and len(path)>=3 and any(
+                            other is not box and abs(centre(other)[0]-px)<height for other in players):
+                        a,m,z = path[-3:]
+                        if (z[0]-a[0]<.35 and abs(m[1]-px)<.35*height and
+                                abs(m[2]-top[1])<.25*height and a[2]-m[2]>.025 and
+                                z[2]-m[2]>.025 and (m[1]-a[1])*(z[1]-m[1])<-.0004):
+                            kind = "block"
             elif self.sport=="volleyball" and any(abs(t-peak[0])<.25 and
                     abs(bx-px)<height*.4 and by<top[1]+.08*height for t,bx,by in self.balls):
                 kind = "spike"
             if kind=="jump" and self.rim and self.sport=="basketball" and now-peak[0]<.27:
                 continue
-            events.append(dict(seq=peak[1],kind=kind,player=ident,box=top[:4],gain=round(gain,3),time=peak[0]))
+            events.append(score(dict(seq=peak[1],kind=kind,player=ident,box=top[:4],
+                                     gain=round(gain,3),time=peak[0]),top[4]))
         if events:
-            event = max(events,key=lambda e:(e["kind"]!="jump",e["gain"]))
+            event = max(events,key=lambda e:(e["importance"],e["framing"]))
             self.triggered = now
             return tagged,ball,event
         return tagged,ball,None
