@@ -25,7 +25,7 @@ def test_throttle_does_not_hide_loss(hz,rear_hz):
     assert (result["reused"]>0)==(rear_hz<.95*hz)
     assert 0<result["pose_matched"]<result["matched"]
     assert result["trailing_missing"]==0
-    assert len(describe(result))==6
+    assert len(describe(result))==7
     assert "camera_id" not in json.dumps(result,allow_nan=False)
 
 
@@ -51,7 +51,27 @@ def test_delay_and_offline():
     assert not q.measure(10.2)
     report = q.measure(10.5)
     assert report["matched"]==0 and report["trailing_missing"]==1
-    assert report["skew_p95_ms"] is None and len(describe(report))==4
+    assert report["skew_p95_ms"] is None and len(describe(report))==5
+
+
+def test_late_arrivals_are_counted_once_without_rewriting_live_decision():
+    frames = []
+    q = QualityWindow(SimpleNamespace(cfg=dict(delay=0,tolerance=40),
+                                     snapshot=lambda:frames,freed=None))
+    for i in range(3):
+        q.submit(i,10+i*.1)
+    assert q.measure(10.3)["pending_rechecks"]==3
+    frames.extend([(10.,None),(10.1,None)])
+    q.submit(3,10.6)
+    a = q.measure(10.7)
+    assert (a["missing"],a["late_matches"],a["pending_rechecks"])==(4,2,2)
+    frames.append((10.2,None))
+    q.submit(4,11.4)
+    b = q.measure(11.5)
+    assert (b["missing"],b["late_matches"])==(5,2)
+    q.submit(5,41)
+    c = q.measure(41.1)
+    assert c["late_matches"]==0 and c["pending_rechecks"]==1
 
 
 def test_report_freezes_at_dialog_open(tk_cleanup,tmp_path,monkeypatch):

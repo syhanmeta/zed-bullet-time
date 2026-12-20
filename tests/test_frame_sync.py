@@ -33,6 +33,16 @@ def test_ten_minutes(front,rear):
     assert pairs[-1][0]==round(times[-1]*rear)
 
 
+@pytest.mark.parametrize("fps",[15,30,60])
+def test_decoder_burst_does_not_shrink_window_or_project_into_future(fps):
+    clock = MediaClock()
+    arrival = [100+i*.0002 for i in range(15)]+[100+.0028+i/fps for i in range(1,8)]
+    times = [clock.map(a,i/fps) for i,a in enumerate(arrival)]
+    assert all(t<=a and a-t<.001 for t,a in zip(times,arrival))
+    assert rate(times,max_fps=120)==fps
+    assert limit([(t,None) for t in times],cfg())==pytest.approx(550/fps)
+
+
 def test_jitter_and_reset():
     clock = MediaClock()
     aligned = []

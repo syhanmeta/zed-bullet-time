@@ -23,10 +23,12 @@ def describe(q):
             f'최대 {q["interval_max_ms"]} ms · 긴 간격 {q["long_intervals"]}회',q["long_intervals"]>0)
     if "matched" in q:
         n = q["matched"]
-        add("후면 매칭",f'{100*n/q["samples"]:.1f}%',
+        add("최초 매칭",f'{100*n/q["samples"]:.1f}%',
             f'누락 {q["missing"]}장 · 재사용 {q["reused"]}장',q["missing"]>0)
         add("연속 누락",f'최장 {q["longest_missing"]}장',
             f'현재 {q["trailing_missing"]}장',q["trailing_missing"]>0)
+        add("지연 도착",f'{q["late_matches"]}장',
+            f'1초 내 재매칭 · 확인 중 {q["pending_rechecks"]}장',q["late_matches"]>0)
         add("절대 시차",f'P95  {q["skew_p95_ms"]} ms' if n else "매칭 없음",
             f'최근 허용 ±{q["last_window_ms"]} ms',not n)
         if q["pose_matched"] is not None:
@@ -58,7 +60,7 @@ class QualityPanel:
         self.state = label(win,"",10,True,LIME)
         self.state.pack(anchor="w",padx=15,pady=10)
         self.cells = []
-        for _ in range(7):
+        for _ in range(8):
             row = frame(win,WHITE,padx=12,pady=8)
             fields = []
             for width in (15,20,33):

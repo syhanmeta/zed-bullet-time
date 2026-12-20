@@ -216,6 +216,7 @@ python -m bt object-layers --take $p --mesh "$p/quality01/best.glb" --plane 408 
 
 화면 표시 속도 제한 전에 수집한 ZED 프레임 시각으로 최근 30초를 집계합니다. ZED 속도·간격과 후면 매칭·재사용·연속 누락·시차 P95, FreeD 매칭을 확인합니다. 후면이 느릴 때 정상적으로 재사용될 수 있습니다. 긴 간격은 중앙값의 1.5배 초과이며 실제 유실 장수와 다릅니다. ZED 입력을 받기 전에 누락되거나 제외된 프레임은 분모에서 빠집니다.
 
+- 최초 매칭에 실패한 영상은 이후 1초 안에 같은 오차 기준으로 재검사합니다. **지연 도착**은 재검사에서 회복한 수이며 최초 누락 수에 포함됩니다. 집계 주기는 최소 250ms로, 실제 전송 순간의 판정과 차이가 날 수 있습니다. 후면 FPS 추정 시 120fps를 넘는 시작 버스트의 짧은 간격은 제외합니다.
 - 지연 보정 대기 후 매칭된 프레임만 시차 통계에 포함합니다. 물리적 노출 동기와 UE 화면 표시 여부는 각각 영상 시차와 UE 응답으로 별도 확인하세요.
 - **JSON 저장**은 집계값과 측정 시각을 저장합니다. 영상, 접속 주소, 계정은 포함하지 않습니다. [Epic Timed Data Monitor](https://dev.epicgames.com/documentation/unreal-engine/timed-data-monitor-in-unreal-engine)의 입력별 시간 통계를 참고했습니다.
 
@@ -473,7 +474,7 @@ LIVE의 출력 목록에는 장비에 맞는 자동 출력과 원본 저장이 �
 
 **장비** — 같은 PC의 USB ZED와 IP Canon을 사용하는 이 경로에는 싱크 카드가 필요 없습니다. [ZED 2i 사양](https://docs.stereolabs.com/docs/products/cameras/zed/specifications)에 따르면 하드웨어 트리거가 없습니다. [Canon 공식 사양](https://www.usa.canon.com/bin/canon/downloadasset?path=%2Fcontent%2Fdam%2Fcanon-assets%2Fdata-sheets%2Fpro%2FCR-N300_Datasheet_web.pdf)에서 출력별 주파수를 확인하세요. SDI 직접 수신이나 방송 기준에 UE 출력 주기를 고정하려면 [Epic의 타임코드 및 젠록 문서](https://dev.epicgames.com/documentation/en-us/unreal-engine/timecode-and-genlock-in-unreal-engine)를 참고해 지원되는 영상 I/O 장비와 기준 신호를 별도로 검토하세요.
 
-**재현** — `python tools/sync_benchmark.py`로 조합별 10분, 지연 120ms, 수신 지터 0~6ms, 간헐적 14ms 지연, 클럭 편차 65ppm을 모의합니다. 30/59.94의 P95는 7.944ms, 30/29.97은 15.868ms였습니다. `python tools/test_ue_sync.py 새결과폴더`는 별도 UE 5.8 에디터를 실행해 합성 영상 두 장의 렌더 타깃 픽셀을 30쌍 검사한 뒤 해당 에디터를 닫습니다. 테스트 전에 LIVE 송신을 종료하세요.
+**재현** — `python tools/sync_benchmark.py`로 조합별 10분, 지연 120ms, 수신 지터 0~6ms, 간헐적 14ms 지연, 클럭 편차 65ppm을 모의합니다. 30/59.94의 P95는 7.944ms, 30/29.97은 15.863ms였습니다. `python tools/test_ue_sync.py 새결과폴더`는 별도 UE 5.8 에디터를 실행해 합성 영상 두 장의 렌더 타깃 픽셀을 30쌍 검사한 뒤 해당 에디터를 닫습니다. 테스트 전에 LIVE 송신을 종료하세요.
 
 ### FreeD 시간 보정과 렌즈 프로필
 

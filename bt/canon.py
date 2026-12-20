@@ -148,7 +148,7 @@ def save_pair(root,ticks,index,frames,config,telemetry=None):
             if pose:
                 row["freed"] = pose
     errors = sorted(abs(r["skew_ms"]) for r in rows if r["file"])
-    meta = dict(zed_fps=rate(stamps),canon_fps=rate([f[0] for f in frames]),
+    meta = dict(zed_fps=rate(stamps),canon_fps=rate([f[0] for f in frames],max_fps=120),
                 unique_rear=len(saved),reused=len(errors)-len(saved),missing=len(rows)-len(errors),
                 skew_p95_ms=errors[math.ceil(.95*len(errors))-1] if errors else None,
                 requested_tolerance_ms=config["tolerance"],freed_delay_ms=config.get("freed_delay",0),
@@ -285,7 +285,7 @@ class Hybrid:
         meter = self.meter
         pose_meter = self.pose_meter
         return dict(pose_sync=pose_meter.progress if pose_meter else None,
-                    light=meter.progress if meter else None,feedback=feedback,skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
+                    light=meter.progress if meter else None,feedback=feedback,skew_ms=error,fps=rate([x[0] for x in recent],max_fps=120),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
                     target=aim[1] if aim else None,
                     target_seq=aim[2] if aim and len(aim)>2 else None,
                     target_box=aim[3] if aim and len(aim)>3 else None,

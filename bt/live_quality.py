@@ -56,6 +56,8 @@ class QualityWindow:
         self.lock = threading.Lock()
         self.pending = deque(maxlen=1024)
         self.rows = deque(maxlen=8192)
+        self.recheck = deque()
+        self.recovered = deque()
         self.summary = {}
         self.next_update = 0
         self.overflow = 0
@@ -80,11 +82,23 @@ class QualityWindow:
         if h and due:
             frames = h.snapshot()
             window = limit(frames,h.cfg)
+            # Keep the original decision. Revisit misses for one more second
+            # using the original tolerance, without changing the live feed.
+            if self.recheck:
+                checks,self.recheck = self.recheck,deque()
+                retry = match_frames([r[1] for r in checks],frames,h.cfg["delay"],100)
+                for (seq,stamp,expiry,tolerance),(i,error) in zip(checks,retry):
+                    if now<=expiry and i is not None and abs(error)<=max(tolerance,round(tolerance,3)):
+                        self.recovered.append((seq,stamp))
+                    elif now<expiry:
+                        self.recheck.append((seq,stamp,expiry,tolerance))
             poses = h.freed.snapshot() if h.freed else []
             times = [s[0] for s in poses]
             pairs = match_frames([stamp for _,stamp in due],frames,h.cfg["delay"],window)
             for (seq,stamp),(j,error) in zip(due,pairs):
                 rear = frames[j][0] if j is not None else None
+                if rear is None:
+                    self.recheck.append((seq,stamp,now+1,window))
                 ok = False
                 if rear is not None and times:
                     target = rear+(h.cfg.get("freed_delay",0)-h.cfg["delay"])/1000
@@ -98,5 +112,10 @@ class QualityWindow:
             self.summary = {}
         elif due:
             self.summary = summarize(list(self.rows),bool(h),bool(h and h.cfg.get("freed_port")),window)
+            if h:
+                first = self.rows[0][0]
+                self.recovered = deque(r for r in self.recovered if r[0]>=first)
+                self.summary.update(late_matches=len(self.recovered),
+                                    pending_rechecks=sum(r[0]>=first for r in self.recheck))
             self.summary.update(queue_overflows=overflow,wait_ms=round(self.lag*1000,2))
         return self.summary
