@@ -45,8 +45,12 @@ class Detector:
             if not self.closed:
                 self.results.put(None)
         finally:
-            self.proc.stdin.close()
-            self.proc.stdout.close()
+            for stream in (self.proc.stdin, self.proc.stdout):
+                try:
+                    stream.close()
+                except OSError:
+                    # Windows may flush a buffered write after terminate() broke the pipe.
+                    pass
             self.proc.wait()
 
     def close(self):
