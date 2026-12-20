@@ -180,6 +180,11 @@ def test_tracking_gui_select_arm_hide(tmp_path,monkeypatch, tk_cleanup):
         m.tracking.switch()
         assert "ptz on\n" not in calls
         pkt["canon"]["target"] = [5,10]
+        pkt["canon"]["target_seq"] = 22
+        pkt["canon"]["target_box"] = [.25,.2,.75,.8]
+        m.tracking.switch()
+        assert "ptz on\n" not in calls
+        pkt["canon"]["target_seq"] = 23
         m.tracking.switch()
         assert calls[-1]=="ptz on\n"
         m.hide()

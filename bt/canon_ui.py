@@ -1,4 +1,5 @@
 """Opt-in Canon monitoring. No motion until a visible player is selected and tracking enabled."""
+from collections import deque
 import tkinter as tk
 import time
 from tkinter import ttk, filedialog
@@ -323,6 +324,7 @@ class Tracking:
         self.selected = None
         self.enabled = False
         self.last = -1
+        self.requests = deque(maxlen=10)
         self.bound = False
         self.active = self.actual = "fixed"
         self.ping = 0
@@ -383,6 +385,17 @@ class Tracking:
         self.monitor.app.signal("ptz off\n")
         self.caption()
 
+    def acknowledged(self, info):
+        target = info.get("target")
+        if target is None or self.selected is None:
+            return None
+        key = info.get("target_seq"), tuple(info.get("target_box") or ())
+        now = time.monotonic()
+        for seq,box,stamp in self.requests:
+            if key == (seq,box) and 0 <= now-stamp < .45:
+                return target
+        return None
+
     def switch(self):
         if self.actual=="verify":
             self.monitor.app.signal("ptz confirm\n")
@@ -391,11 +404,12 @@ class Tracking:
         if self.enabled or self.actual=="fault" or mode=="fixed":
             self.halt()
             return
-        info = (self.monitor.director.packet or {}).get("canon",{})
-        if not info.get("image"):
+        packet = self.monitor.director.packet or {}
+        info = packet.get("canon",{})
+        if not info.get("image") or time.monotonic()-packet.get("clock",time.monotonic())>=.5:
             self.text.configure(text="후면 영상을 확인하세요.")
             return
-        if mode in ("on","hybrid") and (self.selected is None or info.get("target") is None):
+        if mode in ("on","hybrid") and self.acknowledged(info) is None:
             self.text.configure(text="CAM 01에서 사람을 우클릭하고 예상 각도를 확인하세요.")
             return
         cmd = "ptz "+mode
@@ -413,6 +427,7 @@ class Tracking:
         if self.enabled or self.actual in ('canon','fault'):
             self.halt()
         self.selected = None
+        self.requests.clear()
         self.monitor.app.signal("ptz hold\n")
 
     def select(self,event):
@@ -423,8 +438,10 @@ class Tracking:
         u,v = (event.x-x)/w,(event.y-y)/h
         self.clear()
         candidates = [(box[4],i) for i,box in d.tracks if box[0]<=u<=box[2] and box[1]<=v<=box[3]]
-        if candidates:
-            self.selected = max(candidates)[1]
+        if len(candidates)>1:
+            self.text.configure(text="인물 겹침 · 한 명만 보이는 지점을 선택하세요.")
+        elif candidates and 0<=time.monotonic()-d.updated<.45:
+            self.selected = candidates[0][1]
             self.last = -1
 
     def update(self,packet,canvas):
@@ -465,7 +482,7 @@ class Tracking:
             self.text.configure(text="ZED 소실 · Canon 전환 대기" if self.enabled else "CAM 01에서 사람을 우클릭")
             return
         box = dict(d.tracks).get(self.selected)
-        if packet["clock"]-d.updated>.45:
+        if max(packet["clock"],time.monotonic())-d.updated>=.45:
             self.clear()
             self.text.configure(text="검출 지연 · 제어 중지")
             return
@@ -479,11 +496,18 @@ class Tracking:
                 self.clear()
                 self.text.configure(text="대상 소실 · 재선택")
             return
+        from .framing import overlaps
+        if any(i!=self.selected and overlaps(box,other) for i,other in d.tracks):
+            self.clear()
+            self.text.configure(text="인물 겹침 · 제어 중지 후 재선택")
+            return
         if self.last!=d.detected_seq:
             self.last = d.detected_seq
-            self.monitor.app.signal("aim %d %s\n"%(self.last," ".join("%.6f"%n for n in box[:4])))
+            coords = ["%.6f"%n for n in box[:4]]
+            self.requests.append((self.last,tuple(map(float,coords)),d.updated))
+            self.monitor.app.signal("aim %d %s\n"%(self.last," ".join(coords)))
         x,y,w,h = d.bounds
         canvas.create_rectangle(x+box[0]*w,y+box[1]*h,x+box[2]*w,y+box[3]*h,outline=LIME,width=4)
-        target = info["target"]
+        target = self.acknowledged(info)
         status = "P%d   "%self.selected+("팬 %.1f°  틸트 %.1f°"%tuple(target) if target else "깊이·범위 확인")
         self.text.configure(text=status+"   "+info["control"])

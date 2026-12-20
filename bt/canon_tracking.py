@@ -155,6 +155,9 @@ class Driver:
             closing = h.stop.wait(.15)
             with h.command_lock:
                 cmd,h.pending = h.pending,None
+                if (cmd and cmd not in ("ptz off","ptz fixed","ptz native-off")
+                        and time.monotonic()-h.pending_at >= .45):
+                    cmd = "ptz off"
             try:
                 self.tick(time.monotonic(),"ptz off" if closing else cmd)
             except Exception:

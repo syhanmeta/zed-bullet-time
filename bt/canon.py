@@ -179,6 +179,7 @@ class Hybrid:
         self.armed = False
         self.mode = "fixed"
         self.pending = None
+        self.pending_at = 0
         self.heartbeat = 0
         self.command_lock = threading.Lock()
         self.freed = None
@@ -240,6 +241,8 @@ class Hybrid:
         pic = self.preview
         age = time.monotonic()-pic[0] if pic else 999
         aim = self.aim
+        if aim and time.monotonic()-aim[0]>=.45:
+            aim = None
         with self.lock:
             frames = list(self.frames)
         recent = frames[-121:]
@@ -250,16 +253,18 @@ class Hybrid:
             if idx is not None:
                 error = delta
         return dict(skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
-                    target=aim[1] if aim and time.monotonic()-aim[0]<.5 else None,
+                    target=aim[1] if aim else None,
+                    target_seq=aim[2] if aim and len(aim)>2 else None,
+                    target_box=aim[3] if aim and len(aim)>3 else None,
                     control=self.control,armed=self.armed,mode=self.mode,
                     freed=self.freed.latest() if self.freed else None,
                     freed_state="bind error" if self.freed_error else "waiting" if self.freed else "off")
 
-    def point(self,cam,tick,box):
+    def point(self,cam,tick,box,seq=None):
         self.missing = None
         xyz = focus(cam,tick.depth_mm[0],box)
         target = angles(self.cfg,xyz) if xyz else None
-        self.aim = (tick.received,target) if target else None
+        self.aim = (tick.received,target,seq,tuple(box)) if target else None
 
     def command(self,cmd):
         from .canon_tracking import parse_ptz
@@ -277,6 +282,7 @@ class Hybrid:
             # A stop takes priority even when button presses occur in one tick.
             if self.pending not in ("ptz off","ptz fixed","ptz native-off"):
                 self.pending = cmd
+                self.pending_at = self.heartbeat
         if cmd in ("ptz off","ptz fixed"):
             self.aim = self.missing = None
 

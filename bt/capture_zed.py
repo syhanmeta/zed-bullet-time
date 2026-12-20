@@ -360,13 +360,69 @@ class _SigintStop(object):
             self._installed = False
 
 
+class CommandInbox:
+    """Keep event saves FIFO, collapse preview updates, and prioritize stopping."""
+
+    STOPS = ("ptz off", "ptz native-off", "ptz fixed")
+
+    def __init__(self):
+        self.pending = deque()
+        self.lock = threading.Lock()
+        self.controlled = False
+
+    def put(self, command):
+        with self.lock:
+            entry = (time.monotonic(), command)
+            if command in self.STOPS or command in ("eof","quit"):
+                self.pending = deque((t,c) for t,c in self.pending
+                                     if not c.startswith(("aim ","ptz ")) or c in self.STOPS)
+                if command in self.STOPS:
+                    if not self.pending or self.pending[0][1] not in self.STOPS:
+                        self.pending.appendleft(entry)
+                    elif command == "ptz native-off":
+                        self.pending[0] = entry
+                    self.controlled = False
+                    return
+                if self.controlled:
+                    self.pending.appendleft((entry[0],"ptz off"))
+                    self.controlled = False
+            elif command.startswith("ptz "):
+                self.controlled = True
+            # Keep only the newest sample in the current run. Never move a target
+            # backwards across a hold, selection, or arm boundary.
+            if command.startswith(("aim ","guide ")) or command in ("ptz ping","ptz lost"):
+                key = command.split()[0]+" " if not command.startswith("ptz ") else command
+                for i in range(len(self.pending)-1,-1,-1):
+                    previous = self.pending[i][1]
+                    if command=="ptz lost" and previous.startswith("aim "):
+                        break
+                    if previous.startswith(key):
+                        self.pending[i] = entry
+                        return
+                    if previous not in ("ptz ping",) and not previous.startswith(("aim ","guide ")):
+                        break
+            self.pending.append(entry)
+
+    def get_nowait(self):
+        with self.lock:
+            if not self.pending:
+                raise queue.Empty
+            stamp, command = self.pending.popleft()
+            if (command.startswith(("aim ","ptz ")) and command not in self.STOPS
+                    and time.monotonic()-stamp >= .45):
+                self.pending = deque((t,c) for t,c in self.pending
+                                     if not c.startswith(("aim ","ptz ")) or c in self.STOPS)
+                return "ptz off"
+            return command
+
+
 def stdin_poller(log: Callable[[str], None] = _log) -> Callable[[], Optional[str]]:
     """Start a daemon thread reading console lines; returns ``poll() -> command | None``.
 
     Uses ``os.read`` on the raw fd (not ``sys.stdin.readline``) so the blocked thread holds
     no Python-level buffer lock: no shutdown hang/fatal error on Windows when we exit.
     """
-    q: "queue.Queue[str]" = queue.Queue()
+    q = CommandInbox()
     try:
         fd = sys.stdin.fileno()
     except Exception:
@@ -2033,7 +2089,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                     if 0<=back<len(ring):
                         chosen = ring.snapshot(back+1)[0]
                         if time.monotonic()-chosen.received<.45:
-                            hybrid.point(units[0].cam,chosen,list(map(float,box)))
+                            hybrid.point(units[0].cam,chosen,list(map(float,box)),int(seq))
                 elif cmd == "save" or (feed and cmd and cmd.startswith("mark ")):
                     from .director import parse_mark, mark_index
                     mark = parse_mark(cmd)
@@ -2056,6 +2112,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     finally:
         if hybrid:
             hybrid.armed = False
+            hybrid.stop.set()  # stop tracking before potentially lengthy frame writes
         for u in units:
             u.close()
         flush_events(final=True)
