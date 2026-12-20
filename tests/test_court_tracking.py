@@ -27,6 +27,47 @@ def test_crossing_after_gap():
     assert ids(9,.53)==[3]
 
 
+@pytest.mark.parametrize("hz",[2,10,15,30])
+def test_minimum_id_lifetime(hz):
+    for camera in range(4):
+        analyst = Analyst(motion=True,sample_period=1/hz)
+        box = [.1,.1,.25,.6,.9]
+        for i in range(60*hz):
+            tracks,_,event = analyst.update(i,i/hz,[box],[])
+            assert tracks==[(1,box)] and event is None
+        assert len(analyst.tracks[1])<=40
+        assert analyst.update(60*hz+hz,61,[box],[])[0]==[(2,box)]
+
+
+@pytest.mark.parametrize("bad",[None,[],[{},{}],[{"nose":[.1,.2,0]}],
+                                [{"nose":[.1,.2,float("nan")]}],[{"nose":[.1,.2]}]])
+def test_partial_pose_failure(tmp_path,monkeypatch,bad):
+    from bt.__main__ import main
+    def fake(*args):
+        for i in range(4):
+            row = packet()
+            row["players"] = [[.1,.1,.2,.6,.83]]
+            if i<3 or bad is not None:
+                row["poses"] = [{}] if i<3 else bad
+            yield Confirmation().filter(i/10,row)
+    monkeypatch.setattr(rehearsal,"detect",fake)
+    video = tmp_path/"game.mp4"
+    video.touch()
+    out = tmp_path/"new"
+    existing = tmp_path/"previous"
+    existing.mkdir()
+    (existing/"report.json").write_text("{}")
+    assert main(["rehearse","--pose","--court","--video",str(video),"--out",str(out)])==2
+    assert set(tmp_path.iterdir())=={video,existing}
+    assert (existing/"report.json").read_text()=="{}"
+
+
+def test_missing_weights(tmp_path,monkeypatch):
+    monkeypatch.setenv("BT_COURT_WEIGHTS",str(tmp_path/"missing.npz"))
+    with pytest.raises(ValueError,match="BT_COURT_WEIGHTS"):
+        next(rehearsal.detect(tmp_path/"game.mp4",10,court=True,pose=True))
+
+
 def test_pose_rehearsal(tmp_path,monkeypatch):
     from bt.__main__ import main
     def fake(*args):

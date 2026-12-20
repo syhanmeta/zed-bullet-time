@@ -533,6 +533,8 @@ python -m pytest tests/test_rear_fusion.py
 
 ## LIVE DIRECTOR · 하이라이트 리플레이
 
+리허설은 비어 있는 새 경로를 `--out`으로 지정하세요. 기존 폴더는 사용하지 않습니다. 분석과 클립 저장이 모두 끝나면 결과 폴더가 나타납니다. 2Hz에서도 연속 표본 간 ID가 유지될 수 있지만 빠른 동작의 판정에는 10Hz 이상을 권장합니다.
+
 **농구 리허설 자동 관절 검출**은 `python -m bt rehearse --video game.mp4 --court --pose --hz 10 --out captures/pose01`로 실행합니다. [로컬 가중치 준비](docs/COURT-MODEL.md)가 필요합니다. 사람별 임시 ID와 관절을 tracks.jsonl에 저장합니다. 관중도 포함될 수 있습니다.
 
 공 검출을 개선하려면 PowerShell에서 `$env:BT_COURT_FLIP='1'`을 설정하세요. 리허설 tracks.jsonl에 가림 복원점, 백보드 후보, 선수별 임시 ID와 수동 지정 관절점이 기록됩니다. 전광판 설정 시 1분 이내 3점 차 이하인 후보의 중요도에 5점을 더합니다. [옵션과 한계](docs/COURT-MODEL.md)를 확인하세요.

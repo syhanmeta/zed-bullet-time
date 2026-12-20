@@ -4,8 +4,10 @@ from contextlib import nullcontext
 import io
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 
 import numpy as np
@@ -68,6 +70,10 @@ def enrich(event, levels):
 
 def detect(video, hz, board=None, court=False, rim=None, pose=False):
     from .court import Confirmation
+    if court:
+        weights = Path(os.environ.get("BT_COURT_WEIGHTS",Path(__file__).resolve().parents[1]/"tools"/"court_net.npz"))
+        if not weights.is_file():
+            raise ValueError("Set BT_COURT_WEIGHTS to a local CourtNet file: "+str(weights))
     confirm = Confirmation()
     args = FF+["-i",str(video),"-an","-vf",f"fps={hz}:start_time=0,scale=640:-2",
                "-f","image2pipe","-vcodec","ppm","pipe:1"]
@@ -130,8 +136,21 @@ def run(args):
     if args.scoreboard:
         from .scoreboard import Scoreboard
         board = Scoreboard(args.scoreboard)
-    args.out.mkdir(parents=True,exist_ok=False)
-    analyst = Analyst(args.sport,args.rim,motion=args.pose)
+    if args.out.exists():
+        raise ValueError("select a new output folder")
+    args.out.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=str(args.out.parent),prefix=".qa-") as temp:
+        stage = Path(temp)/"result"
+        stage.mkdir()
+        report = analyze(args,board,labels,stage)
+        if args.out.exists():
+            raise ValueError("output folder already exists")
+        stage.rename(args.out)
+    print("Analyzed %d samples, %d candidates: %s"%(report["samples"],len(report["events"]),args.out))
+
+
+def analyze(args,board,labels,stage):
+    analyst = Analyst(args.sport,args.rim,motion=args.pose,sample_period=1/args.hz)
     started = time.monotonic()
     levels = audio_levels(args.video) if args.audio else []
     events = []
@@ -139,17 +158,27 @@ def run(args):
     hoops = predicted = 0
     pending = []
     from .court import restore_gaps
-    with ((args.out/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
+    with ((stage/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
         for count,row in enumerate(detect(args.video,args.hz,board,args.court,args.rim,args.pose),1):
             now = (count-1)/args.hz
             obs = row.pop("court",None)
+            if args.pose and (not obs or "poses" not in obs):
+                raise ValueError("missing pose measurements")
             tracks,_,event = analyst.update(count,now,**row)
             if obs:
                 obs["players"] = []
                 poses = obs.pop("poses",[])
                 if args.pose and len(poses)!=len(row["players"]):
                     raise ValueError("pose and player counts differ")
-                by_box = {id(b):p for b,p in zip(row["players"],poses)}
+                by_box = {}
+                for box,points in zip(row["players"],poses):
+                    if not isinstance(points,dict) or any(
+                            not isinstance(p,list) or len(p)!=3 or
+                            not all(math.isfinite(v) for v in p) or
+                            not (0<=p[0]<=1 and 0<=p[1]<=1 and p[2]>=2)
+                            for p in points.values()):
+                        raise ValueError("invalid pose measurement")
+                    by_box[id(box)] = points
                 for ident,box in tracks:
                     joints = {name:p for name,p in obs.get("joints",{}).items()
                               if box[0]<=p[0]<=box[2] and box[1]<=p[1]<=box[3]
@@ -187,9 +216,9 @@ def run(args):
         report["metrics"] = evaluate(events,labels)
     if args.clips:
         for i,event in enumerate(events):
-            export_clip(args.video,args.out/("%04d"%i),event)
-    (args.out/"report.json").write_text(json.dumps(report,indent=2),encoding="utf8")
-    print("Analyzed %d samples, %d candidates: %s"%(count,len(events),args.out))
+            export_clip(args.video,stage/("%04d"%i),event)
+    (stage/"report.json").write_text(json.dumps(report,indent=2),encoding="utf8")
+    return report
 
 
 def main(args):

@@ -96,8 +96,9 @@ def motion_centre(track,now):
 
 class Analyst:
     """Fixed camera. All coordinates are normalized, Y down. Scores are not probabilities."""
-    def __init__(self, sport="basketball", rim=None, motion=False):
+    def __init__(self, sport="basketball", rim=None, motion=False, sample_period=0.):
         self.motion = motion
+        self.sample_period = sample_period
         self.sport, self.rim = sport, rim
         self.tracks = {}
         self.balls = deque(maxlen=48)
@@ -108,7 +109,8 @@ class Analyst:
         if now <= self.last:
             return [],None,None
         self.last = now
-        self.tracks = {i:t for i,t in self.tracks.items() if now-t[-1][0]<.5}
+        self.tracks = {i:t for i,t in self.tracks.items()
+                       if now-t[-1][0]<.5 or now-t[-1][0]<=self.sample_period}
         used = set()
         tagged = []
         events = []
