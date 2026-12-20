@@ -100,6 +100,7 @@ class Studio:
         app.combo = ttk.Combobox(top,state="readonly",font=(FONT,10),width=22)
         app.combo.pack(side="left",fill="x",expand=True)
         app.combo.bind("<<ComboboxSelected>>",lambda _:app.take.set(self.names[app.combo.current()]))
+        self.action(top,"테이크 검사",self.review,WHITE,LIME).pack(side="left",padx=3)
         self.action(top,"폴더 열기  ↗",app.choose_take,PAPER).pack(side="left",padx=6)
         self.angles = ttk.Combobox(top,state="readonly",width=10)
         self.angles.pack(side="right")
@@ -298,6 +299,13 @@ class Studio:
         self.update_mark()
         self.draw()
         a.controls()
+
+    def review(self):
+        if not self.clip:
+            self.app.status.set("검사할 테이크를 먼저 선택하세요.")
+            return
+        from .take_review_ui import Review
+        return Review(self)
 
     def switch_camera(self):
         self.pause()

@@ -1,7 +1,4 @@
 """Capture configuration and per-take render choices are independent."""
-import json
-from pathlib import Path
-import re
 import tkinter as tk
 from tkinter import ttk
 
@@ -35,17 +32,9 @@ def recorded(take,index):
         raise ValueError("정지 프레임 범위를 확인하세요.")
     if len(take.cameras)>1:
         return [MULTI]
-    try:
-        folder = Path(take.root)/"canon"
-        info = json.loads((folder/"sync.json").read_text(encoding="utf8"))
-        row = info["frames"][index]
-        name = row["file"]
-        if (len(info["frames"])==take.frame_count and row["frame"]==index
-                and re.fullmatch("[0-9]+[.]jpg",name or "") and (folder/name).is_file()
-                and abs(row["skew_ms"])<=info["tolerance_ms"]):
-            return [DUAL,SINGLE]
-    except (OSError,ValueError,TypeError,KeyError,IndexError):
-        pass
+    from .take_review import metadata,read_rear
+    if read_rear(take,metadata(take),index)[0] is not None:
+        return [DUAL,SINGLE]
     return [SINGLE]
 
 

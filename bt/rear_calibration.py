@@ -3,10 +3,8 @@ from dataclasses import asdict
 import hashlib
 import math
 from pathlib import Path
-import re
 
 import numpy as np
-from PIL import Image
 
 from .bundle import CameraInfo,Take
 from .geometry import invert_pose,transform_points
@@ -20,14 +18,12 @@ def inputs(root,index=None):
     i = sync["event_frame"] if index is None else index
     if len(take.cameras)!=1 or not 0<=i<take.frame_count or len(sync["frames"])!=take.frame_count:
         raise ValueError("expected synchronized single ZED + Canon take")
+    from .take_review import read_rear
     row = sync["frames"][i]
-    name = row.get("file") or ""
-    if (row["frame"]!=i or not re.fullmatch("[0-9]+[.]jpg",name)
-            or not abs(float(row["skew_ms"]))<=sync["tolerance_ms"]):
-        raise ValueError("no synchronized rear image at this frame")
-    path = root/"canon"/name
-    with Image.open(path) as image:
-        rgb = np.asarray(image.convert("RGB"))
+    image,status = read_rear(take,sync,i)
+    if image is None:
+        raise ValueError("no synchronized rear image at this frame: "+status)
+    rgb = np.asarray(image)
     cam = take.cameras[0]
     depth = take.read_depth_m(cam.id,i)
     digest = hashlib.sha256(depth.tobytes()+cam.K.tobytes()+cam.pose.tobytes()).hexdigest()
