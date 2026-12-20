@@ -48,4 +48,9 @@ def peaks(logits):
 def locate(net,image):
     frame = np.array(image.resize((WIDTH,HEIGHT)),copy=True)
     x = torch.from_numpy(frame).to(next(net.parameters()).device).permute(2,0,1)[None]
-    return peaks(net(x.float()/127.5-1))[0].tolist()
+    x = x.float()/127.5-1
+    logits = net(x)
+    if os.environ.get("BT_COURT_FLIP") == "1":
+        mirrored = net(x.flip(3)).flip(3)
+        logits[:,0] = (logits[:,0]+mirrored[:,0])*.5
+    return peaks(logits)[0].tolist()

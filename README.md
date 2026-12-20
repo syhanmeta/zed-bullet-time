@@ -533,6 +533,8 @@ python -m pytest tests/test_rear_fusion.py
 
 ## LIVE DIRECTOR · 하이라이트 리플레이
 
+공 검출을 개선하려면 PowerShell에서 `$env:BT_COURT_FLIP='1'`을 설정하세요. 리허설 tracks.jsonl에 가림 복원점, 백보드 후보, 선수별 임시 ID와 수동 지정 관절점이 기록됩니다. 전광판 설정 시 1분 이내 3점 차 이하인 후보의 중요도에 5점을 더합니다. [옵션과 한계](docs/COURT-MODEL.md)를 확인하세요.
+
 농구 리허설에서 **정답 표시**를 열고 공은 좌클릭, 골대는 우클릭으로 중심을 지정합니다. 보이지 않는 항목은 없음으로 표시하고 이 장면 저장을 누릅니다. 같은 경기는 한 용도로만 사용하세요.
 
 분할 분석은 이제 로컬 CourtNet 가중치가 필요합니다. [학습 및 시험 방법](docs/COURT-MODEL.md)에 따라 BT_COURT_WEIGHTS를 설정한 PowerShell에서 앱을 실행하세요. 실험 옵션을 켜면 골대 중심과 최대 0.2초의 공 예측점을 표시합니다. 판정용 림은 직접 지정합니다.

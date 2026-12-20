@@ -15,6 +15,39 @@ def packet(x=.4,p=.99):
     return dict(players=[], balls=[], centres=[[x,.3,p],[.7,.2,.85]])
 
 
+def test_close_game():
+    for clock,away,expected in [("01:00","03",95),("01:01","03",90),
+                                ("00:00","04",90),("00:00",None,90)]:
+        event = dict(time=0,importance=90,scoreboard=dict(home="00",away=away,clock=clock))
+        rehearsal.enrich(event,[])
+        assert event["importance"]==expected
+
+
+def test_optional_motion():
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
+    from tools.court_motion import backboard, JointFlow
+    gray = np.zeros((360,640),np.uint8)
+    cv2.rectangle(gray,(270,120),(370,180),255,2)
+    assert backboard(gray,[.5,.5,.9])
+    assert not backboard(gray,[.5,.5,0])
+    flow = JointFlow({"wrist":[270/640,120/360]})
+    flow.update(gray)
+    assert flow.update(np.roll(gray,4,axis=1))["wrist"][0]==pytest.approx(274/640,abs=.002)
+
+
+@pytest.mark.parametrize("end,x,expected",[(.3,.5,True),(.31,.5,False),(.3,.9,False)])
+def test_offline_gap(end,x,expected):
+    from bt.court import restore_gaps
+    rows = [dict(time=.1,ball=[.4,.2,.95]),dict(time=.2,ball=None),
+            dict(time=end,ball=[x,.4,.95])]
+    restore_gaps(rows)
+    assert rows[1]["ball"] is None
+    assert ("restored" in rows[1]) == expected
+    if expected:
+        assert rows[1]["restored"] == pytest.approx([.45,.3])
+
+
 def test_delayed_display():
     from bt.court import visible_prediction
     track = Confirmation()

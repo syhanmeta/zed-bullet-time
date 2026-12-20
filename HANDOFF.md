@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- 공 반전 추론 선택 기능, 리허설 가림 복원·백보드 후보·선수 ID와 수동 관절점 광류·전광판 가점을 추가했습니다.
+
 - codex/court-training에서 로컬 CourtNet과 정답 표시를 연결했습니다. docs/COURT-MODEL.md의 환경 변수 설정 필요.
 
 - codex/basketball-vision에서 LIVE와 경기 리허설에 선택형 농구 분할 분석과 작은 농구공 분류기를 추가했습니다. docs/LIVE-DIRECTOR.md에 설치 조건과 표본 비교가 있습니다. Python 532개, Node 21개 통과.
@@ -151,6 +153,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- 신규 연속 경기에서 가림 복원 오차, 백보드 오탐, 선수 교차 시 ID 전환, 관절 드리프트와 전광판 가점 검수. 자동 관절 검출은 미구현입니다.
+
 - 공 전용 검증 개선 → 가림 복원 → 백보드 → 선수 ID·관절 → 점수·시간 반영 순서입니다.
 
 - 고정 카메라 실제 경기에서 공 중심과 가림 구간을 라벨링해 별도 검증 세트로 평가하세요. 현재 공 추적은 실험 단계입니다. Auto 기본 활성화 금지. 렌더와 동시 실행 시 추론 지연도 측정하세요.
@@ -205,6 +209,8 @@
 
 ## 열린 질문 / 결정 필요
 
+- 현재 1분·3점 차 가점은 쿼터 구분이 없습니다. 실제 편집 기준과 대조 필요.
+
 - 연속 가림과 백보드 모서리, 선수별 관절 및 경기 시계 정답이 있는 별도 경기 확보 필요.
 
 - ~~자동 매트 프레임 간 깜빡임~~ → `--matte auto-fixed`로 해결(실물 ZED 검증 완료).
@@ -215,6 +221,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-20 · Codex · branch `codex/court-training` @ 43442a2
+- 최종 check Python 546 통과, OpenCV 1건 생략, Node 21 통과. 감지기 환경에서 사각형 검출·신뢰도 0 제외·손목 4px 이동을 별도 확인했습니다.
+- tools/court_net, court_motion, director_vision과 bt/court, rehearsal 및 test_court_tracking 변경. 반전 추론으로 같은 시험 JPEG 공 TP 95 FP 11 FN 54. 기존 가중치를 사용했습니다.
+- 관절은 첫 화면 수동 점 기반이며 백보드는 윤곽 후보입니다. 실경기 연속 정답, 실물 카메라, UE는 미검증입니다. 다음은 별도 연속 경기 검증입니다.
 
 ### 2026-12-20 · Codex · branch `codex/court-training` @ 24ad274
 - 중단된 bt/court*, director UI·worker, highlight_ui, rehearsal, tools/*court*, director_vision과 test_court_tracking을 인수했습니다. 학습 경로 설정과 지연 화면 만료를 보완했습니다.

@@ -51,6 +51,12 @@ def audio_levels(video):
 
 
 def enrich(event, levels):
+    board = event.get("scoreboard",{})
+    if all(board.get(k) for k in ("home","away","clock")):
+        minutes,seconds = map(int,board["clock"].split(":"))
+        if 60*minutes+seconds<=60 and abs(int(board["home"])-int(board["away"]))<=3:
+            event["close_game_bonus"] = 5
+            event["importance"] = min(100,event["importance"]+5)
     i = int(event["time"]*2)
     before,after = levels[max(0,i-10):i],levels[i:i+4]
     if len(before)>=4 and after:
@@ -128,17 +134,31 @@ def run(args):
     events = []
     count = people = balls = 0
     hoops = predicted = 0
+    pending = []
+    from .court import restore_gaps
     with ((args.out/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
         for count,row in enumerate(detect(args.video,args.hz,board,args.court,args.rim),1):
             now = (count-1)/args.hz
             obs = row.pop("court",None)
+            tracks,_,event = analyst.update(count,now,**row)
             if obs:
+                obs["players"] = []
+                for ident,box in tracks:
+                    joints = {name:p for name,p in obs.get("joints",{}).items()
+                              if box[0]<=p[0]<=box[2] and box[1]<=p[1]<=box[3]
+                              and sum(b[0]<=p[0]<=b[2] and b[1]<=p[1]<=b[3]
+                                      for _,b in tracks)==1}
+                    obs["players"].append(dict(id=ident,box=box,joints=joints))
                 predicted += bool(obs["predicted"])
                 hoops += bool(obs["hoop"])
-                stream.write(json.dumps(dict(sample=count,time=now,**obs))+"\n")
+                pending.append(dict(sample=count,time=now,**obs))
+                if obs["ball"] is not None:
+                    restore_gaps(pending)
+                while len(pending)>1 and (obs["ball"] is not None or
+                                         now-pending[0]["time"]>.2+1e-9):
+                    stream.write(json.dumps(pending.pop(0))+"\n")
             people += bool(row["players"])
             balls += bool(row["balls"])
-            _,_,event = analyst.update(count,now,**row)
             if event:
                 event["decision_seconds"] = round(now-event["time"],3)
                 if board:
@@ -147,6 +167,8 @@ def run(args):
                 events.append(event)
             if count%(args.hz*30)==0:
                 print("Analyzed %d s, %d candidates"%(count//args.hz,len(events)),flush=True)
+        for item in pending:
+            stream.write(json.dumps(item)+"\n")
     if not count:
         raise ValueError("no decodable video samples")
     report = dict(court=args.court,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,

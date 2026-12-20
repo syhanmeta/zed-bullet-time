@@ -74,6 +74,26 @@ class BallTrack:
         return None
 
 
+def restore_gaps(rows):
+    """Offline only. Retain measured endpoints and never feed estimates back."""
+    previous = None
+    for i,row in enumerate(rows):
+        point = row["ball"]
+        if point is None:
+            continue
+        if previous is not None and i > previous+1:
+            first = rows[previous]
+            start = first["ball"]
+            dt = row["time"]-first["time"]
+            if (0 < dt <= .2+1e-9 and
+                    math.hypot(start[0]-point[0],start[1]-point[1]) <= min(.24,.04+2*dt)):
+                for gap in rows[previous+1:i]:
+                    k = (gap["time"]-first["time"])/dt
+                    if 0 < k < 1:
+                        gap["restored"] = [a+(b-a)*k for a,b in zip(start[:2],point[:2])]
+        previous = i
+
+
 def court_measurement(now,row,tracker):
     ball,hoop = row.pop("centres")
     if not accepted(ball,BALL_SCORE):
@@ -88,6 +108,9 @@ def court_measurement(now,row,tracker):
         dx,dy = min(.011,x,1-x),min(.02,y,1-y)
         row["balls"] = [[x-dx,y-dy,x+dx,y+dy,p]]
     obs = dict(ball=ball,hoop=hoop,predicted=tracker.update(now,ball))
+    board = row.pop("backboard",None)
+    obs["backboard"] = board if hoop else None
+    obs["joints"] = row.pop("joints",{})
     if obs["predicted"]:
         obs["expires"] = tracker.history[-1][0]+.2
     return obs

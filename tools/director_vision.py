@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -45,6 +46,10 @@ def main():
     finder = None
     if "--court" in sys.argv:
         from court_net import load
+        from court_motion import JointFlow, backboard
+        import numpy as np
+        seeds = os.environ.get("BT_COURT_JOINTS")
+        flow = JointFlow(json.loads(seeds) if seeds else {})
         if torch.cuda.is_available():
             model.cuda()
         finder = load(device=next(model.parameters()).device)
@@ -52,6 +57,10 @@ def main():
         for line in sys.stdin:
             image = Image.open(io.BytesIO(base64.b64decode(line))).convert("RGB")
             boxes = infer(model,prepare,image,finder)
+            if finder:
+                gray = np.asarray(image.convert("L"))
+                boxes["backboard"] = backboard(gray,boxes["centres"][1])
+                boxes["joints"] = flow.update(gray)
             print(json.dumps(boxes),flush=True)
 
 
