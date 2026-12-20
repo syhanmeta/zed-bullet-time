@@ -56,12 +56,16 @@ class LiveSound:
                 from .concert_sound import theme
                 with wave.open(io.BytesIO(theme()),"rb") as f:
                     samples = f.readframes(f.getnframes())
+                index = int((time.monotonic()-self.origin)/PERIOD)
                 while not self.stop.is_set():
-                    index = int((time.monotonic()-self.origin)/PERIOD)
+                    # Advance exactly once per block despite timer jitter. Bound catch-up
+                    # to the same four blocks that listeners can replay.
+                    index = max(index,int((time.monotonic()-self.origin)/PERIOD)-4)
                     start = index*BLOCK*2%len(samples)
                     if self.stop.wait(max(0,self.origin+(index+1)*PERIOD-time.monotonic())):
                         break
                     self.publish(index*PERIOD,samples[start:start+2*BLOCK])
+                    index += 1
         finally:
             with self.cv:
                 self.failed = not self.stop.is_set()

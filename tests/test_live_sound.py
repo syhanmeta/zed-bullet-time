@@ -13,6 +13,21 @@ from bt.live_sound import LiveSound,BLOCK,PERIOD
 from bt.mock_capture import generate
 
 
+def test_demo_timer_jitter(monkeypatch):
+    from types import SimpleNamespace
+    from bt import live_sound
+    ticks = iter([0.,0.,0.,.0799,.0799,.241,.241])
+    monkeypatch.setattr(live_sound,"time",SimpleNamespace(monotonic=lambda:next(ticks)))
+    sound = LiveSound.__new__(LiveSound)
+    sound.origin,sound.proc = 0.,None
+    stamps = []
+    sound.stop = SimpleNamespace(is_set=lambda:len(stamps)>=3,wait=lambda _:False)
+    sound.cv = live_sound.threading.Condition()
+    sound.publish = lambda stamp,data:stamps.append(stamp)
+    sound.run()
+    assert stamps==pytest.approx([0.,PERIOD,2*PERIOD])
+
+
 def test_stream_shared_clock_and_shutdown(tmp_path):
     take = generate(tmp_path/"scan",frames=2,width=120,height=68)
     stage = LiveStage(take.cameras,take.pivot,"rehearsal")
