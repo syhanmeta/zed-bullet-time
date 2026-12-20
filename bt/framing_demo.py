@@ -9,7 +9,7 @@ from .bundle import CameraInfo
 from .framing import Framer, depth_packet
 from .rig_plan import pinhole, views, zoom_lens
 from .rig_search import subjects
-from .motion_review import COLORS, STEPS, TYPES, positions, review, render_rear, save_report
+from .motion_review import COLORS, STEPS, TYPES, PATHS, positions, review, render_rear, save_report
 from tkinter import ttk, filedialog, messagebox
 from .studio import frame, label, button, WHITE, DARK, INK, LIME, MUTED
 
@@ -47,14 +47,14 @@ def scene(cfg, cam, step):
     tracks = []
     depth = np.zeros((H,W),np.uint16)
     feet = positions(cfg,step)
-    for i in (1,0):
-        x, _, z = feet[i]
+    for i in sorted((1,0),key=lambda idx:feet[idx,2]):
+        x, floor, z = feet[i]
         z = -z
         if not .5 <= z <= 65:
             continue
         u = cam.cx+.5+cam.fx*x/z
-        top = cam.cy+.5-cam.fy*.3/z
-        bottom = cam.cy+.5+cam.fy*1.45/z
+        top = cam.cy+.5-cam.fy*(floor+1.75)/z
+        bottom = cam.cy+.5-cam.fy*floor/z
         radius = .29*cam.fx/z
         a,b,r,d = max(0,u-radius),max(0,top),min(W,u+radius),min(H,bottom)
         if r-a<2 or d-b<5:
@@ -83,7 +83,7 @@ def scene(cfg, cam, step):
 
 class Rehearsal:
     def __init__(self, planner, cfg):
-        self.planner, self.cfg = planner, cfg
+        self.planner, self.cfg = planner, dict(cfg)
         self.cam = camera(cfg,planner.front)
         self.lens = zoom_lens(planner.rows, int(planner.slider.get())) if planner.rows else None
         self.win = win = tk.Toplevel(planner.win, bg=DARK)
@@ -104,6 +104,10 @@ class Rehearsal:
         self.play.pack(side="right",padx=6)
         row = frame(win)
         row.pack(fill="x",padx=14,pady=6)
+        self.path = ttk.Combobox(row,state="readonly",values=PATHS,width=12)
+        self.path.current(0)
+        self.path.pack(side="left",padx=(0,6))
+        self.path.bind("<<ComboboxSelected>>", lambda e:self.restart())
         self.view = ttk.Combobox(row,state="readonly",values=TYPES,width=12)
         self.view.current(2)
         self.view.pack(side="left")
@@ -136,7 +140,7 @@ class Rehearsal:
         self.strip.bind("<Button-1>",lambda e:self.seek(round(STEPS*e.x/max(1,self.strip.winfo_width()))))
         bar = frame(win)
         bar.pack(fill="x",padx=14)
-        for name,index in [("진입",0),("두 사람 교차",60),("P1 소실",85),("깊이 누락",102)]:
+        for name,index in [("진입",0),("중간 지점",60),("P1 소실",85),("깊이 누락",102)]:
             button(bar,name,lambda n=index:self.seek(n),WHITE,INK,8,5).pack(
                 side="left",fill="x",expand=True,padx=2)
         label(win,"키 1.75 m  ·  바닥 Y −1.45 m  ·  감지 상자 모의 입력  ·  실제 모터 제어 없음",
@@ -154,11 +158,14 @@ class Rehearsal:
         self.stop()
         try:
             delay, speed = float(self.delay.get()),float(self.speed.get())
-            rows = review(self.cfg,self.planner.front,self.lens,self.mode.get(),delay,speed)
+            proposed = dict(self.cfg,path_index=self.path.current())
+            rows = review(proposed,self.planner.front,self.lens,self.mode.get(),delay,speed)
         except ValueError:
             self.mode.set(self.applied_mode)
+            self.path.current(self.cfg["path_index"])
             self.stats.configure(text="지연 0~3000 ms, 속도 0.1~180°/s 범위로 입력한 뒤 조건을 적용하세요.")
             return
+        self.cfg = proposed
         self.applied_mode = self.mode.get()
         self.conditions = (self.applied_mode,delay,speed,bool(self.lens))
         self.rows = rows

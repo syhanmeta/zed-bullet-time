@@ -85,6 +85,8 @@ class Search:
         self.use = button(foot,"선택안 미리보기",self.preview,LIME,DARK)
         self.use.pack(side="right")
         button(foot,"취소",self.close,DARK,INK).pack(side="right",padx=6)
+        self.compare_btn = button(foot,"동선 비교",self.compare,DARK,"#ffbd77")
+        self.compare_btn.pack(side="right",padx=4)
         label(foot,"발·몸통·머리 3개 높이 평균   /   회색은 현재 위치",9,color=MUTED).pack(side="left")
         self.selection = tk.IntVar(win,0)
         for var in self.params+[self.fixed]:
@@ -99,6 +101,7 @@ class Search:
         self.revision += 1
         self.result = None
         self.use.configure(state="disabled")
+        self.compare_btn.configure(state="disabled")
         self.detail.configure(text="")
         self.status.configure(text="입력한 조건으로 다시 계산하세요.",fg=MUTED)
         for child in self.table.winfo_children():
@@ -168,6 +171,7 @@ class Search:
         self.status.configure(text=f"{n}개 후보  ·  전신은 한 대 이상에서 보이는 인원, 화면 높이는 Canon 기준입니다.")
         self.selection.set(0)
         self.use.configure(state="normal")
+        self.compare_btn.configure(state="normal")
         self.choose()
 
     def choose(self):
@@ -202,6 +206,11 @@ class Search:
                 canvas.create_line(x,y,*end,fill=color,arrow=tk.LAST,dash=(5,3))
             canvas.create_oval(x-6,y-6,x+6,y+6,fill=color,outline="")
             canvas.create_text(x+12,y,text=name,anchor="w",fill=color,font=(FONT,9,"bold"))
+
+    def compare(self):
+        if self.result:
+            from .motion_compare_ui import CompareWindow
+            return CompareWindow(self)
 
     def preview(self):
         if not self.result:

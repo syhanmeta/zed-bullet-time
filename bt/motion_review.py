@@ -11,6 +11,7 @@ from .lens import warp
 from .rig_plan import views
 from .rig_search import subjects
 
+PATHS = ("두 사람 교차","동반 횡단","앞뒤 이동","P1 점프")
 STEPS = 120
 HZ = 12
 TYPES = ("고정", "이상적 추적", "지연 추적")
@@ -19,8 +20,21 @@ COLORS = ("#63e9ca", "#c4a5ff")
 
 def positions(cfg, step):
     phase = math.cos(step/STEPS*math.pi)
-    return np.array([[cfg["center_x"]+side*.36*cfg["width"]*phase, -1.45,
-                      cfg["center_z"]-side*.09*cfg["depth"]] for side in (-1, 1)])
+    path = cfg.get("path_index",0)
+    points = []
+    for side in (-1,1):
+        x,y,z = side*.36*phase,-1.45,-side*.09
+        if path==1:
+            x = -.26*phase+side*.105
+        elif path==2:
+            x,z = side*.12,-.35*math.cos(2*math.pi*step/STEPS)
+        elif path==3:
+            x,z = side*(.13+.14*phase**2),-side*.06
+            if side==-1:
+                # Ballistic centre movement around the 5 s apex, feet stay on the floor otherwise.
+                y += max(0.,.62-4.905*(step/HZ-5)**2)
+        points.append([cfg["center_x"]+x*cfg["width"],y,cfg["center_z"]+z*cfg["depth"]])
+    return np.asarray(points)
 
 
 def reason(view, feet, pick):
@@ -97,9 +111,9 @@ def save_report(path, rows, cfg, selected, delay, speed, calibrated):
     with open(path, "w", encoding="utf-8-sig", newline="") as stream:
         out = csv.writer(stream)
         keys = ("x","y","z","yaw","tilt_bias","width","depth","center_x","center_z")
-        conditions = [selected,delay,speed,int(calibrated)]+[cfg[k] for k in keys]
+        conditions = [selected,delay,speed,int(calibrated),PATHS[cfg.get("path_index",0)]]+[cfg[k] for k in keys]
         out.writerow(["time_s","mode","pan_deg","tilt_deg","both_visible","zed","canon","motion",
-                      "subject_id_0_group","delay_ms","speed_deg_s","calibrated_lens",*keys])
+                      "subject_id_0_group","delay_ms","speed_deg_s","calibrated_lens","scenario",*keys])
         for step, group in enumerate(rows):
             for mode, row in zip(TYPES,group):
                 out.writerow([round(step/HZ,4),mode,row.pan,row.tilt,int(row.clear),
