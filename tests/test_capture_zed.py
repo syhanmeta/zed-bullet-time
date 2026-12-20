@@ -302,6 +302,56 @@ def test_replay_buffer_saves_last_seconds(sl, tmp_path):
     assert first.extra["capture"]["replay_buffer_s"] == 0.2
 
 
+@pytest.mark.parametrize("disk_failure",[False,True])
+def test_late_canon_after_live_quit(sl,tmp_path,monkeypatch,disk_failure):
+    """Camera transport lags behind quit. No real video, network or motor I/O."""
+    from bt import canon,live
+    from PIL import Image
+    from io import BytesIO
+    buf = BytesIO()
+    Image.new("RGB",(32,18),"orange").save(buf,"JPEG")
+    instances = []
+    class Monitor:
+        def __init__(self,h):
+            self.h = h
+            instances.append(self)
+            self.closed = False
+
+        def submit(self,tick,*_):
+            self.last = tick.sync_time
+
+        def close(self):
+            self.closed = True
+
+    def receive(h):
+        if h.motor_stop.wait(3) and not h.stop.wait(.015):
+            with h.lock:
+                h.frames.append((instances[0].last+.120,buf.getvalue()))
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    if disk_failure:
+        monkeypatch.setattr(canon,"save_pair",fail)
+    monkeypatch.setattr(canon.Hybrid,"receive",receive)
+    monkeypatch.setattr(live,"LiveFeed",Monitor)
+    monkeypatch.setenv("BT_HYBRID_SESSION",json.dumps(dict(
+        source="rtsp://127.0.0.1/source",x=0,y=0,z=-6,yaw=180,delay=120,tolerance=20)))
+    commands = iter([None,"save","quit"])
+    args = parse("--out",tmp_path,"--replay-buffer",.2,"--live-monitor")
+    assert cz.run(args,sl,poll=lambda:next(commands)) == int(disk_failure)
+    m, = instances
+    assert m.closed and m.h.stop.is_set() and m.h.motor_stop.is_set()
+    assert not any(t.is_alive() for t in m.h.threads)
+    root, = tmp_path.glob("take_*")
+    assert Take.load(root).frame_count == 3
+    if not disk_failure:
+        report = json.loads((root/"canon"/"sync.json").read_text())
+        assert report["frames"][-1]["file"] and report["frames"][-1]["skew_ms"] == 0
+    else:
+        assert not (root/"canon"/"sync.json").exists()
+
+
 def test_command_for_line_and_take_dirs(tmp_path):
     assert cz.command_for_line("\r\n") == "save"
     assert cz.command_for_line(" Q \n") == "quit"

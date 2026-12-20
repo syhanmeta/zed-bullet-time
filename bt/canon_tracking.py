@@ -73,7 +73,7 @@ class Driver:
         preview = h.preview
         live = bool(preview and now-preview[0]<.5)
         configured = bool(h.cfg.get("preset_on") and h.cfg.get("preset_off"))
-        if cmd in ("ptz off","ptz fixed") or h.stop.is_set():
+        if cmd in ("ptz off","ptz fixed") or h.stop.is_set() or getattr(h,'motor_stop',h.stop).is_set():
             self.stop_all()
             return
         if not h.cfg.get("host"):
@@ -156,7 +156,7 @@ class Driver:
     def run(self):
         h = self.h
         while True:
-            closing = h.stop.wait(.15)
+            closing = getattr(h,'motor_stop',h.stop).wait(.15) or h.stop.is_set()
             with h.command_lock:
                 cmd,h.pending = h.pending,None
                 if (cmd and cmd not in ("ptz off","ptz fixed","ptz native-off")

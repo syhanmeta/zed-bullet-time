@@ -171,6 +171,7 @@ class Hybrid:
         self.size = 0
         self.lock = threading.Lock()
         self.stop = threading.Event()
+        self.motor_stop = threading.Event()
         self.proc = None
         self.preview = None
         self.state = "connecting"
@@ -326,8 +327,20 @@ class Hybrid:
         with self.lock:
             return list(self.frames)
 
-    def close(self):
+    def stop_control(self):
+        self.motor_stop.set()
         self.armed = False
+        self.aim = None
+
+    def finish_pair(self, initial, deadline):
+        """Collect late arrivals separately from the ZED grab and PNG writer."""
+        self.stop.wait(max(0.,deadline-time.monotonic()))
+        last = initial[-1][0] if initial else float("-inf")
+        initial.extend(row for row in self.snapshot() if row[0]>last)
+        return initial, self.freed.snapshot() if self.freed else None
+
+    def close(self):
+        self.stop_control()
         self.stop.set()
         self.light("light stop")
         self.align_video("align stop")

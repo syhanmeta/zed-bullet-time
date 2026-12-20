@@ -1979,7 +1979,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
     body_tracks: Dict[int, np.ndarray] = {}
 
     def save(root: Path, event) -> None:
-        index, ticks, mark, rear = event
+        index, ticks, mark, pair = event
         cap_meta = dict(extra, replay_buffer_s=args.replay_buffer)
         cap_meta.update(guard.extra_fields())
         cap_meta["event_frame"] = index
@@ -1999,16 +1999,11 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
         if hybrid:
             from .canon import save_pair
             try:
-                # Include positive transport lag without waiting on the ZED grab loop.
-                wait = ticks[-1].sync_time+lookahead(hybrid.cfg)-time.monotonic()
-                if wait>0:
-                    time.sleep(wait)
-                rear.extend(row for row in hybrid.snapshot() if not rear or row[0]>rear[-1][0])
-                report = save_pair(root,ticks,index,rear,hybrid.cfg,
-                                   hybrid.freed.snapshot() if hybrid.freed else None)
+                rear, telemetry = pair.result()
+                report = save_pair(root,ticks,index,rear,hybrid.cfg,telemetry)
                 _log("CR-N300 matched %d/%d"%(report["matched"],len(ticks)))
             except Exception as exc:
-                _log("CR-N300 save failed: "+type(exc).__name__)
+                raise CaptureError("ZED saved, CR-N300 save failed: "+type(exc).__name__) from None
         if feed:
             print("@saved " + root.name, flush=True)
 
@@ -2024,6 +2019,7 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
             from .canon import Hybrid
             hybrid = Hybrid(json.loads(config),args.replay_buffer)
         feed = LiveFeed(hybrid)
+    collector = ThreadPoolExecutor(max_workers=1) if hybrid else None
     writer = _TakeWriter(save)
     pending_events = []
     post_frames = round(fps) if feed else 0
@@ -2038,7 +2034,12 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
             pending_events.pop(0)
             root = new_take_dir(out)
             _log("saving the last %.1f s (%d frames) -> %s" % (len(frames) / fps, len(frames), root))
-            writer.submit(root, (index, frames, mark, hybrid.snapshot() if hybrid else []))
+            pair = None
+            if hybrid:
+                # Freeze history now. A slow disk must not age it out of the ring.
+                deadline = min(frames[-1].sync_time,time.monotonic())+lookahead(hybrid.cfg)
+                pair = collector.submit(hybrid.finish_pair,hybrid.snapshot(),deadline)
+            writer.submit(root, (index, frames, mark, pair))
             submitted += 1
 
     if poll is None:
@@ -2120,17 +2121,20 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                 elif cmd == "help":
                     _log("Enter = save the last %.1f s, q + Enter = quit" % args.replay_buffer)
     finally:
-        if hybrid:
-            hybrid.armed = False
-            hybrid.stop.set()  # stop tracking before potentially lengthy frame writes
-        for u in units:
-            u.close()
-        flush_events(final=True)
-        writer.close()  # wait for pending saves
-        if feed:
-            feed.close()
-        if hybrid:
-            hybrid.close()
+        from contextlib import ExitStack
+        with ExitStack() as cleanup:
+            # LIFO: collect late frames, close inputs, then drain disk writes.
+            cleanup.callback(writer.close)
+            if hybrid:
+                hybrid.stop_control()
+                cleanup.callback(hybrid.close)
+            if feed:
+                cleanup.callback(feed.close)
+            if collector:
+                cleanup.callback(collector.shutdown,wait=True)
+            cleanup.callback(flush_events, final=True)
+            for u in units:
+                cleanup.callback(u.close)
     _log("saved %d take(s)%s" % (len(writer.written), " (%d failed)" % len(writer.failed) if writer.failed else ""))
     return 1 if writer.failed else 0
 
