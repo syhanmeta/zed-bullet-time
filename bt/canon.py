@@ -183,7 +183,7 @@ class Hybrid:
         self.motion = None
         from .ptz_feedback import Observer
         self.observer = Observer()
-        self.meter = None
+        self.meter = self.pose_meter = None
         self.heartbeat = 0
         self.command_lock = threading.Lock()
         self.freed = None
@@ -220,6 +220,9 @@ class Hybrid:
                     meter = self.meter
                     if meter:
                         meter.submit(1,stamp,data)
+                    pose_meter = self.pose_meter
+                    if pose_meter:
+                        pose_meter.submit(stamp,data)
                     with self.lock:
                         self.frames.append((stamp,data))
                         self.size += size
@@ -243,6 +246,15 @@ class Hybrid:
                     self.proc.stdout.close()
             self.state = "retry"
             self.stop.wait(1)
+
+    def align_video(self,command):
+        from .pose_sync import MotionMeter
+        if self.pose_meter:
+            self.pose_meter.stop.set()
+            self.pose_meter = None
+        token = command.split()[-1]
+        if token.isdecimal() and self.freed and self.mode in ("fixed","manual"):
+            self.pose_meter = MotionMeter(token,self.freed,self.cfg["delay"])
 
     def light(self,command):
         from .optical_sync import Meter,parse_measure
@@ -270,7 +282,9 @@ class Hybrid:
                 error = delta
         feedback = self.observer.read(self.freed,self.motion) if self.freed else None
         meter = self.meter
-        return dict(light=meter.progress if meter else None,feedback=feedback,skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
+        pose_meter = self.pose_meter
+        return dict(pose_sync=pose_meter.progress if pose_meter else None,
+                    light=meter.progress if meter else None,feedback=feedback,skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
                     target=aim[1] if aim else None,
                     target_seq=aim[2] if aim and len(aim)>2 else None,
                     target_box=aim[3] if aim and len(aim)>3 else None,
@@ -316,6 +330,7 @@ class Hybrid:
         self.armed = False
         self.stop.set()
         self.light("light stop")
+        self.align_video("align stop")
         if self.freed:
             self.freed.close()
         if self.proc and self.proc.poll() is None:

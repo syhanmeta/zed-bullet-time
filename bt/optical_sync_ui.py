@@ -110,6 +110,9 @@ class LightPanel:
         if not all(self.boxes) or not all(self.bounds) or not packet or time.monotonic()-packet["clock"]>.5:
             self.status.configure(text="두 영상의 수신과 표시등 영역을 확인하세요.")
             return
+        if (packet["canon"].get("pose_sync") or {}).get("state")=="running":
+            self.status.configure(text="FreeD 영상 정렬을 먼저 마치세요.")
+            return
         if self.monitor.tracking.enabled or packet["canon"].get("mode","fixed")!="fixed":
             self.status.configure(text="PTZ 추적을 종료하고 구도를 고정하세요.")
             return

@@ -260,6 +260,9 @@ def command_for_line(line: str) -> str:
     s = line.strip().lower()
     if s in ("", "s", "save"):
         return "save"
+    if s.startswith("align "):
+        token = s[6:]
+        return s if token=="stop" or (token.isascii() and token.isdecimal() and len(token)<=12) else "help"
     if s.startswith("light "):
         from .optical_sync import parse_measure
         return s if s=="light stop" or parse_measure(s) else "help"
@@ -2081,7 +2084,9 @@ def _run_replay(sl, args, units, runtime, matte, pivot, body_info, extra, poll=N
                     if feed:
                         feed.submit(tick, units, ring)
                 cmd = poll() if not stop.is_set() else None
-                if hybrid and cmd and cmd.startswith("light "):
+                if hybrid and cmd and cmd.startswith("align "):
+                    hybrid.align_video(cmd)
+                elif hybrid and cmd and cmd.startswith("light "):
                     hybrid.light(cmd)
                 elif cmd in ("guide on", "guide off"):
                     if feed:

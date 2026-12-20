@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- LIVE DIRECTOR → FreeD 진단 → 영상 정렬을 추가했습니다. 후면 영상 지연을 먼저, 팬과 영상의 상대 지연을 그다음 측정하세요. 실제 촬영 중에는 자동 적용하지 않습니다.
+
 - UE 후면 렌즈 JSON을 선택한 뒤 임시 카메라 수신 명령으로 FreeD 기반 UE 카메라를 확인할 수 있습니다. 실제 광학 오차 및 축 부호는 현장 검증 대상입니다.
 
 - UE 5.8 로컬 수신기가 ORA1 응답을 반환합니다. LIVE DIRECTOR에서 텍스처 그리기 지연과 후면·FreeD 연결 상태를 확인합니다.
@@ -174,6 +176,9 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/optical-sync · FreeD 영상 지연 추정
+- bt/pose_sync.py와 pose_sync_ui.py에서 12초간 수신한 JPEG의 중앙부 이동을 D1 각도와 비교합니다. 동작은 측정에 한정됩니다. 테스트 16개, 합성 96조건 오차 중앙값 2ms, 최대 4ms. 센서 지연 분리와 현장 검증은 남았습니다.
 
 ### Codex · codex/optical-sync · 임시 UE 후면 카메라
 - bt/ue_lens.py에서 주점과 왜곡을 보정한 중심 투영 및 광학 오프셋을 계산합니다. unreal/orbit_live.py의 --camera 옵션은 별도 transient CameraActor만 관리합니다.

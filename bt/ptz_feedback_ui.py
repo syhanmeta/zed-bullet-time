@@ -32,6 +32,8 @@ MESSAGES = {
 class Feedback:
     def __init__(self,parent,app):
         self.parent,self.app = parent,app
+        from .pose_sync_ui import PosePanel
+        self.pose = PosePanel(parent,app)
         self.log = Log()
         self.win = self.timer = self.result = None
 
@@ -45,6 +47,7 @@ class Feedback:
         top = frame(win,WHITE,padx=14,pady=10)
         top.pack(fill="x")
         label(top,"FreeD   /   구동 진단",13,True,LIME).pack(side="left")
+        button(top,"영상 정렬",self.pose.open,DARK,GOLD,10,5).pack(side="left",padx=8)
         button(top,"CSV 저장",self.save,DARK,LIME,10,5).pack(side="right")
         button(top,"기록 초기화",self.clear,DARK,INK,10,5).pack(side="right",padx=6)
         self.status = label(win,"",11,True,INK)
@@ -75,6 +78,7 @@ class Feedback:
         self.refresh()
 
     def close(self):
+        self.pose.close()
         if self.timer is not None:
             self.win.after_cancel(self.timer)
             self.timer = None
@@ -100,6 +104,7 @@ class Feedback:
                 messagebox.showerror("저장 실패",str(exc),parent=self.win)
 
     def add(self,packet):
+        self.pose.add(packet)
         info = packet["canon"]
         sample = info.get("feedback") or dict(state=info.get("freed_state","off"))
         self.log.add(packet["clock"],sample)
