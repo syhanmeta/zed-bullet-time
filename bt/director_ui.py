@@ -19,6 +19,7 @@ class Director:
         self.suggestions = deque(maxlen=6)
         self.requested = deque(maxlen=16)
         self.tracks, self.ball, self.updated = [],None,0
+        self.training = self.last_training = None
         self.observation = {}
         panel = frame(monitor.window, WHITE, padx=14,pady=12)
         panel.pack(side="right",fill="y",padx=6,pady=4)
@@ -46,7 +47,12 @@ class Director:
                                selectforeground="white",borderwidth=0,highlightthickness=0,
                                font=("Malgun Gothic",10),exportselection=False)
         self.list.pack(fill="x")
-        button(panel,"선택한 순간 저장",self.approve,LIME,DARK).pack(fill="x",pady=4)
+        review = frame(panel,WHITE)
+        review.pack(fill="x",pady=4)
+        button(review,"선택한 순간 저장",self.approve,LIME,DARK,padx=6).pack(side="left",fill="x",expand=True)
+        from .training_ui import open_panel
+        self.training_button = button(review,"학습 수집",lambda:open_panel(self),DARK,LIME,padx=6)
+        self.training_button.pack(side="right",padx=(4,0))
         label(panel,"03   저장할 때 실행",9,True,MUTED).pack(fill="x",pady=(10,4))
         from .camera_profiles import DUAL,SINGLE,MULTI,LABELS,outputs
         profile = DUAL if self.app.canon_config else MULTI if self.app.rig.get() else SINGLE
@@ -72,10 +78,21 @@ class Director:
     def stop_events(self,event):
         if event.widget is self.monitor.window:
             self.monitor.window.after_cancel(self.event_timer)
+            self.stop_training()
+
+    def stop_training(self):
+        if self.training:
+            self.last_training = self.training
+            self.training = None
+            self.last_training.close()
 
     def check_events(self):
         # Events are uncommon and have their own FIFO. Don't wait for the
         # next 80 ms preview poll or run any model work on the Tk thread.
+        if getattr(self,"training",None) and (self.training.error or self.training.reason):
+            self.training_button.configure(text="수집 오류" if self.training.error else "학습 수집")
+            self.app.append("학습 데이터 수집 중단 · "+(self.training.error or self.training.reason))
+            self.stop_training()
         if self.packet and self.worker and hasattr(self.worker,"events"):
             self.drain_events()
         self.event_timer = self.monitor.window.after(20,self.check_events)
@@ -133,9 +150,10 @@ class Director:
 
     def approve(self):
         if self.list.curselection():
-            self.mark(self.suggestions[self.list.curselection()[0]])
+            self.mark(self.suggestions[self.list.curselection()[0]],operator=True)
 
-    def mark(self,event=None):
+    def mark(self,event=None,operator=False):
+        operator = operator or event is None
         if not self.packet or not self.app.replay:
             return
         p = self.packet
@@ -171,6 +189,10 @@ class Director:
             if "importance" in event:
                 line += " %d %d"%(event["importance"],event["framing"])
         self.app.signal(line+"\n")
+        if self.training:
+            action = "operator_request" if operator else "auto_request"
+            self.training.note(action if event else "manual",event or dict(
+                seq=p["seq"],time=p["clock"],kind="manual"),self.analyst.sport)
 
     def calibrate(self,e):
         if self.start is None or self.sport.current()!=0:
@@ -189,6 +211,8 @@ class Director:
             c.bind("<Button-1>",lambda e:setattr(self,"start",(e.x,e.y)))
             c.bind("<ButtonRelease-1>",self.calibrate)
         self.packet = p
+        if self.training and (not self.worker or not getattr(self.app,"live_proc",None)):
+            self.training.frame(p)
         w,h = c.photo.width(),c.photo.height()
         x,y = (c.winfo_width()-w)/2,(c.winfo_height()-h)/2
         self.bounds = (x,y,w,h)
@@ -252,6 +276,8 @@ class Director:
                     self.suggest(event)
 
     def suggest(self,event):
+        if self.training:
+            self.training.note("candidate",event,self.analyst.sport)
         self.suggestions.appendleft(event)
         self.list.insert(0," #%d  %s  중요 %d · 구도 %d"%(event["seq"],KINDS[event["kind"]],event["importance"],event["framing"]))
         self.list.delete(6,"end")

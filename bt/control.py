@@ -325,7 +325,11 @@ class Console:
                         detector = self.monitor.director.worker
                         if detector:
                             try:
-                                detector.submit(json.loads(line[10:]))
+                                packet = json.loads(line[10:])
+                                detector.submit(packet)
+                                training = self.monitor.director.training
+                                if training:
+                                    training.frame(packet)
                             except (ValueError, KeyError):
                                 continue
                     elif replay and line.startswith("@live "):

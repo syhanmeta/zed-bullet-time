@@ -17,7 +17,7 @@ from bt.director import Analyst
 from bt.director_worker import Detector
 
 
-def benchmark(folder,fps,count,court):
+def benchmark(folder,fps,count,court,collector=None):
     if not 1<=fps<=120 or not 1<=count<=500:
         raise ValueError("use 1-120 fps and 1-500 frames")
     frames = []
@@ -37,6 +37,8 @@ def benchmark(folder,fps,count,court):
         packet = json.loads(line[10:])
         sent.append(packet["seq"])
         detector.submit(packet)
+        if collector:
+            collector.frame(packet)
 
     def drain():
         while True:
@@ -53,6 +55,8 @@ def benchmark(folder,fps,count,court):
             try:
                 _,event = detector.events.get_nowait()
                 events.append([event["kind"],event["seq"]])
+                if collector:
+                    collector.note("candidate",event,"basketball")
             except Empty:
                 break
 
@@ -98,5 +102,21 @@ if __name__=="__main__":
     p.add_argument("--fps",type=float,default=25)
     p.add_argument("--count",type=int,default=300)
     p.add_argument("--court",action="store_true")
+    p.add_argument("--collect",action="store_true",help="Test the writer in a temporary directory")
     a = p.parse_args()
-    print(json.dumps(benchmark(a.folder,a.fps,a.count,a.court)))
+    if a.collect:
+        import tempfile
+        from bt.training_capture import TrainingCapture
+        with tempfile.TemporaryDirectory() as root:
+            sink = TrainingCapture(root)
+            try:
+                result = benchmark(a.folder,a.fps,a.count,a.court,sink)
+            finally:
+                sink.close()
+                sink.thread.join()
+            if sink.error:
+                raise RuntimeError(sink.error)
+            result.update(saved=sink.saved,dropped=sink.dropped,bytes_used=sink.used)
+            print(json.dumps(result))
+    else:
+        print(json.dumps(benchmark(a.folder,a.fps,a.count,a.court)))
