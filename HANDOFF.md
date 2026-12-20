@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- codex/weak-recovery에서 농구 리허설에 선수 누락 복구 옵션을 추가했습니다. --court --pose --recover-players로 켭니다. 팀·재식별은 선택 사항입니다. 복구 관측은 tracks.jsonl에만 추가하고 ID와 이벤트 판정에 사용하지 않습니다.
+
 - codex/occlusion-reid에서 농구 리허설에 가림 후 ID 복원(기본 꺼짐)을 추가했습니다. --court --pose --teams --reid 조합입니다. 두 경기에서 최근 검출을 우선해 ID 전환이 감소했습니다.
 
 - codex/jersey-validation에서 농구 리허설 전용 유니폼 팀 구분을 추가했습니다. --court --pose --teams로 켜며 기본은 꺼짐입니다. 정점 시점 팀과 팀 일관성 평가 방법은 docs/COURT-MODEL.md 참고.
@@ -167,6 +169,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- 별도 고정 카메라 경기에서 코트 영역을 적용하고 선수 누락 복구 전후를 비교하세요. 관중석이 보이는 구간과 선수 교차 구간을 구분하고 선수 크기별 오탐과 복구 건수를 확인하세요.
+
 - 0.5~1.5초 가려졌다 다시 보이는 선수의 정답 사례를 모아 재연결 정밀도·복원율과 같은 팀 오연결을 측정하세요. docs/COURT-MODEL.md의 두 구간에서는 재연결 3건 모두 정답과 매칭되지 않았습니다.
 
 - 독립 경기에서 실제 팀 A/B와 교차·가림 구간을 표시하고 가중치 0.1을 고정한 채 팀 사용 전후를 비교하세요. 팀 표시율·정확도와 ID 전환·누락을 분리해 측정하세요.
@@ -231,6 +235,8 @@
 
 ## 열린 질문 / 결정 필요
 
+- 선수 높이 기준 18%가 원거리 카메라에서도 적절한지 미확인입니다. 작은 인물의 누락과 관중 오탐 사이의 균형을 검토해야 합니다.
+
 - 최근 검출 우선 처리를 팀 구분 기본값에 적용할지는 추가 고정 카메라 경기에서 확인한 뒤 결정합니다. 현재 --reid로만 켜집니다.
 
 - 현재 영상의 정답 ID 10개 모두 A/B 혼재가 있습니다. 가림·조명과 추적 오류의 영향을 구분할 실제 팀 주석이 필요합니다.
@@ -251,6 +257,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-20 · Codex · branch `codex/weak-recovery` @ 9c94f11
+- 농구 리허설에서 앞뒤 동일 ID가 있는 짧은 공백에 실제 저신뢰도 검출을 복구합니다. bt/{player_recovery,rehearsal,sideline,highlight_ui}.py, tools/director_vision.py, tests/{test_player_recovery,test_jersey}.py, README.md, docs/COURT-MODEL.md, HANDOFF.md 변경. 좌표 규약 변경 없음.
+- 로컬 captures/qa-sportsmot 및 captures/qa-reid-001의 reid1과 weak-final을 tools/qa_player_ids.py로 비교했습니다. weak1에서 오탐이 많고 weak2에서 ID 전환이 2회 늘어 경쟁 판단 범위를 복구 범위보다 넓혔습니다. 최종 800장에 64건 추가, 누락 49건 감소, 오탐 15건 증가. ID 전환 168회 유지. 기존 상자·ID, 공 검출·예측 및 이벤트 16건 동일.
+- 시작 Python 588 통과, 최종 check와 entry 각각 598 통과(1 생략), Node 21 통과. Tk 옵션·로그, 워커 임계값, 출력 보존, 후보 충돌, 1,800회 이력 제한 확인. 4대 × 30 Hz × 60초 총 7,200장 중 대기열은 스트림당 최대 14개 표본(추가 직후), 4대 56개 분량의 메타데이터입니다. 복구용 이미지 이력은 없고 심판 분류 시 후보 증가로 배치가 커질 수 있습니다.
+- 동시 추론 RAM·VRAM, LIVE·실장비·UE는 미검증입니다. 다음 작업은 튜닝에 쓰지 않은 고정 카메라 경기의 코트 안팎 오탐 비교입니다.
 
 ### 2026-12-20 · Codex · branch `codex/occlusion-reid` @ 4af6e4e
 - bt/director.py, bt/jersey.py, bt/rehearsal.py, bt/highlight_ui.py에 최근 검출 우선과 1.5초 이내 이동·크기·색 기반 ID 복원을 추가했습니다. tests/test_jersey.py, README.md, docs/COURT-MODEL.md, HANDOFF.md 갱신. 좌표 규약 변경 없음.
