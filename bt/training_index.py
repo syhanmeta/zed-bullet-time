@@ -3,7 +3,7 @@ from bisect import bisect_left,bisect_right
 import json
 
 
-def export(folder,output,confirmed_only=False):
+def read_session(folder):
     frames,events = {},{}
     end = None
     with (folder/"samples.jsonl").open(encoding="utf8") as f:
@@ -37,6 +37,11 @@ def export(folder,output,confirmed_only=False):
         raise ValueError("incomplete session, stop capture and check the writer status")
     ordered = sorted(frames.values(),key=lambda r:r["clock"])
     times = [r["clock"] for r in ordered]
+    return session,frames,events,end,ordered,times
+
+
+def export(folder,output,confirmed_only=False):
+    session,frames,events,end,ordered,times = read_session(folder)
     count = 0
     with output.open("x",encoding="utf8") as stream:
         for item in events.values():

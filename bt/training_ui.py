@@ -83,6 +83,9 @@ def open_panel(director):
     save = button(body,"수집 종료 후 검수본 내보내기",export_labels,DARK,LIME)
     save.pack(fill="x",pady=4)
 
+    from .training_studio import open_studio
+    button(body,"AI Training Studio",lambda:open_studio(director.app)).pack(fill="x")
+
     def refresh():
         nonlocal exporting
         try:

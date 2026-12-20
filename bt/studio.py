@@ -80,6 +80,8 @@ class Studio:
             self.tabs.append(tab)
         self.tools = mast = frame(mast,WHITE)
         mast.pack(side="right")
+        from .training_studio import open_studio
+        button(mast,"AI 학습",lambda:open_studio(app),DARK,LIME).pack(side="right",padx=4)
         button(mast,"하이라이트",app.open_library,DARK,LIME).pack(side="right",padx=4)
         from .canon_ui import settings
         rear = self.action(mast,"후면 통합",lambda:app.process("rear-fusion"),DARK,LIME)
