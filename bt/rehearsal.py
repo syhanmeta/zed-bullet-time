@@ -59,10 +59,12 @@ def enrich(event, levels):
             event["importance"] = min(100,event["importance"]+5)
 
 
-def detect(video, hz, board=None):
+def detect(video, hz, board=None, court=False, rim=None):
+    from .court import Confirmation
+    confirm = Confirmation()
     args = FF+["-i",str(video),"-an","-vf",f"fps={hz}:start_time=0,scale=640:-2",
                "-f","image2pipe","-vcodec","ppm","pipe:1"]
-    with worker("director_vision.py",stdin=subprocess.PIPE,stdout=subprocess.PIPE) as model:
+    with worker("director_vision.py",*(["--court"] if court else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE) as model:
         try:
             with subprocess.Popen(args,stdout=subprocess.PIPE) as proc:
                 try:
@@ -82,7 +84,8 @@ def detect(video, hz, board=None):
                         line = model.stdout.readline()
                         if not line:
                             raise RuntimeError("local detector stopped, check cached SSDLite weights")
-                        yield json.loads(line)
+                        row = json.loads(line)
+                        yield confirm.filter((sample-1)/hz,row,rim) if court else row
                     if proc.wait():
                         raise ValueError("FFmpeg could not decode video")
                 finally:
@@ -111,6 +114,8 @@ def run(args):
         if not (0<w<=.5 and w/2<=x<=1-w/2 and 0<=y<=1):
             raise ValueError("rim expects normalized center x y and width")
     labels = json.loads(args.labels.read_text(encoding="utf-8-sig")) if args.labels else None
+    if args.court and args.sport!="basketball":
+        raise ValueError("--court requires basketball")
     board = None
     if args.scoreboard:
         from .scoreboard import Scoreboard
@@ -121,7 +126,7 @@ def run(args):
     levels = audio_levels(args.video) if args.audio else []
     events = []
     count = people = balls = 0
-    for count,row in enumerate(detect(args.video,args.hz,board),1):
+    for count,row in enumerate(detect(args.video,args.hz,board,args.court,args.rim),1):
         now = (count-1)/args.hz
         people += bool(row["players"])
         balls += bool(row["balls"])
@@ -136,7 +141,7 @@ def run(args):
             print("Analyzed %d s, %d candidates"%(count//args.hz,len(events)),flush=True)
     if not count:
         raise ValueError("no decodable video samples")
-    report = dict(samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
+    report = dict(court=args.court,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
                   samples_with_players=people,samples_with_ball=balls,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
     if labels is not None:
@@ -166,6 +171,7 @@ def register(sub):
     p.add_argument("--hz",type=int,choices=range(2,31),default=10)
     p.add_argument("--scoreboard",type=Path)
     p.add_argument("--labels",type=Path)
+    p.add_argument("--court",action="store_true",help="Experimental basketball crops and orange ball classifier")
     p.add_argument("--clips",action="store_true")
     p.add_argument("--audio",action="store_true")
     p.set_defaults(func=main)

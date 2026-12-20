@@ -33,6 +33,9 @@ class Director:
 
         self.mode = combo(("AI Assist  ·  후보 승인","Manual  ·  수동","Auto  ·  자동 저장"))
         self.sport = combo(("농구  /  림 지정","배구  /  스파이크","댄스  /  점프"))
+        self.court = tk.BooleanVar(master=panel)
+        tk.Checkbutton(panel,text="농구  ·  분할 분석 + 공 추적 (실험)",variable=self.court,
+                       bg=WHITE,fg=LIME,selectcolor=DARK,command=self.reset).pack(anchor="w")
         self.info = label(panel,"모델 준비 중",9,color=LIME)
         self.info.pack(fill="x",pady=(6,2))
         self.hint = label(panel,"첫 화면에서 림을 가로로 드래그",9,color=MUTED)
@@ -80,12 +83,15 @@ class Director:
         self.analyst = Analyst(tuple(PRESETS)[self.sport.current()],self.rim)
         self.since = time.monotonic()
         self.tracks,self.ball = [],None
+        court = self.court.get() and self.sport.current()==0
+        if self.worker and getattr(self.worker,"court",False)!=court:
+            self.close()
         if self.mode.current()==1:
             self.close()
             self.info.configure(text="수동 저장  ·  F8")
         elif not self.worker:
             try:
-                self.worker = Detector()
+                self.worker = Detector(court=True) if court else Detector()
                 self.info.configure(text="모델 준비 중")
             except OSError:
                 self.info.configure(text="분석 환경 없음  ·  F8 사용 가능")
@@ -219,4 +225,7 @@ class Director:
         if not self.list.curselection():
             self.list.selection_set(0)
         if self.mode.current()==2 and self.app.replay:
+            if getattr(self.worker,"court",False) and event["kind"]=="jump":
+                self.monitor.message.configure(text="농구 분할 분석 · 일반 점프는 후보 승인 후 저장합니다.")
+                return
             self.mark(event)

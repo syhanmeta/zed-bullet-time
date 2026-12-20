@@ -18,13 +18,14 @@ def worker(script,*args,**kwargs):
 
 
 class Detector:
-    def __init__(self):
+    def __init__(self,court=False):
+        self.court = court
         self.pending = queue.Queue(1)
         self.results = queue.Queue(2)
         self.events = queue.Queue(16)
         self.analyst = None
         self.closed = False
-        self.proc = worker("director_vision.py",stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        self.proc = worker("director_vision.py",*(["--court"] if court else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         threading.Thread(target=self.run,daemon=True).start()
 
     def submit(self,packet):
@@ -35,6 +36,9 @@ class Detector:
                 pass
 
     def run(self):
+        from .court import Confirmation
+        current = None
+        confirm = Confirmation()
         try:
             while not self.closed:
                 work = self.pending.get()
@@ -44,6 +48,11 @@ class Detector:
                 self.proc.stdin.write(image+"\n")
                 self.proc.stdin.flush()
                 row = json.loads(self.proc.stdout.readline())
+                if self.court:
+                    if current is not analyst:
+                        confirm = Confirmation()
+                        current = analyst
+                    row = confirm.filter(clock,row,getattr(analyst,"rim",None))
                 if analyst is not None:
                     tracks,ball,event = analyst.update(seq,clock,**row)
                     if event:

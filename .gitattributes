@@ -4,3 +4,4 @@
 *.jpg binary
 *.glb binary
 *.depth binary
+*.npz binary

@@ -243,6 +243,9 @@ class Panel:
         sport = ttk.Combobox(bar,values=("농구","배구","댄스"),state="readonly",width=10)
         sport.current(0)
         sport.pack(side="left")
+        court = tk.BooleanVar(master=dialog)
+        tk.Checkbutton(bar,text="농구 분할 분석 + 공 추적 (실험)",variable=court,
+                       bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left",padx=6)
         rim = []
 
         def select(e):
@@ -264,6 +267,8 @@ class Panel:
             out = self.lib.folder/"Rehearsals"/str(time.time_ns())
             args = ["rehearse","--video",path,"--out",str(out),"--clips","--audio",
                     "--sport",("basketball","volleyball","dance")[sport.current()]]
+            if court.get() and sport.current()==0:
+                args.append("--court")
             if rim and sport.current()==0:
                 args += ["--rim"]+list(map(str,rim))
 
