@@ -297,6 +297,29 @@ class Panel:
                        command=select_reid,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
         tk.Checkbutton(zone_bar,text="선수 누락 복구 (실험)",variable=recover,
                        command=select_tracking,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
+        def suggest_zone():
+            from .court_suggest import load_zone
+            source = filedialog.askopenfilename(parent=dialog,
+                title="같은 고정 영상의 전체 화면 관절 분석 결과 선택",
+                filetypes=[("Orbit Studio","tracks.jsonl")])
+            if not source:
+                return
+            try:
+                coords = load_zone(Path(source),Path(path))
+            except (OSError,KeyError,TypeError,AttributeError,ValueError) as exc:
+                hint.configure(text=str(exc)[:78] if type(exc) is ValueError else
+                               "분석 파일을 확인하세요. tracks.jsonl이 필요합니다.")
+                return
+            if not messagebox.askyesno("고정 카메라 전용",
+                    "같은 고정 영상인지 확인하세요. 화면 상단 %d%%를 제외할까요?\n"
+                    "다른 영상이나 이동 카메라에서는 선수가 잘릴 수 있습니다."%
+                    round(coords[1]*100),parent=dialog):
+                return
+            start_zone()
+            for x,y in zip(coords[::2],coords[1::2]):
+                picker.add(x*image.width,y*image.height,image.width,image.height)
+            hint.configure(text="추천 경계 적용 · 선수 발이 잘리면 영역을 해제하거나 네 점을 다시 지정하세요.")
+        button(zone_bar,"영역 추천",suggest_zone,DARK,INK).pack(side="left")
         button(zone_bar,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
         button(zone_bar,"영역 해제",picker.clear,DARK,INK).pack(side="left")
         rim = []

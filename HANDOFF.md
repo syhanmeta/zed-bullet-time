@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- codex/auto-court에서 기존 전체 화면 관절 분석의 tracks.jsonl을 이용해 고정 영상의 상단 제외 범위를 추천합니다. tools/qa_recovery.py로 복구와 영역 효과를 크기·겹침별로 비교합니다.
+
 - codex/weak-recovery에서 농구 리허설에 선수 누락 복구 옵션을 추가했습니다. --court --pose --recover-players로 켭니다. 팀·재식별은 선택 사항입니다. 복구 관측은 tracks.jsonl에만 추가하고 ID와 이벤트 판정에 사용하지 않습니다.
 
 - codex/occlusion-reid에서 농구 리허설에 가림 후 ID 복원(기본 꺼짐)을 추가했습니다. --court --pose --teams --reid 조합입니다. 두 경기에서 최근 검출을 우선해 ID 전환이 감소했습니다.
@@ -257,6 +259,11 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/auto-court · 이전 기준 a2a5406
+- 기존 팀 분류·ID 복원·누락 복구 커밋을 확인했습니다. 상단 경계 제안, 영상 정보 대조, Tk 확인 단계 및 복구 QA 도구를 추가했습니다. README와 docs/COURT-MODEL.md 참고.
+- 기존 800프레임 사후 비교에서 오탐 88건 감소. captures/qa-reid-001/zone-final 원본 재실행에서 오탐 226 → 196, 누락 396, ID 변경 43. 별도 고정 카메라 자료 검증은 남아 있습니다.
+- Python 600 통과 1 생략, 감지기 환경 81 통과, Node 21 통과. Tk 영역 승인 및 명령 전달 확인. UE와 LIVE는 변경하지 않았습니다.
 
 ### 2026-12-20 · Codex · branch `codex/weak-recovery` @ 9c94f11
 - 농구 리허설에서 앞뒤 동일 ID가 있는 짧은 공백에 실제 저신뢰도 검출을 복구합니다. bt/{player_recovery,rehearsal,sideline,highlight_ui}.py, tools/director_vision.py, tests/{test_player_recovery,test_jersey}.py, README.md, docs/COURT-MODEL.md, HANDOFF.md 변경. 좌표 규약 변경 없음.

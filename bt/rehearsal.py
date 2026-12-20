@@ -310,7 +310,8 @@ def analyze(args,board,labels,stage):
             stream.write(json.dumps(item)+"\n")
     if not count:
         raise ValueError("no decodable video samples")
-    report = dict(sideline=args.sideline,sideline_detections=sideline_count,
+    report = dict(source_name=args.video.name,source_bytes=args.video.stat().st_size,
+                  sideline=args.sideline,sideline_detections=sideline_count,
                   roles=args.roles,referee_detections=referee_count,zone=zone,outside_zone=excluded,court=args.court,pose=args.pose,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
                   samples_with_players=people,samples_with_ball=balls,
                   samples_with_hoop=hoops,samples_predicted=predicted,
