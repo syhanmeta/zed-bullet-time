@@ -297,6 +297,45 @@ class Panel:
                        command=select_reid,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
         tk.Checkbutton(zone_bar,text="선수 누락 복구 (실험)",variable=recover,
                        command=select_tracking,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
+        def apply_zone(coords):
+            start_zone()
+            for x,y in zip(coords[::2],coords[1::2]):
+                picker.add(x*image.width,y*image.height,image.width,image.height)
+            hint.configure(text="추천 경계 적용 · 선수 발이 잘리면 영역을 해제하거나 네 점을 다시 지정하세요.")
+
+        def detect_line():
+            from .court_line import far_line,line_zone
+            line = far_line(image)
+            if line is None:
+                hint.configure(text="목재 코트 경계가 불분명합니다. 기존 영역을 유지합니다. 필요하면 네 점을 지정하세요.")
+                return
+            coords = line_zone(line)
+            preview = tk.Toplevel(dialog,bg=DARK)
+            preview.title("Orbit Studio   /   첫 화면 경계 확인")
+            preview.transient(dialog)
+            label(preview,"고정 카메라 전용   ·   노란 점선은 추정 경계, 녹색 실선 아래가 분석 영역입니다.",10,color=INK).pack(pady=10)
+            view = tk.Canvas(preview,width=image.width,height=image.height,highlightthickness=0)
+            view.pack(padx=12)
+            view.create_image(0,0,image=canvas.photo,anchor="nw")
+            view.create_line(0,line[0]*image.height,image.width,line[1]*image.height,
+                             width=2,fill="#ffcd60",dash=(6,4))
+            view.create_line(0,coords[1]*image.height,image.width,coords[3]*image.height,
+                             width=3,fill="#74e7bb")
+            actions = frame(preview)
+            actions.pack(fill="x",padx=12,pady=12)
+
+            def close(accept=False):
+                preview.destroy()
+                dialog.grab_set()
+                if accept:
+                    apply_zone(coords)
+
+            preview.protocol("WM_DELETE_WINDOW",close)
+            preview.bind("<Escape>",lambda e:close())
+            button(actions,"취소",close,DARK,INK).pack(side="left")
+            button(actions,"분석 영역 적용",lambda:close(True),LIME,DARK).pack(side="right")
+            preview.grab_set()
+
         def suggest_zone():
             from .court_suggest import load_zone
             source = filedialog.askopenfilename(parent=dialog,
@@ -315,13 +354,13 @@ class Panel:
                     "다른 영상이나 이동 카메라에서는 선수가 잘릴 수 있습니다."%
                     round(coords[1]*100),parent=dialog):
                 return
-            start_zone()
-            for x,y in zip(coords[::2],coords[1::2]):
-                picker.add(x*image.width,y*image.height,image.width,image.height)
-            hint.configure(text="추천 경계 적용 · 선수 발이 잘리면 영역을 해제하거나 네 점을 다시 지정하세요.")
-        button(zone_bar,"영역 추천",suggest_zone,DARK,INK).pack(side="left")
-        button(zone_bar,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
-        button(zone_bar,"영역 해제",picker.clear,DARK,INK).pack(side="left")
+            apply_zone(coords)
+        line_bar = frame(dialog)
+        line_bar.pack(fill="x",padx=12,pady=(0,8))
+        button(line_bar,"첫 화면 라인 감지",detect_line,DARK,LIME).pack(side="left")
+        button(line_bar,"영역 추천",suggest_zone,DARK,INK).pack(side="left",padx=4)
+        button(line_bar,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
+        button(line_bar,"영역 해제",picker.clear,DARK,INK).pack(side="left")
         rim = []
 
         def select(e):
