@@ -96,20 +96,23 @@ def pick(app,path,index,render_default=False):
 
     def select_lens():
         nonlocal lens
-        from .lens import check
+        from .lens import resolve
         if lens is not None:
             lens = None
             lens_button.configure(text="렌즈 프로필")
             hint.configure(text="기본 핀홀 모델을 사용합니다.")
             return
-        file = filedialog.askopenfilename(parent=win,filetypes=[("Lens JSON","*.json")])
-        if file:
+        files = filedialog.askopenfilenames(parent=win,title="고정 렌즈 또는 여러 줌 프로필 선택",
+                                             filetypes=[("Lens JSON","*.json")])
+        if files:
             try:
-                obj = load(Path(file))
-                check(obj,data)
+                rows = [load(Path(f)) for f in files]
+                obj = rows[0] if len(rows)==1 else {"profiles":rows}
+                active = resolve(obj,data)
                 lens = obj
                 lens_button.configure(text="렌즈 해제")
-                hint.configure(text=f"렌즈 적용 · {Path(file).name} · RMS {lens['rms']:.2f} px")
+                kind = "보간" if "bracket" in active else "실측"
+                hint.configure(text=f"줌 {active['zoom']} · {kind} · 프로필 {len(obj.get('profiles',rows))}개")
             except (TypeError,KeyError,ValueError,OSError) as exc:
                 hint.configure(text=str(exc))
 
@@ -119,7 +122,7 @@ def pick(app,path,index,render_default=False):
             try:
                 obj = load(Path(file))
                 if isinstance(obj,dict):
-                    if lens is not None and lens!=obj.get("lens"):
+                    if lens is not None and lens!=(obj.get("zoom_set") or obj.get("lens")):
                         raise ValueError("저장된 보정과 렌즈가 다릅니다. 렌즈 해제 후 다시 불러오세요.")
                     aligned_camera(obj,data)
                     start(Path(file))

@@ -77,9 +77,12 @@ def calibrate(data,pairs,lens=None):
         raise ValueError("point outside image")
     xy = points[:,:2]
     uv = points[:,2:]
+    zoom_set = None
     if lens is not None:
-        from .lens import check,undistort,refine
-        check(lens,data)
+        from .lens import resolve,undistort,refine
+        if isinstance(lens,dict) and "profiles" in lens:
+            zoom_set = lens
+        lens = resolve(lens,data)
         uv = undistort(uv,lens)
     dz = depth[xy[:,1].astype(int),xy[:,0].astype(int)]
     if not np.all(np.isfinite(dz)&(dz>0)):
@@ -119,7 +122,7 @@ def calibrate(data,pairs,lens=None):
     error = np.linalg.norm(pred-uv[best],axis=1)
     if (z<=.1).any() or np.max(error)>2*tolerance or np.mean(error)>tolerance:
         raise ValueError("large reprojection error")
-    return dict(lens=lens,camera=asdict(cam),frame=i,reference=digest,freed=row.get("freed"),
+    return dict(lens=lens,zoom_set=zoom_set,camera=asdict(cam),frame=i,reference=digest,freed=row.get("freed"),
                 rgb_hash=hashlib.sha256(rgb.tobytes()).hexdigest(),
                 pairs=points.tolist(),world=xyz[best].tolist(),pixels=uv[best].tolist(),
                 inliers=int(best.sum()),mean_px=float(error.mean()),max_px=float(error.max()))
@@ -139,23 +142,30 @@ def aligned_camera(cal,data):
     cam = CameraInfo(**cal["camera"])
     if rgb.shape[:2]!=(cam.height,cam.width):
         raise ValueError("rear resolution changed")
-    if cal.get("lens") is not None:
-        from .lens import check
-        check(cal["lens"],data)
+    from .lens import frame_lens
+    active = frame_lens(cal,data)
     if i==cal["frame"]:
+        if active!=cal.get("lens"):
+            raise ValueError("reference lens profile changed")
         if digest!=cal["reference"] or hashlib.sha256(rgb.tobytes()).hexdigest()!=cal["rgb_hash"]:
             raise ValueError("calibration belongs to a different input")
         return cam
     ref = inputs(take.root,cal["frame"])
     aligned_camera(cal,ref)
     old,new = cal.get("freed"),row.get("freed")
-    if not old or not new or any(old[k]!=new[k] for k in ("zoom","camera_id")) or old.get("focus")!=new.get("focus"):
+    if (not old or not new or old["camera_id"]!=new["camera_id"]
+            or (not cal.get("zoom_set") and old["zoom"]!=new["zoom"])
+            or old.get("focus")!=new.get("focus")):
         raise ValueError("missing FreeD or changed zoom/focus/ID; recalibrate")
     if abs(old["roll"]-new["roll"])>.1:
         raise ValueError("mount roll changed")
     pose = cam.pose.copy()
     pose[:3,:3] = pose[:3,:3]@rotation(old).T@rotation(new)
     offset = np.asarray((cal.get("lens") or {}).get("nodal_mm",[0,0,0]),float)/1000
-    pose[:3,3] += (pose[:3,:3]-cam.pose[:3,:3])@offset
+    new_offset = np.asarray((active or {}).get("nodal_mm",[0,0,0]),float)/1000
+    pose[:3,3] += pose[:3,:3]@new_offset-cam.pose[:3,:3]@offset
+    if active:
+        cam.fx,cam.fy = active["f"]
+        cam.cx,cam.cy = active["c"]
     cam.world_from_cam = pose.tolist()
     return cam

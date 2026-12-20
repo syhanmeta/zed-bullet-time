@@ -72,7 +72,7 @@ def test_ui_validation_and_atomic_apply(tk_cleanup):
             root.update()
             assert top.winfo_reqwidth()<880
             buttons = top.winfo_children()[0].winfo_children()[-1].winfo_children()
-            return buttons
+            return buttons[-2:]
         cancel,apply = show()
         assert apply["state"]=="normal"
         rows[-1][-1].set("12")

@@ -88,3 +88,32 @@ class Receiver:
         self.stop.set()
         self.thread.join(timeout=.5)
         self.sock.close()
+
+
+def stable_pose(samples,since,now):
+    """Median of a recent stationary interval after explicit capture arming."""
+    from statistics import median
+    recent = [(t,v) for t,v in samples if max(since,now-.9)<=t<=now]
+    if len(recent)<6 or now-recent[-1][0]>.2:
+        return None
+    # Use only the last ~0.6s. A packet gap or a moving head resets stability.
+    i = len(recent)-1
+    while i and recent[-1][0]-recent[i][0]<.6:
+        i -= 1
+    recent = recent[i:]
+    if len(recent)<6 or recent[-1][0]-recent[0][0]<.6:
+        return None
+    if any(not 0<b[0]-a[0]<=.2 for a,b in zip(recent,recent[1:])):
+        return None
+    reference = recent[-1][1]
+    result = {k:reference[k] for k in ("camera_id","zoom","focus")}
+    if any(row[k]!=v for _,row in recent for k,v in result.items()):
+        return None
+    for key in ("pan","tilt","roll"):
+        values = [row[key] for _,row in recent]
+        if max(values)-min(values)>.08:
+            return None
+        result[key] = median(values)
+    if not (-168<=result["pan"]<=168 and -29<=result["tilt"]<=89 and abs(result["roll"])<=1):
+        return None
+    return result

@@ -66,7 +66,8 @@ def settings(app):
     fields["tilt_bias"] = tk.StringVar(win,str((app.canon_config or app.canon_saved or {}).get("tilt_bias",0)))
     ttk.Entry(bias,width=7,textvariable=fields["tilt_bias"]).pack(side="left",padx=4)
     readings = [[tk.StringVar(win,"") for _ in range(5)] for _ in range(4)]
-    button(bias,"실측각 보정",lambda:alignment(win,fields,readings),DARK,LIME).pack(side="right")
+    signatures = {}
+    button(bias,"실측각 보정",lambda:alignment(win,fields,readings,signatures),DARK,LIME).pack(side="right")
     label(body,"기본값은 예시입니다. 실측 후 각도 미리보기를 확인하세요.",9,color=MUTED).pack(fill="x")
     error = label(body,"",9,color="#ffaf88")
     error.pack(fill="x")
@@ -89,7 +90,9 @@ def settings(app):
     win.grab_set()
 
 
-def alignment(parent,fields,readings):
+def alignment(parent,fields,readings,signatures=None):
+    if signatures is None:
+        signatures = {}
     from .canon_alignment import fit
     win = tk.Toplevel(parent,bg=WHITE)
     win.title("Orbit Studio  /  CR-N300 실측각 보정")
@@ -103,7 +106,71 @@ def alignment(parent,fields,readings):
           9,color=MUTED).pack(anchor="w")
     table = frame(body)
     table.pack(pady=10)
-    for j,name in enumerate(("지점","X","Y","Z","실측 팬","실측 틸트","오차 전 → 후")):
+    from .freed import Receiver,stable_pose
+    import ipaddress
+    receiver = None
+    pending = None
+    timer = None
+    buttons = []
+    def release():
+        nonlocal timer,receiver,pending
+        if timer is not None:
+            win.after_cancel(timer)
+            timer = None
+        if receiver is not None:
+            receiver.close()
+            receiver = None
+        pending = None
+        for btn in buttons:
+            if btn.winfo_exists():
+                btn.configure(text="각도 받기",state="normal")
+    win.bind("<Destroy>",lambda event:release() if event.widget==win else None)
+    def poll():
+        nonlocal timer
+        timer = None
+        row,since = pending
+        now = time.monotonic()
+        sample = stable_pose(receiver.snapshot(),since,now)
+        if sample is not None:
+            ident = tuple(sample[k] for k in ("camera_id","zoom","focus"))
+            release()
+            if signatures and ident!=next(iter(signatures.values())):
+                live.configure(text="카메라 ID·줌·초점이 이전 측정과 다릅니다. 원래 값으로 복귀하세요.")
+                return
+            signatures[row] = ident
+            readings[row][3].set(f'{sample["pan"]:.4f}')
+            readings[row][4].set(f'{sample["tilt"]:.4f}')
+            live.configure(text=f"{row+1}번 저장 · ID {ident[0]} / 줌 {ident[1]} / 초점 {ident[2]}")
+            return
+        if now-since>12:
+            release()
+            live.configure(text="안정된 신호 없음 · IP, 포트, 수평, 줌·초점 고정을 확인하세요.")
+            return
+        packet = receiver.latest()
+        live.configure(text=(f'팬 {packet["pan"]:+.2f}° · 틸트 {packet["tilt"]:+.2f}° · 줌 {packet["zoom"]} · 정지 대기'
+                             if packet else "FreeD D1 수신 대기 중…"))
+        timer = win.after(80,poll)
+    def capture(index):
+        nonlocal receiver,pending
+        if pending:
+            release()
+            live.configure(text="수신 취소 · 기존 측정값 유지")
+            return
+        try:
+            host = str(ipaddress.IPv4Address(fields["host"].get().strip()))
+            port = int(fields["freed_port"].get())
+            if not 1024<=port<=65535:
+                raise ValueError
+            receiver = Receiver(host,port)
+        except (ValueError,OSError):
+            live.configure(text="CR-N300 IPv4와 FreeD UDP 포트(1024~65535), 포트 사용 여부를 확인하세요.")
+            return
+        pending = (index,time.monotonic())
+        for n,btn in enumerate(buttons):
+            btn.configure(state="normal" if n==index else "disabled")
+        buttons[index].configure(text="취소")
+        poll()
+    for j,name in enumerate(("지점","X","Y","Z","실측 팬","실측 틸트","오차 전 → 후","FreeD")):
         label(table,name,9,True).grid(row=0,column=j,padx=3)
     results = []
     for i,row in enumerate(readings,1):
@@ -113,6 +180,11 @@ def alignment(parent,fields,readings):
         cell = label(table,"—",9,width=19)
         cell.grid(row=i,column=6)
         results.append(cell)
+        btn = button(table,"각도 받기",lambda n=i-1:capture(n),DARK,LIME)
+        btn.grid(row=i,column=7,pady=2)
+        buttons.append(btn)
+    live = label(body,"대상을 중앙에 맞추고 각도 받기 · 0.6초 이상 정지 · 줌과 초점 고정",9,color=MUTED)
+    live.pack(anchor="w",pady=4)
     summary = label(body,"",10,True,LIME)
     summary.pack(anchor="w")
     status = label(body,"",9,color=MUTED)
@@ -137,18 +209,30 @@ def alignment(parent,fields,readings):
         commit.configure(state="disabled" if result["reason"] else "normal")
         return result
     def close():
+        release()
         for var,token in bindings:
             var.trace_remove("write",token)
         win.destroy()
         parent.grab_set()
     def apply():
+        if pending:
+            live.configure(text="수신이 끝난 후 반영하세요.")
+            return
         result = calculate()
         if result and not result["reason"]:
             for key in ("yaw","tilt_bias"):
                 fields[key].set(str(result[key]))
             close()
+    def reset():
+        release()
+        signatures.clear()
+        for row in readings:
+            for field in row[3:]:
+                field.set("")
+        live.configure(text="측정 각도 초기화 · 지점 좌표 유지")
     footer = frame(body)
     footer.pack(fill="x")
+    button(footer,"각도 초기화",reset,DARK,INK).pack(side="left")
     button(footer,"취소",close,DARK,INK).pack(side="left")
     commit = button(footer,"설정에 반영",apply,LIME,DARK)
     commit.pack(side="right")

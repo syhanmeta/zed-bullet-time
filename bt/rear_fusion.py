@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 from .object_layers import layer, join, subset, protect_depth, depth_stats
-from .lens import rectify
+from .lens import rectify,frame_lens
 from .rear_calibration import inputs,calibrate,aligned_camera,project
 from .rig_quality import save,load,check_prefix
 from .virtual_rig import read_source,geometry_pass,project as project_pixels
@@ -164,7 +164,7 @@ def combine(data,cal,raw,out,corrected=None):
     take,i,measured,rgb,row,_ = data
     cam = aligned_camera(cal,data)
     front = take.cameras[0]
-    rgb,valid = rectify(rgb,cal.get("lens")) if corrected is None else corrected
+    rgb,valid = rectify(rgb,frame_lens(cal,data)) if corrected is None else corrected
     front_rgb = take.read_rgb(front.id,i)
     if raw.shape!=rgb.shape[:2]:
         raise ValueError("rear depth size mismatch")
@@ -231,7 +231,7 @@ def combine(data,cal,raw,out,corrected=None):
         Image.fromarray(m.astype(np.uint8)*255).save(out/(name+".png"))
     from .rig_quality import write_mesh
     from dataclasses import asdict
-    report = dict(frame=i,cameras=1,rear_camera=asdict(cam),skew_ms=row["skew_ms"],
+    report = dict(frame=i,cameras=1,active_lens=frame_lens(cal,data),rear_camera=asdict(cam),skew_ms=row["skew_ms"],
                   freed=row.get("freed"),depth_correction=stats,front_triangles=len(base["indices"]),
                   rear_triangles=len(rear["indices"]),blocked_pixels=int(blocked.sum()),
                   shared_pixels=int(support.sum()),clipped_faces=clipped,
@@ -252,7 +252,7 @@ def register(subparsers):
     src.add_argument("--pairs",type=Path)
     src.add_argument("--calibration",type=Path)
     p.add_argument("--out",type=Path,required=True)
-    p.add_argument("--lens",type=Path,help="measured lens profile for --pairs")
+    p.add_argument("--lens",type=Path,nargs="+",help="one lens JSON or measured zoom profiles for --pairs")
     p.add_argument("--render",type=Path,help="optional UE 5.8 project for a calibrated camera arc")
     p.set_defaults(func=main)
 
@@ -265,14 +265,21 @@ def main(args):
     lens = getattr(args,"lens",None)
     if lens and not args.pairs:
         raise ValueError("--lens requires --pairs")
-    cal = calibrate(data,load(args.pairs),load(lens) if lens else None) if args.pairs else load(args.calibration)
+    profile = None
+    if lens:
+        rows = [load(path) for path in (lens if isinstance(lens,list) else [lens])]
+        profile = rows[0] if len(rows)==1 else {"profiles":rows}
+    cal = calibrate(data,load(args.pairs),profile) if args.pairs else load(args.calibration)
     cam = aligned_camera(cal,data)
     dest.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         out = Path(temp)/"result"
         out.mkdir()
         save(out/"calibration.json",cal)
-        corrected = rectify(data[3],cal.get("lens"))
+        active = frame_lens(cal,data)
+        if active is not None:
+            save(out/"active_lens.json",active)
+        corrected = rectify(data[3],active)
         raw = estimate(corrected[0],cam,out)
         np.save(out/"raw_depth_m.npy",raw)
         report = combine(data,cal,raw,out,corrected)

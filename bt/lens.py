@@ -94,3 +94,51 @@ def refine(cam,xyz,uv,profile):
             break
     cam.world_from_cam = np.linalg.inv(pose).tolist()
     return cam
+
+
+def resolve(profile,data):
+    """Select or interpolate measured anchors at the frame's raw D1 zoom."""
+    if profile is None:
+        return None
+    if not isinstance(profile,dict):
+        raise ValueError("expected lens JSON object")
+    if "profiles" not in profile:
+        check(profile,data)
+        return profile
+    rows = profile["profiles"]
+    fd = data[4].get("freed") or {}
+    def valid(z):
+        return type(z) is int and 0<=z<=0xffffff
+    if (not isinstance(rows,list) or not 2<=len(rows)<=128 or not valid(fd.get("zoom"))
+            or not valid(fd.get("focus")) or type(fd.get("camera_id")) is not int
+            or not 0<=fd["camera_id"]<=255):
+        raise ValueError("need 2..128 zoom profiles and FreeD ID, zoom and focus")
+    anchors = {}
+    for row in rows:
+        if not isinstance(row,dict) or not valid(row.get("zoom")) or row["zoom"] in anchors:
+            raise ValueError("invalid or duplicate lens zoom")
+        if type(row.get("camera_id")) is not int or not valid(row.get("focus")):
+            raise ValueError("invalid profile camera ID or focus")
+        # Validate every anchor, including those outside the active bracket.
+        check(row,(*data[:4],dict(freed=dict(fd,zoom=row["zoom"]))))
+        anchors[row["zoom"]] = row
+    z = fd["zoom"]
+    if z in anchors:
+        return anchors[z]
+    if not min(anchors)<z<max(anchors):
+        raise ValueError("zoom outside measured range")
+    low = max(k for k in anchors if k<z)
+    high = min(k for k in anchors if k>z)
+    a,b = anchors[low],anchors[high]
+    weight = (z-low)/(high-low)
+    out = dict(size=a["size"],camera_id=fd["camera_id"],zoom=z,focus=fd["focus"],
+               rms=max(a["rms"],b["rms"]),bracket=[low,high],weight=weight)
+    for key in ("f","c","coeff","nodal_mm"):
+        x,y = (np.asarray(row.get(key,[0,0,0]),float) for row in (a,b))
+        out[key] = (x+(y-x)*weight).tolist()
+    check(out,data)
+    return out
+
+
+def frame_lens(cal,data):
+    return resolve(cal.get("zoom_set") or cal.get("lens"),data)
