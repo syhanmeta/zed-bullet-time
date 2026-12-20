@@ -22,15 +22,25 @@ def emit(line):
 class AnalysisFeed:
     """CAM 01 sampler, independent of preview encoding and Tk refresh."""
     def __init__(self):
-        self.last = -1
+        self.next_sample = None
         self.frames = queue.Queue(1)
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
     def submit(self, seq, now, rgb):
-        if now-self.last >= .049 and not self.frames.full():
-            self.frames.put_nowait((seq, now, rgb))
-            self.last = now
+        # Keep a 20 Hz phase across 24/25/30/60 fps sources. Reset after
+        # stalls rather than trying to catch up with a burst of old frames.
+        if self.next_sample is not None and now+.001<self.next_sample:
+            return
+        if self.next_sample is None or now-self.next_sample>=.05:
+            self.next_sample = now
+        self.next_sample += .05
+        if self.frames.full():
+            try:
+                self.frames.get_nowait()
+            except queue.Empty:
+                pass
+        self.frames.put_nowait((seq,now,rgb))
 
     def run(self):
         while True:

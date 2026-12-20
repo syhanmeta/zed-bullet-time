@@ -66,6 +66,28 @@ class Director:
                 side="left",expand=True,fill="x")
         label(panel,"완료된 MP4 선택 후 1회 송출",9,color=MUTED).pack(fill="x")
         self.reset()
+        self.event_timer = monitor.window.after(20,self.check_events)
+        monitor.window.bind("<Destroy>",self.stop_events,add="+")
+
+    def stop_events(self,event):
+        if event.widget is self.monitor.window:
+            self.monitor.window.after_cancel(self.event_timer)
+
+    def check_events(self):
+        # Events are uncommon and have their own FIFO. Don't wait for the
+        # next 80 ms preview poll or run any model work on the Tk thread.
+        if self.packet and self.worker and hasattr(self.worker,"events"):
+            self.drain_events()
+        self.event_timer = self.monitor.window.after(20,self.check_events)
+
+    def drain_events(self):
+        while True:
+            try:
+                t,event = self.worker.events.get_nowait()
+            except Empty:
+                return
+            if t>=self.since:
+                self.suggest(event)
 
     def play(self):
         import webbrowser
@@ -196,13 +218,8 @@ class Director:
     def drain(self):
         p = self.packet
         if p and self.worker:
-            while hasattr(self.worker,"events"):
-                try:
-                    t,event = self.worker.events.get_nowait()
-                except Empty:
-                    break
-                if t>=self.since:
-                    self.suggest(event)
+            if hasattr(self.worker,"events"):
+                self.drain_events()
             while self.worker:
                 try:
                     result = self.worker.results.get_nowait()
@@ -225,8 +242,12 @@ class Director:
                 self.tracks,self.ball = tracks,ball
                 self.detected_seq = seq
                 self.updated = t
-                self.info.configure(text="사람 %d    공 %s    지연 %.0f ms"%(
-                    len(self.tracks),"감지" if self.ball else "예측" if self.observation.get("predicted") else "—",(time.monotonic()-t)*1000))
+                status = "사람 %d    공 %s    지연 %.0f ms"%(
+                    len(self.tracks),"감지" if self.ball else "예측" if self.observation.get("predicted") else "—",(time.monotonic()-t)*1000)
+                if hasattr(self.worker,"performance"):
+                    hz,p95,replaced = self.worker.performance()
+                    status += "\n분석 %.1f Hz · P95 %.0f ms · 교체 %d"%(hz,p95,replaced)
+                self.info.configure(text=status)
                 if event:
                     self.suggest(event)
 

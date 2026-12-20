@@ -5,6 +5,8 @@ from pathlib import Path
 import queue
 import subprocess
 import threading
+import time
+from collections import deque
 
 TOOLS = Path(__file__).resolve().parents[1]/"tools"
 
@@ -42,15 +44,34 @@ class Detector:
         self.events = queue.Queue(16)
         self.analyst = None
         self.closed = False
-        self.proc = worker("director_vision.py",*(["--court"] if court else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        self.lock = threading.Lock()
+        self.timings = deque(maxlen=100)
+        self.replaced = 0
+        self.proc = worker("director_vision.py","--live",*(["--court"] if court else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         threading.Thread(target=self.run,daemon=True).start()
 
     def submit(self,packet):
-        if not self.closed and not self.pending.full():
-            try:
-                self.pending.put_nowait((packet["seq"],packet["clock"],packet["views"][0]["image"],self.analyst))
-            except queue.Full:
-                pass
+        with self.lock:
+            if self.closed:
+                return
+            work = packet["seq"],packet["clock"],packet["views"][0]["image"],self.analyst
+            if self.pending.full():
+                try:
+                    self.pending.get_nowait()
+                    self.replaced += 1
+                except queue.Empty:
+                    pass
+            self.pending.put_nowait(work)
+
+    def performance(self):
+        with self.lock:
+            samples = list(self.timings)
+            replaced = self.replaced
+        if len(samples)<2:
+            return 0.,0.,replaced
+        elapsed = samples[-1][0]-samples[0][0]
+        delays = sorted(d for _,d in samples)
+        return (len(samples)-1)/max(elapsed,.001),delays[(95*len(delays)-1)//100],replaced
 
     def run(self):
         from .court import Confirmation
@@ -76,6 +97,9 @@ class Detector:
                     if event:
                         self.publish((clock,event),self.events)
                     row = (tracks,ball,None,observation) if observation else (tracks,ball,None)
+                finished = time.monotonic()
+                with self.lock:
+                    self.timings.append((finished,max(0.,finished-clock)*1000))
                 self.publish((seq,clock,row))
         except (OSError,ValueError):
             if not self.closed:
@@ -99,10 +123,11 @@ class Detector:
         target.put_nowait(result)
 
     def close(self):
-        self.closed = True
-        try:
-            self.pending.put_nowait(None)
-        except queue.Full:
-            pass
+        with self.lock:
+            self.closed = True
+            try:
+                self.pending.put_nowait(None)
+            except queue.Full:
+                pass
         if self.proc.poll() is None:
             self.proc.terminate()

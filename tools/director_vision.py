@@ -62,6 +62,9 @@ def main():
         raise FileNotFoundError("missing local weights: "+str(checkpoint))
     factory = detection.keypointrcnn_resnet50_fpn if pose else detection.ssdlite320_mobilenet_v3_large
     model = factory(weights=weights).eval()
+    if "--live" in sys.argv and not pose:
+        from live_ssd import enable
+        enable(model)
     prepare = weights.transforms()
     finder = None
     if "--court" in sys.argv:
