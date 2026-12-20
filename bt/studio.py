@@ -460,15 +460,44 @@ class Studio:
         label(panel,"촬영 설정",14,True).pack(fill="x")
         label(panel,"ZED 해상도",9,color=MUTED).pack(fill="x",pady=(8,2))
         ttk.Combobox(panel,textvariable=a.resolution,values=("VGA","HD720","HD1080","HD2K"),state="readonly").pack(fill="x")
-        def copy_receiver():
+        def copy_receiver(camera=False):
             path = Path(__file__).resolve().parents[1]/"unreal/orbit_live.py"
             win.clipboard_clear()
-            win.clipboard_append('py "'+path.as_posix()+'"')
-            a.status.set("UE 출력 로그의 콘솔에 붙여넣으세요. 다시 실행하면 연결을 종료합니다.")
+            win.clipboard_append('py "'+path.as_posix()+'"'+(" --camera" if camera else ""))
+            a.status.set("UE 출력 로그에서 실행하세요. 임시 카메라를 만들고 종료 시 제거합니다." if camera else "UE 출력 로그의 콘솔에 붙여넣으세요. 다시 실행하면 연결을 종료합니다.")
         row = frame(panel)
         row.pack(fill="x",pady=4)
         tk.Checkbutton(row,text="LIVE · UE 5.8 동기 영상 전송",variable=a.ue_preview,bg=WHITE,fg=INK,selectcolor=DARK).pack(side="left")
         button(row,"UE 수신 명령 복사",copy_receiver,DARK,LIME).pack(side="right")
+        lensrow = frame(panel)
+        lensrow.pack(fill="x",pady=2)
+        def lens_caption():
+            count = len(getattr(a,"ue_lens_paths",()))
+            lensbtn.configure(text=f"UE 렌즈 {count}개 해제" if count else "UE 후면 렌즈 JSON")
+            camera_btn.configure(state="normal" if count else "disabled")
+        def choose_lens():
+            if getattr(a,"ue_lens_paths",None):
+                a.ue_lens_paths = ()
+            else:
+                from .ue_lens import load_profiles
+                from tkinter import filedialog, messagebox
+                paths = filedialog.askopenfilenames(parent=win,filetypes=[("Lens JSON","*.json")])
+                if not paths:
+                    return
+                try:
+                    load_profiles(paths)
+                    if sum(len(x) for x in paths)>4500:
+                        raise ValueError("paths")
+                except (OSError,ValueError,TypeError,IndexError,KeyError,OverflowError):
+                    messagebox.showerror("UE 렌즈","해상도·ID·줌·초점과 파일 경로 길이를 확인하세요.",parent=win)
+                    return
+                a.ue_lens_paths = tuple(paths)
+            lens_caption()
+        lensbtn = button(lensrow,"",choose_lens,DARK,INK,9,4)
+        lensbtn.pack(side="left")
+        camera_btn = button(lensrow,"임시 카메라 수신 명령 복사",lambda:copy_receiver(True),DARK,LIME,9,4)
+        camera_btn.pack(side="right")
+        lens_caption()
         tk.Checkbutton(panel,text="LIVE · 관절 추적 360° (BODY_18)",variable=a.track_body,bg=WHITE,fg=INK,selectcolor=DARK).pack(anchor="w")
         label(panel,"리그 캘리브레이션 (ZED360 JSON)",9,color=MUTED).pack(fill="x")
         row=frame(panel)

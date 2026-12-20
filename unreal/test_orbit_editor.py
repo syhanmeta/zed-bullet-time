@@ -25,7 +25,14 @@ def measure(dt):
                      "pose_lost" if not obj.meta.get("freed") else "recovered" if resumed else "paired")
             pixels = [unreal.RenderingLibrary.read_render_target_pixel(obj.world,x,320,180) for x in obj.targets]
             left = unreal.RenderingLibrary.read_render_target_pixel(obj.world,obj.targets[0],20,180)
-            results.append(dict(obj.meta,stage=stage,left_red=left.r,pixels=[[p.r,p.g,p.b] for p in pixels],elapsed=time.monotonic()-start))
+            actual = None
+            if obj.meta.get("camera_updated"):
+                actor = obj.camera.actor
+                pos = actor.get_actor_location()
+                rot = actor.get_actor_rotation()
+                fov = actor.get_component_by_class(unreal.CameraComponent).get_editor_property("field_of_view")
+                actual = [pos.x,pos.y,pos.z,rot.yaw,rot.pitch,rot.roll,fov]
+            results.append(dict(obj.meta,actual=actual,stage=stage,left_red=left.r,pixels=[[p.r,p.g,p.b] for p in pixels],elapsed=time.monotonic()-start))
         done = sum(r["stage"]=="recovered" for r in results)>=5 if dropout else len(results)>=30
         if not done and not obj.stop.is_set() and time.monotonic()-start<18:
             return

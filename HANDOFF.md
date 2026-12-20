@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- UE 후면 렌즈 JSON을 선택한 뒤 임시 카메라 수신 명령으로 FreeD 기반 UE 카메라를 확인할 수 있습니다. 실제 광학 오차 및 축 부호는 현장 검증 대상입니다.
+
 - UE 5.8 로컬 수신기가 ORA1 응답을 반환합니다. LIVE DIRECTOR에서 텍스처 그리기 지연과 후면·FreeD 연결 상태를 확인합니다.
 
 - CR-N300 오프라인 점검에 시차 시험, LIVE DIRECTOR에 영상 시차 측정을 추가했습니다. 공통 표시등으로 3회 반복하고 다음 LIVE에서 실제 동작을 검증하세요.
@@ -172,6 +174,10 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/optical-sync · 임시 UE 후면 카메라
+- bt/ue_lens.py에서 주점과 왜곡을 보정한 중심 투영 및 광학 오프셋을 계산합니다. unreal/orbit_live.py의 --camera 옵션은 별도 transient CameraActor만 관리합니다.
+- UE 5.8 격리 시험 UEQ4 정적 30건, UEQ5 장애 복구 67건, UEQ6 움직이는 줌 7단계 30건에서 텍스처와 자세를 검증했습니다. 시험용 합성 데이터입니다. 관련 Python 테스트 13개 통과.
 
 ### Codex · codex/optical-sync · UE 텍스처 응답 및 단절 복구
 - UE 5.8 격리 프로젝트에서 4:3 정면과 16:9 후면 픽셀·FreeD 30쌍, 30응답. 2차 실행 전체 P95 167.605ms, 중간 시퀀스 5개 누락. 장애 시험 67건에서 5단계 확인. UE 시작 중 플러그인 실행 전 LogAutomationTest Condition failed 15건은 별도 원인 미확인. Python 445개, Node 21개 통과.

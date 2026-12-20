@@ -18,8 +18,17 @@ class LiveFeed:
         self.bridge = None
         if os.environ.pop("BT_UE_PREVIEW","")=="1":
             from .ue_live import Bridge
+            projection = None
+            self.lens_error = False
+            if hybrid and hybrid.cfg.get("ue_lens_paths"):
+                from .ue_lens import Projection,load_profiles
+                try:
+                    projection = Projection(load_profiles(hybrid.cfg["ue_lens_paths"]))
+                except (OSError,ValueError,TypeError,IndexError,KeyError,OverflowError):
+                    self.lens_error = True
+                    print("UE lens unavailable: check profile",flush=True)
             try:
-                self.bridge = Bridge(hybrid)
+                self.bridge = Bridge(hybrid,projection=projection)
             except OSError as exc:
                 print("UE preview unavailable:",exc,flush=True)
         self.recent = deque(maxlen=60)
@@ -77,6 +86,7 @@ class LiveFeed:
                     record["ue_connected"] = self.bridge.connected
                     if self.bridge.connected:
                         record["ue_receipt"] = self.bridge.receipts.status(time.monotonic())
+                        record["ue_lens_state"] = "lens_mismatch" if self.lens_error else self.bridge.lens_state
                 previous = (pushed, now, tick.ts_ms)
                 print("@live " + json.dumps(record), flush=True)
             except Exception as exc:
@@ -198,6 +208,12 @@ class Monitor:
                     if self.app.canon_config.get("freed_port"):
                         message += "    FreeD "+("확인" if receipt["freed"] else "누락")
                         healthy = healthy and receipt["freed"]
+            if packet.get("ue_lens_state") and state=="drawn":
+                lens = packet["ue_lens_state"]
+                status = {"no_pose":"각도 대기","lens_mismatch":"렌즈 불일치","no_rear":"후면 대기",
+                          "pose_range":"각도 범위 확인","ready":"카메라 적용" if receipt.get("camera") else "영상 보정"}[lens]
+                message += "    /    "+status
+                healthy = healthy and lens=="ready"
             self.ue_status.configure(text=message,fg=LIME if healthy else "#ff966f")
         self.header.configure(text="LIVE    %d CAM    /    %s    /    %.1f fps    /    버퍼 %d / %d" %
                               (count, sync, packet["fps"], packet["filled"], packet["capacity"]),

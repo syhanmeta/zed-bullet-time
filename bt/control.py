@@ -269,7 +269,10 @@ class Console:
         if replay and self.ue_preview.get():
             env["BT_UE_PREVIEW"] = "1"
         if replay and self.canon_config:
-            env["BT_HYBRID_SESSION"] = json.dumps(self.canon_config)
+            config = dict(self.canon_config)
+            if self.ue_preview.get() and getattr(self,"ue_lens_paths",None):
+                config["ue_lens_paths"] = self.ue_lens_paths
+            env["BT_HYBRID_SESSION"] = json.dumps(config)
         if args[0]=="highlight":
             env["BT_DIRECTOR_POOL"] = str(self.pool)
         try:

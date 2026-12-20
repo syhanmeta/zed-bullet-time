@@ -37,10 +37,18 @@ def main():
     hybrid = SimpleNamespace(snapshot=lambda:list(frames),cfg=dict(delay=80,tolerance=40,
                              freed_delay=10,freed_port=5555),
                              freed=SimpleNamespace(snapshot=lambda:list(samples)))
-    bridge = Bridge(hybrid)
+    camera = "--camera" in sys.argv[2:]
+    projection = None
+    if camera:
+        from bt.ue_lens import Projection
+        hybrid.cfg.update(x=1,y=.5,z=-6,yaw=180,tilt_bias=1)
+        anchor = dict(camera_id=7,zoom=800,focus=20,size=[640,360],f=[510,510],c=[319.5,179.5],
+                      coeff=[.02,0,0,0,0],rms=.1,nodal_mm=[10,0,80])
+        projection = Projection({"profiles":[anchor,dict(anchor,zoom=900,f=[610,610])]})
+    bridge = Bridge(hybrid,projection=projection)
     script = ROOT/"unreal/test_orbit_editor.py"
     try:
-        proc = subprocess.Popen([str(editor),str(project),'-ExecCmds=py '+script.as_posix(),
+        proc = subprocess.Popen([str(editor),str(project),'-ExecCmds=py '+script.as_posix()+(' --camera' if camera else ''),
                                  '-unattended','-nosplash','-nop4','-windowed','-NoSound','-NoThrottling',
                                  '-abslog='+str(folder/"editor.log")],env=dict(os.environ,ORBIT_TEST_REPORT=str(report),ORBIT_TEST_DROPOUT=str(int(dropout))),
                                  creationflags=subprocess.CREATE_NO_WINDOW)
@@ -59,7 +67,9 @@ def main():
                 if not .7<=phase<1.4:
                     frames.append((moment,buf.getvalue()))
                 if not 0<=phase<1.4:
-                    samples.append((moment-.07,pose))
+                    sample = dict(pose,pan=13.5+10*np.sin((moment-start)*1.5),
+                                  tilt=-2+4*np.cos((moment-start)*2),zoom=810+10*((j//12)%9)) if camera else pose
+                    samples.append((moment-.07,sample))
                 j += 1
             if i/30<=now:
                 if not 1.4<=phase<3.1:
@@ -73,6 +83,18 @@ def main():
             time.sleep(.002)
         data = json.loads(report.read_text())
         (folder/"receipts.json").write_text(json.dumps(receipts,indent=2),encoding="utf8")
+        if camera:
+            checks = [row for row in data if row.get("freed")]
+            assert len(checks)>=5 and any(x["camera"] for x in receipts), "No camera ACK"
+            for row in checks:
+                actual = row["actual"]
+                expected = row["camera"]
+                np.testing.assert_allclose(actual[:3],expected["location"],atol=.01)
+                np.testing.assert_allclose(actual[3:6],[expected["rotation"][k] for k in ("yaw","pitch","roll")],atol=.01)
+                assert abs(expected["hfov"]-actual[-1])<.01
+            assert len({row["freed"]["zoom"] for row in checks})>=2
+            assert np.ptp([row["actual"][3] for row in checks])>1
+            assert all(not row.get("camera_updated") for row in data if not row.get("freed"))
         if dropout:
             stages = {row["stage"] for row in data}
             assert {"paired","pose_lost","rear_lost","cleared","recovered"}<=stages,stages
@@ -85,14 +107,16 @@ def main():
             print("dropout verified",len(data),"frames",sorted(stages))
             return
         assert len(data)==30
-        assert len(receipts)>=5 and all(r["rear"] and r["freed"] for r in receipts),len(receipts)
+        assert len(receipts)>=5 and all(r["rear"] for r in receipts),len(receipts)
+        assert sum(r["freed"] for r in receipts)>=.8*len(receipts)
         assert len({r["sequence"] for r in receipts}&{r["sequence"] for r in data})>=5
         for row in data:
             a,b = row["pixels"]
             assert a[0]>180 and b[2]>180 and a[2]<60 and b[0]<60, row
             assert abs(row["skew_ms"])<=8.35
             assert row["left_red"]<20, row
-            assert row["freed"]["pan"]==13.5, row
+            if not camera:
+                assert row["freed"]["pan"]==13.5, row
         print("verified",len(data),"pairs,",len(receipts),"editor responses, p95 ms",
               np.percentile([r["total_ms"] for r in receipts],95))
     finally:

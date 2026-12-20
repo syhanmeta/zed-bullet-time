@@ -33,9 +33,11 @@ def preview(image):
     return buf.getvalue()
 
 
-def packet(sequence,stamp,front,hybrid):
+def packet(sequence,stamp,front,hybrid,projection=None,metadata=None):
     rear = b""
     info = dict(sequence=sequence,monotonic=stamp,skew_ms=None,freed=None,ack_version=1)
+    if projection:
+        info["lens_state"] = "no_rear"
     if hybrid:
         frames = hybrid.snapshot()
         cfg = hybrid.cfg
@@ -44,19 +46,25 @@ def packet(sequence,stamp,front,hybrid):
         info.update(skew_ms=error,window_ms=window)
         if j is not None:
             when,jpg = frames[j]
-            with Image.open(io.BytesIO(jpg)) as image:
-                rear = preview(image)
             info["rear_stamp"] = when
             if hybrid.freed:
                 samples = hybrid.freed.snapshot()
                 t = when+(cfg.get("freed_delay",0)-cfg["delay"])/1000
                 info["freed"] = sample_at(samples,[s[0] for s in samples],t)
+            with Image.open(io.BytesIO(jpg)) as image:
+                if projection:
+                    image,info["camera"],info["lens_state"] = projection.apply(image,info["freed"],cfg)
+                rear = preview(image)
+    if metadata is not None:
+        metadata.update(info)
     data = json.dumps(info,allow_nan=False).encode()
     return struct.pack("!4sIII",b"ORB1",len(data),len(front),len(rear))+data+front+rear
 
 
 class Bridge:
-    def __init__(self,hybrid=None,port=19858):
+    def __init__(self,hybrid=None,port=19858,projection=None):
+        self.projection = projection
+        self.lens_state = None
         self.hybrid = hybrid
         self.delay = lookahead(hybrid.cfg) if hybrid else 0
         self.server = socket.socket()
@@ -107,7 +115,9 @@ class Bridge:
                         while waiting and waiting[0][1]+self.delay<=now:
                             ready = waiting.popleft()
                         if ready and now-ready[1]<self.delay+.5:
-                            data = packet(*ready,self.hybrid)
+                            meta = {}
+                            data = packet(*ready,self.hybrid,self.projection,meta)
+                            self.lens_state = meta.get("lens_state")
                             self.receipts.record(ready[0],ready[1],time.monotonic())
                             client.sendall(data)
                         elif not self.pending:

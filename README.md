@@ -220,6 +220,19 @@ python -m bt object-layers --take $p --mesh "$p/quality01/best.glb" --plane 408 
 
 참고 자료는 [Stereolabs 영상 시각](https://docs.stereolabs.com/docs/development/zed-sdk/modules/sensors/time-synchronization), [Epic Timed Data Monitor](https://dev.epicgames.com/documentation/unreal-engine/timed-data-monitor-in-unreal-engine), [광학 신호를 이용한 동기 평가 연구](https://pmc.ncbi.nlm.nih.gov/articles/PMC8473271/)입니다. 여기서 구현한 밝기 전환 추정기는 별도 구현입니다.
 
+### FreeD 기반 임시 UE 후면 카메라
+
+1. 실제 카메라 회전축의 XYZ, 팬 0° 방향, 틸트 보정을 입력하고 CR-N300의 영상·FreeD 수신을 확인합니다. **촬영 · 출력 설정 → LIVE · UE 5.8 동기 영상 전송**을 켜세요.
+2. **UE 후면 렌즈 JSON**에서 체커보드 보정 파일 한 개 또는 동일 해상도·ID·초점의 여러 줌 파일을 선택합니다. 앱 실행 중에만 유지되며 다음 LIVE부터 사용합니다. 해제하려면 같은 버튼을 누릅니다.
+3. **임시 카메라 수신 명령 복사**를 선택한 뒤 UE 5.8 출력 로그 콘솔에서 실행합니다. 기존 수신기가 실행 중이면 먼저 같은 명령으로 종료하고 다시 실행하세요. 일반 수신 명령은 카메라를 만들지 않습니다. 레벨을 바꾸기 전에 수신기를 종료하세요.
+4. 보정값이 맞으면 앱에서 후면 영상을 왜곡 보정하고 광축 중심 16:9로 잘라 전송합니다. 줌·해상도별 보정 렌즈로 수평 화각을 계산하고 측정한 로컬 광학 중심 오프셋을 회전축에 반영합니다. 에디터의 `Orbit Preview - CR-N300` 임시 CameraActor에 위치·회전·화각이 적용됩니다. 기존 레벨 카메라를 교체하거나 실제 모터를 움직이지 않습니다.
+
+프로필의 측정 줌 범위를 넘거나 해상도·초점·ID가 다르거나 FreeD가 없으면 후면 영상은 원래 비율로 유지합니다. 이때 가상 카메라는 마지막 자세에서 갱신을 멈춥니다. `builtins.orbit_live.meta.get("camera_updated", False)`를 확인하세요. 전체 입력 중단 0.75초 후 또는 수신 종료 시 임시 액터를 제거합니다. 정립 설치 기준이며 롤이 ±1°를 넘으면 보류합니다.
+
+[UE 5.8 임시 액터 API](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/EditorActorSubsystem?application_version=5.8)와 [렌즈 캘리브레이션 개요](https://dev.epicgames.com/documentation/unreal-engine/camera-lens-calibration-overview?lang=en-US)를 참고했습니다. 이 기능은 에디터 미리보기용입니다. UE Lens File 자산을 자동 생성하거나 브로드캐스트용 실시간 출력을 보증하지 않습니다.
+
+실제 에디터 시험은 `python tools/test_ue_sync.py captures/ue-lens --camera`로 실행하며 `--dropout`을 추가하면 단절·복구도 확인합니다. 합성 렌즈, 모의 D1, 색상 테스트 패턴을 사용합니다.
+
 ### UE 5.8 텍스처 상태 확인
 
 기존 동기 영상 전송을 켜고 최신 `unreal/orbit_live.py` 수신기를 실행하면 LIVE DIRECTOR가 소켓 연결과 UE 텍스처 그리기 응답을 따로 표시합니다. 응답은 UE 에디터에서 캔버스 그리기 호출을 마친 시점에 보냅니다. 전체 시간은 정면 미디어 시각부터 PC가 응답을 받을 때까지로 매칭 대기 시간을 포함합니다. 전송 후 시간은 소켓으로 보낸 뒤부터 응답까지입니다. 둘 다 디스플레이 발광까지 걸린 시간은 아닙니다.

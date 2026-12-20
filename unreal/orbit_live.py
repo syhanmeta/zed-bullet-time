@@ -1,6 +1,8 @@
 """Run via 'py .../orbit_live.py' in UE 5.8 Editor. Run again to disconnect."""
 import builtins
 import json
+import math
+import sys
 import select
 import socket
 import struct
@@ -28,8 +30,55 @@ def receive(sock):
     return json.loads(read_exact(sock,m)),read_exact(sock,a),read_exact(sock,b)
 
 
-class Orbit:
+class PreviewCamera:
+    """Only owns a transient actor created in this session, never an existing camera."""
     def __init__(self):
+        self.actor = None
+        self.valid = False
+        self.failed = False
+
+    def release(self):
+        self.valid = False
+        actor,self.actor = self.actor,None
+        if actor and unreal.SystemLibrary.is_valid(actor):
+            unreal.get_editor_subsystem(unreal.EditorActorSubsystem).destroy_actor(actor)
+
+    def draw(self, pose):
+        self.valid = False
+        if not pose or self.failed:
+            return
+        try:
+            xyz = pose["location"]
+            r = pose["rotation"]
+            fov = pose["hfov"]
+            if (len(xyz)!=3 or not all(math.isfinite(v) and abs(v)<200000 for v in xyz)
+                    or not all(math.isfinite(r[k]) for k in ("pitch","yaw","roll"))
+                    or not 1<=fov<=150):
+                return
+            loc = unreal.Vector(*xyz)
+            rot = unreal.Rotator(pitch=r["pitch"],yaw=r["yaw"],roll=r["roll"])
+            if not self.actor or not unreal.SystemLibrary.is_valid(self.actor):
+                actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+                selection = actors.get_selected_level_actors()
+                try:
+                    self.actor = actors.spawn_actor_from_class(unreal.CameraActor,loc,rot,transient=True)
+                    self.actor.set_actor_label("Orbit Preview - CR-N300",mark_dirty=False)
+                finally:
+                    actors.set_selected_level_actors(selection)
+            self.actor.set_actor_location_and_rotation(loc,rot,False,True)
+            component = self.actor.get_component_by_class(unreal.CameraComponent)
+            component.set_field_of_view(fov)
+            component.set_aspect_ratio(16/9)
+            component.set_editor_property("constrain_aspect_ratio",True)
+            self.valid = True
+        except Exception as exc:
+            self.failed = True
+            unreal.log_warning("Orbit preview camera disabled: "+repr(exc))
+
+
+class Orbit:
+    def __init__(self, camera=False):
+        self.camera = PreviewCamera() if camera else None
         self.queue = deque(maxlen=1)
         self.receipts = deque(maxlen=32)
         self.session = 0
@@ -62,6 +111,8 @@ class Orbit:
                 self.stop.wait(.5)
 
     def clear(self):
+        if self.camera:
+            self.camera.release()
         for target in self.targets:
             unreal.RenderingLibrary.clear_render_target2d(self.world,target)
         self.meta = {}
@@ -74,6 +125,8 @@ class Orbit:
             if world is None:
                 return
             if world!=self.world:
+                if self.camera:
+                    self.camera.release()
                 self.world = world
                 self.targets = []
                 self.meta = {}
@@ -101,11 +154,15 @@ class Orbit:
                                         unreal.BlendMode.BLEND_OPAQUE,0,unreal.Vector2D(0,0))
                 finally:
                     lib.end_draw_canvas_to_render_target(world,ctx)
-            self.meta = dict(meta,matched=bool(rear))
+            if self.camera:
+                self.camera.draw(meta.get("camera") if rear and meta.get("freed") else None)
+            self.meta = dict(meta,matched=bool(rear),camera_updated=bool(self.camera and self.camera.valid))
             self.last = time.monotonic()
             self.count += 1
             if meta.get("ack_version")==1:
                 flags = (1 if rear else 0) | (2 if rear and meta.get("freed") else 0)
+                if self.meta["camera_updated"]:
+                    flags |= 4
                 self.receipts.append((session,struct.pack("!4sQB",b"ORA1",meta["sequence"],flags)))
             if self.count==1:
                 unreal.log("Orbit Studio received live video")
@@ -128,5 +185,5 @@ if getattr(builtins,"orbit_live",None) and not builtins.orbit_live.stop.is_set()
     builtins.orbit_live.close()
     unreal.log("Orbit Studio disconnected")
 else:
-    builtins.orbit_live = Orbit()
+    builtins.orbit_live = Orbit("--camera" in sys.argv)
     unreal.log("Orbit Studio waiting on localhost 19858")
