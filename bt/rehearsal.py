@@ -68,7 +68,7 @@ def enrich(event, levels):
             event["importance"] = min(100,event["importance"]+5)
 
 
-def detect(video, hz, board=None, court=False, rim=None, pose=False):
+def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False):
     from .court import Confirmation
     if court:
         from .director_worker import court_weights
@@ -79,6 +79,11 @@ def detect(video, hz, board=None, court=False, rim=None, pose=False):
     args = FF+["-i",str(video),"-an","-vf",f"fps={hz}:start_time=0,scale=640:-2",
                "-f","image2pipe","-vcodec","ppm","pipe:1"]
     flags = ["--court","--pose"] if pose else ["--court"] if court else []
+    if roles:
+        from .director_worker import role_weights
+        if not role_weights().is_file():
+            raise ValueError("Set BT_ROLE_WEIGHTS to the local roles.npz classifier")
+        flags.append("--roles")
     with worker("director_vision.py",*flags,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as model:
         try:
             with subprocess.Popen(args,stdout=subprocess.PIPE) as proc:
@@ -134,6 +139,8 @@ def run(args):
         polygon(args.zone)
         if not args.court:
             raise ValueError("--zone requires --court")
+    if args.roles and not args.court:
+        raise ValueError("--roles requires --court")
     if args.pose and not args.court:
         raise ValueError("--pose requires --court")
     if args.court and args.sport!="basketball":
@@ -158,7 +165,7 @@ def run(args):
 def analyze(args,board,labels,stage):
     from .court_zone import inside,polygon
     zone = polygon(args.zone) if getattr(args,"zone",None) else None
-    excluded = 0
+    excluded = referee_count = 0
     analyst = Analyst(args.sport,args.rim,motion=args.pose,sample_period=1/args.hz)
     started = time.monotonic()
     levels = audio_levels(args.video) if args.audio else []
@@ -167,10 +174,19 @@ def analyze(args,board,labels,stage):
     hoops = predicted = 0
     pending = []
     from .court import restore_gaps
+    options = [args.video,args.hz,board,args.court,args.rim,args.pose]
+    if args.roles:
+        options.append(True)
     with ((stage/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
-        for count,row in enumerate(detect(args.video,args.hz,board,args.court,args.rim,args.pose),1):
+        for count,row in enumerate(detect(*options),1):
             now = (count-1)/args.hz
             obs = row.pop("court",None)
+            if args.roles:
+                scores = obs.pop("referee_scores",None) if obs else None
+                if not isinstance(scores,list) or len(scores)!=len(row["players"]) or any(
+                        s is not None and (type(s) not in (int,float) or not 0<=s<=1) for s in scores):
+                    raise ValueError("invalid referee scores")
+                role_by_box = {id(b):s for b,s in zip(row["players"],scores)}
             if args.pose and (not obs or "poses" not in obs):
                 raise ValueError("missing pose measurements")
             if obs:
@@ -194,6 +210,12 @@ def analyze(args,board,labels,stage):
                 excluded += dropped
                 if obs:
                     obs["outside_zone"] = dropped
+            if args.roles:
+                refs = [dict(box=b,score=role_by_box[id(b)]) for b in row["players"]
+                        if (role_by_box[id(b)] or 0)>=.9]
+                row["players"] = [b for b in row["players"] if (role_by_box[id(b)] or 0)<.9]
+                obs["referees"] = refs
+                referee_count += len(refs)
             tracks,_,event = analyst.update(count,now,**row)
             if obs:
                 for ident,box in tracks:
@@ -203,6 +225,8 @@ def analyze(args,board,labels,stage):
                                       for _,b in tracks)==1}
                     obs["players"].append(dict(id=ident,box=box,joints=joints,
                                                keypoints=by_box.get(id(box),{})))
+                    if args.roles:
+                        obs["players"][-1]["referee_score"] = role_by_box[id(box)]
                 predicted += bool(obs["predicted"])
                 hoops += bool(obs["hoop"])
                 pending.append(dict(sample=count,time=now,**obs))
@@ -225,7 +249,7 @@ def analyze(args,board,labels,stage):
             stream.write(json.dumps(item)+"\n")
     if not count:
         raise ValueError("no decodable video samples")
-    report = dict(zone=zone,outside_zone=excluded,court=args.court,pose=args.pose,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
+    report = dict(roles=args.roles,referee_detections=referee_count,zone=zone,outside_zone=excluded,court=args.court,pose=args.pose,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
                   samples_with_players=people,samples_with_ball=balls,
                   samples_with_hoop=hoops,samples_predicted=predicted,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
@@ -258,6 +282,7 @@ def register(sub):
     p.add_argument("--labels",type=Path)
     p.add_argument("--court",action="store_true",help="Experimental basketball crops and ball and hoop detection")
     p.add_argument("--zone",type=float,nargs=8,metavar="N",help="Four normalized court corners in perimeter order")
+    p.add_argument("--roles",action="store_true",help="Exclude high-confidence referees with --court")
     p.add_argument("--pose",action="store_true",help="Use cached Keypoint R-CNN with --court")
     p.add_argument("--clips",action="store_true")
     p.add_argument("--audio",action="store_true")

@@ -111,6 +111,8 @@ def court_measurement(now,row,tracker):
     board = row.pop("backboard",None)
     obs["backboard"] = board if hoop else None
     obs["joints"] = row.pop("joints",{})
+    if "referee_scores" in row:
+        obs["referee_scores"] = row.pop("referee_scores")
     if "poses" in row:
         obs["poses"] = row.pop("poses")
     if obs["predicted"]:

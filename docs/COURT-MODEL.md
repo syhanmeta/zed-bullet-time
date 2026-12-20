@@ -9,7 +9,7 @@ python -m bt rehearse --video game.mp4 --court --pose --hz 10 --zone 0.46 0.285 
 python tools/qa_player_ids.py captures/zone01/tracks.jsonl truth.jsonl
 ```
 
---zone 값은 예시이며 각 점의 x와 y를 화면 너비와 높이로 나눈 값입니다. 인물 검출 상자의 하단 중앙이 영역 밖이면 ID 배정과 이벤트 판정 전에 제외합니다. 경계에 있는 선수의 점프가 잘리지 않도록 약간의 여유를 둡니다. 심판도 코트 안에 있으면 남습니다. tracks.jsonl의 outside_zone은 프레임별 제외 검출 수이고 report.json은 그 합계입니다. 중복과 작은 상자가 포함되므로 고유 관중 수가 아닙니다. --pose에서는 선수별 예상 위치와 크기를 바탕으로 모든 상자의 일대일 대응을 함께 계산합니다.
+--zone 값은 예시이며 각 점의 x와 y를 화면 너비와 높이로 나눈 값입니다. 인물 검출 상자의 하단 중앙이 영역 밖이면 ID 배정과 이벤트 판정 전에 제외합니다. 경계에 있는 선수의 점프가 잘리지 않도록 약간의 여유를 둡니다. 영역만 지정하면 코트 안의 심판은 남습니다. tracks.jsonl의 outside_zone은 프레임별 제외 검출 수이고 report.json은 그 합계입니다. 중복과 작은 상자가 포함되므로 고유 관중 수가 아닙니다. --pose에서는 선수별 예상 위치와 크기를 바탕으로 모든 상자의 일대일 대응을 함께 계산합니다.
 
 정답 파일은 분석과 같은 Hz의 1부터 시작하는 sample 번호와 같은 선수에 대한 고정 id, 정규화된 [left,top,right,bottom]을 씁니다. 표본 번호가 증가하는 순서로 기록합니다. 지정한 표본에서는 평가할 모든 선수를 표시합니다. 미기록 표본은 평가에서 제외합니다.
 
@@ -34,7 +34,7 @@ python -m bt rehearse --video game.mp4 --court --pose --hz 10 --out captures/pos
 
 --pose를 선택하면 사람 검출기가 전체 화면 Keypoint R-CNN으로 바뀝니다. 공과 골대에는 기존 CourtNet을 사용합니다. tracks.jsonl의 players[].keypoints에는 최대 17개 관절을 이름별 [정규화 x, 정규화 y, 모델 원점수]로 기록합니다. 사람 점수 0.8 이상, 관절 원점수 2 이상을 채택합니다. 원점수는 확률이 아닙니다. 수동 광류 점은 joints에 따로 기록합니다.
 
-가림 시 마지막 두 관측에서 최대 0.3초 동안 수평 이동을 추정해 ID를 연결합니다. 관측 간격이 0.5초 이상이면 새 ID를 발급합니다. 단, 2Hz에서 연속한 두 표본은 0.5초 간격이어도 연결을 시도합니다. 코트 안의 관중·심판 분류와 장기 재식별은 없습니다. LIVE에는 적용하지 않습니다. 프레임 단위로 추론하므로 GPU 메모리는 영상 길이에 비례해 늘지 않습니다. 동시 렌더링 시 최대 점유량은 미측정입니다.
+가림 시 마지막 두 관측에서 최대 0.3초 동안 수평 이동을 추정해 ID를 연결합니다. 관측 간격이 0.5초 이상이면 새 ID를 발급합니다. 단, 2Hz에서 연속한 두 표본은 0.5초 간격이어도 연결을 시도합니다. 관중 전용 분류와 장기 재식별은 없습니다. LIVE에는 적용하지 않습니다. 프레임 단위로 추론하므로 GPU 메모리는 영상 길이에 비례해 늘지 않습니다. 동시 렌더링 시 최대 점유량은 미측정입니다.
 
 ## 회귀 검증 범위
 
@@ -65,3 +65,37 @@ python -m bt rehearse --video game.mp4 --court --out captures/game02
 경기 ID 정렬 후 시드 42로 섞어 48/6/6으로 분리했습니다. 검증 F1 합으로 선택한 run1을 시험 경기 180장에서 JPEG 품질 85로 평가했습니다. 640×352 기준 신뢰도 0.55에서 공은 반경 8px 내 TP 90, FP 15, FN 59, 골대는 14px 내 TP 155, FP 1, FN 4였습니다. 클래스별 최대 한 점입니다. 정지 사진 시험으로 연속 추적과 하이라이트 정확도는 알 수 없습니다.
 
 tracks.jsonl의 ball과 hoop은 정규화 중심과 신뢰도입니다. predicted는 표시 전용이며 판정과 PTZ에서 제외합니다. 4대 × 30fps × 60초는 7,200장입니다. RGB 전체를 쌓으면 640×352×3×7,200로 약 4.53 GiB입니다. LIVE는 분석기당 대기 1장과 결과 2개로 제한합니다. 학습은 전체 분할을 메모리에 올리므로 긴 영상 전체를 추가하지 마세요.
+
+## 농구 리허설에서 심판 제외 (실험)
+
+경기 리허설에서 **심판 제외 (실험)** 를 선택하면 농구 분할 분석도 켜집니다. 관절 추적과 코트 4점 지정은 각각 선택할 수 있습니다. LIVE와 PTZ 제어에는 적용하지 않습니다. 카메라가 움직이는 중계는 고정 영역을 지정하지 마세요.
+
+```powershell
+python -m bt rehearse --video game.mp4 --court --pose --roles --hz 25 --out captures/game-roles
+```
+
+코트 영역 판정 후 심판 점수가 0.90 이상인 상자를 ID 배정과 이벤트 분석에서 제외합니다. 너무 작은 상자는 점수를 null로 남기고 유지합니다. tracks.jsonl의 referees와 players[].referee_score로 판단을 확인하세요. report.json의 referee_detections는 프레임마다 반복 집계하며 실제 심판 수를 나타내지 않습니다.
+
+가중치는 captures/ebard/roles1/roles.npz 또는 환경 변수 BT_ROLE_WEIGHTS에서 찾습니다. Git에 포함되지 않습니다. 다른 PC에서는 로컬 파일을 지정하거나 PyTorch, OpenCV가 설치된 감지기 환경에서 [E-BARD](https://huggingface.co/datasets/GabrieleGiudici/E-BARD-detection)의 YOLO 자료로 학습하세요. 출력 폴더는 새 경로여야 합니다.
+
+```powershell
+python tools/train_roles.py --data captures/ebard/all.zip --out captures/ebard/roles1
+```
+
+경기 단위로 학습 48, 검증 6, 평가 6을 분리했습니다. 평가용 정답 상자에서 심판 373개 중 351개를 제외했고 선수 1,536개 중 2개를 잘못 제외했습니다. 실제 검출 상자에서는 가림과 배경 때문에 결과가 달라질 수 있습니다.
+
+### 연속 영상 검증
+
+[SportsMOT](https://huggingface.co/datasets/MCG-NJU/SportsMOT) 검증 세트 v_BgwzTUxJaeU_c008 한 구간을 비상업 평가에만 사용했습니다. 1280×720, 25fps, 20초, 선수 정답 4,475개입니다. 원본 프레임을 순서대로 묶고 영역 지정 없이 동일한 500프레임을 비교했습니다. 입력과 분석 주파수를 맞춰야 합니다.
+
+```powershell
+python tools/mot_labels.py seqinfo.ini gt.txt truth.jsonl
+python tools/qa_player_ids.py captures/game-roles/tracks.jsonl truth.jsonl
+```
+
+| 모드 | 일치 | 오탐 | 누락 | ID 전환 | 분석 시간 |
+|---|---:|---:|---:|---:|---:|
+| 관절 | 3832 | 5552 | 643 | 142 | 97.24초 |
+| 관절 + 심판 제외 | 3832 | 4246 | 643 | 142 | 96.98초 |
+
+IoU 0.5 이상 일대일 연결 기준으로 오탐이 23.5% 감소했습니다. 심판 후보 제외 1,602건과 오탐 감소 1,306건은 집계 단계가 다릅니다. 선수 검출 정밀도는 40.84%에서 47.44%로 여전히 낮고 재현율은 85.63%입니다. 두 실행 모두 하이라이트 후보 10건이며 실제 득점 판정 정확도는 평가하지 않았습니다. 이 설정은 오프라인 분석용입니다.

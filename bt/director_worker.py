@@ -17,11 +17,18 @@ def court_weights():
     return local if not default.is_file() and local.is_file() else default
 
 
+def role_weights():
+    default = TOOLS.parent/"captures"/"ebard"/"roles1"/"roles.npz"
+    return Path(os.environ.get("BT_ROLE_WEIGHTS",default)).resolve()
+
+
 def worker(script,*args,**kwargs):
     env = dict(os.environ)
     env.pop("PYTHONPATH",None)
     if "--court" in args:
         env["BT_COURT_WEIGHTS"] = str(court_weights())
+    if "--roles" in args:
+        env["BT_ROLE_WEIGHTS"] = str(role_weights())
     python = env.get("BT_DIRECTOR_PYTHON","D:/ComfyUI/venv/Scripts/python.exe")
     return subprocess.Popen([python,"-u",str(TOOLS/script),*args],env=env,
                             creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),**kwargs)

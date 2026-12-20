@@ -73,6 +73,10 @@ def main():
         if torch.cuda.is_available():
             model.cuda()
         finder = load(device=next(model.parameters()).device)
+    roles = None
+    if "--roles" in sys.argv:
+        from court_roles import Roles
+        roles = Roles(next(model.parameters()).device)
     with torch.inference_mode():
         for line in sys.stdin:
             image = Image.open(io.BytesIO(base64.b64decode(line))).convert("RGB")
@@ -82,6 +86,8 @@ def main():
                 gray = np.asarray(image.convert("L"))
                 boxes["backboard"] = backboard(gray,boxes["centres"][1])
                 boxes["joints"] = flow.update(gray)
+            if roles:
+                boxes["referee_scores"] = roles.score(image,boxes["players"])
             print(json.dumps(boxes),flush=True)
 
 

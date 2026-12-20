@@ -251,6 +251,7 @@ class Panel:
         options = frame(dialog)
         options.pack(fill="x",padx=12,pady=(0,8))
         pose = tk.BooleanVar(master=dialog)
+        roles = tk.BooleanVar(master=dialog)
         def enable_court():
             sport.current(0)
             court.set(True)
@@ -260,6 +261,9 @@ class Panel:
         tk.Checkbutton(options,text="관절 · 이동 추적",variable=pose,
                        command=lambda: enable_court() if pose.get() else None,
                        bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
+        tk.Checkbutton(options,text="심판 제외 (실험)",variable=roles,
+                       command=lambda: enable_court() if roles.get() else None,
+                       bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left",padx=4)
         button(options,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
         button(options,"영역 해제",picker.clear,DARK,INK).pack(side="left")
         rim = []
@@ -286,11 +290,14 @@ class Panel:
             if picker.active:
                 hint.configure(text="네 모서리를 모두 지정하거나 영역을 해제하세요.")
                 return
-            if (pose.get() or picker.coords) and (not court.get() or sport.current()!=0):
-                hint.configure(text="관절과 코트 영역을 사용하려면 농구 분할 분석을 켜세요.")
+            if (pose.get() or roles.get() or picker.coords) and (not court.get() or sport.current()!=0):
+                hint.configure(text="관절·심판·영역 설정에는 농구 분할 분석이 필요합니다.")
                 return
             if court.get() and sport.current()==0:
-                from .director_worker import court_weights
+                from .director_worker import court_weights,role_weights
+                if roles.get() and not role_weights().is_file():
+                    hint.configure(text="심판 분류기 파일이 없습니다. BT_ROLE_WEIGHTS를 확인하세요.")
+                    return
                 if not court_weights().is_file():
                     hint.configure(text="CourtNet 파일을 찾지 못했습니다. BT_COURT_WEIGHTS를 확인하세요.")
                     return
@@ -301,6 +308,8 @@ class Panel:
                 args.append("--court")
                 if pose.get():
                     args.append("--pose")
+                if roles.get():
+                    args.append("--roles")
                 if picker.coords:
                     args += ["--zone"]+list(map(str,picker.coords))
             if rim and sport.current()==0:
