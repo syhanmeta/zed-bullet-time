@@ -139,6 +139,8 @@ def run(args):
         polygon(args.zone)
         if not args.court:
             raise ValueError("--zone requires --court")
+    if args.sideline and not (args.pose and args.court):
+        raise ValueError("--sideline requires --court --pose")
     if args.roles and not args.court:
         raise ValueError("--roles requires --court")
     if args.pose and not args.court:
@@ -165,7 +167,9 @@ def run(args):
 def analyze(args,board,labels,stage):
     from .court_zone import inside,polygon
     zone = polygon(args.zone) if getattr(args,"zone",None) else None
-    excluded = referee_count = 0
+    from .sideline import Sideline
+    sideline = Sideline() if args.sideline else None
+    excluded = referee_count = sideline_count = 0
     analyst = Analyst(args.sport,args.rim,motion=args.pose,sample_period=1/args.hz)
     started = time.monotonic()
     levels = audio_levels(args.video) if args.audio else []
@@ -216,6 +220,9 @@ def analyze(args,board,labels,stage):
                 row["players"] = [b for b in row["players"] if (role_by_box[id(b)] or 0)<.9]
                 obs["referees"] = refs
                 referee_count += len(refs)
+            if sideline:
+                row["players"],obs["sideline"] = sideline.split(now,row["players"],by_box)
+                sideline_count += len(obs["sideline"])
             tracks,_,event = analyst.update(count,now,**row)
             if obs:
                 for ident,box in tracks:
@@ -249,7 +256,8 @@ def analyze(args,board,labels,stage):
             stream.write(json.dumps(item)+"\n")
     if not count:
         raise ValueError("no decodable video samples")
-    report = dict(roles=args.roles,referee_detections=referee_count,zone=zone,outside_zone=excluded,court=args.court,pose=args.pose,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
+    report = dict(sideline=args.sideline,sideline_detections=sideline_count,
+                  roles=args.roles,referee_detections=referee_count,zone=zone,outside_zone=excluded,court=args.court,pose=args.pose,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
                   samples_with_players=people,samples_with_ball=balls,
                   samples_with_hoop=hoops,samples_predicted=predicted,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
@@ -282,6 +290,7 @@ def register(sub):
     p.add_argument("--labels",type=Path)
     p.add_argument("--court",action="store_true",help="Experimental basketball crops and ball and hoop detection")
     p.add_argument("--zone",type=float,nargs=8,metavar="N",help="Four normalized court corners in perimeter order")
+    p.add_argument("--sideline",action="store_true",help="Suppress likely spectators with --court --pose")
     p.add_argument("--roles",action="store_true",help="Exclude high-confidence referees with --court")
     p.add_argument("--pose",action="store_true",help="Use cached Keypoint R-CNN with --court")
     p.add_argument("--clips",action="store_true")

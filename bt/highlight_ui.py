@@ -252,18 +252,30 @@ class Panel:
         options.pack(fill="x",padx=12,pady=(0,8))
         pose = tk.BooleanVar(master=dialog)
         roles = tk.BooleanVar(master=dialog)
+        sideline = tk.BooleanVar(master=dialog)
         def enable_court():
             sport.current(0)
             court.set(True)
         def start_zone():
             enable_court()
             picker.start()
+        def select_pose():
+            if pose.get():
+                enable_court()
+            else:
+                sideline.set(False)
+        def select_sideline():
+            if sideline.get():
+                pose.set(True)
+                enable_court()
         tk.Checkbutton(options,text="관절 · 이동 추적",variable=pose,
-                       command=lambda: enable_court() if pose.get() else None,
+                       command=select_pose,
                        bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
         tk.Checkbutton(options,text="심판 제외 (실험)",variable=roles,
                        command=lambda: enable_court() if roles.get() else None,
                        bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left",padx=4)
+        tk.Checkbutton(options,text="관중·벤치 제외 (실험)",variable=sideline,
+                       command=select_sideline,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
         button(options,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
         button(options,"영역 해제",picker.clear,DARK,INK).pack(side="left")
         rim = []
@@ -310,6 +322,8 @@ class Panel:
                     args.append("--pose")
                 if roles.get():
                     args.append("--roles")
+                if sideline.get():
+                    args.append("--sideline")
                 if picker.coords:
                     args += ["--zone"]+list(map(str,picker.coords))
             if rim and sport.current()==0:
