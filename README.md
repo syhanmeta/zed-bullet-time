@@ -1,5 +1,9 @@
 # ZED 2i 불릿타임 리플레이 프로토타입: "RT 360 미니"
 
+[최근 동기화 검증 결과](docs/SYNC-QA.md) · [CR-N300 현장 검증표](docs/CR-N300-FIELD-QA.md)
+
+**검증 요약**　Python 508개, Node 21개 통과. 로컬 RTSP와 FreeD를 사용한 반복 시험 3회에서 회당 56장 전부 매칭했습니다. 한국어 UE 5.8.4는 연결 복구 시험을 통과했으나 시작 단계 오류 15줄의 원인은 확인 중입니다. 실제 장비 측정은 남아 있습니다.
+
 ## Orbit Studio · Windows 통합 컨트롤 앱
 
 [Start-Control.cmd](Start-Control.cmd)를 더블클릭하거나 프로젝트에서 `python -m bt control`을 실행합니다. 실행기는 프로젝트의 `.venv`, 사용자 폴더의 `venvs/zed-bt`, PATH의 Python 순으로 선택합니다. Tk 및 프로젝트 의존성이 필요합니다.
