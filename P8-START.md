@@ -4,7 +4,7 @@ Windows 11 x64 / Threadripper PRO 7985WX / RTX 6000 Ada 48GB / RAM 128GB 예상 
 
 ## 1. 출발 전 복사
 
-Install-Orbit-P8.cmd와 아래 ZIP들을 같은 폴더에 두세요. 파일 이름은 유지합니다. 전체 ZIP 약 9.4 GB, 풀면 약 11.3 GB입니다. NTFS 또는 exFAT 외장 SSD를 권장합니다. P8 작업 디스크는 압축 해제와 로그용 30 GB 이상, UE·CUDA 설치와 실제 녹화는 추가 공간을 확보하세요.
+Install-Orbit-P8.cmd와 아래 ZIP들을 같은 폴더에 두세요. 파일 이름은 유지합니다. 전체 ZIP 약 9.2 GB, 풀면 약 11.3 GB입니다. NTFS 또는 exFAT 외장 SSD를 권장합니다. P8 작업 디스크는 압축 해제와 로그용 30 GB 이상, UE·CUDA 설치와 실제 녹화는 추가 공간을 확보하세요.
 
 | 파일 | 포함 | 용도 |
 |---|---|---|
@@ -17,7 +17,7 @@ Install-Orbit-P8.cmd와 아래 ZIP들을 같은 폴더에 두세요. 파일 이�
 ## 2. P8에서 압축 해제
 
 1. [NVIDIA 공식 드라이버](https://www.nvidia.com/en-us/drivers/)에서 실제 GPU에 맞는 CUDA 13 지원 드라이버를 설치하고 재부팅하세요. 명령 프롬프트에서 nvidia-smi로 GPU 이름과 메모리를 확인합니다. DLL 오류가 있으면 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)을 확인하세요.
-2. Install-Orbit-P8.cmd를 실행하세요. 함께 있는 ZIP들의 SHA-256을 확인한 뒤 기본적으로 사용자 홈 아래 OrbitP8에 풉니다. 이미 같은 폴더가 있으면 덮어쓰지 않습니다. D 드라이브에 풀려면 명령 프롬프트에서 `Install-Orbit-P8.cmd D:\`를 사용하세요. 대상 상위 폴더는 실제로 존재해야 합니다.
+2. Install-Orbit-P8.cmd를 실행하세요. 함께 있는 ZIP들의 SHA-256을 확인한 뒤 기본적으로 사용자 홈 아래 OrbitP8에 풉니다. 이미 같은 폴더가 있으면 덮어쓰지 않습니다. D 드라이브에 풀려면 명령 프롬프트에서 `Install-Orbit-P8.cmd D:\`를 사용하세요. 대상 상위 폴더는 실제로 존재해야 합니다. Windows 경로 길이 제한을 피하려면 ZIP과 설치 위치 모두 짧은 경로를 쓰세요. 압축 해제 중 실패하면 표시된 P8- 임시 폴더를 확인하고 새로 실행하세요. 해시가 다르면 원본 ZIP과 해당 버전의 설치기를 다시 복사하세요.
 3. 수동으로 설치할 경우 모든 ZIP을 같은 상위 폴더에 풀어 OrbitP8 한 폴더에 합치세요. 폴더 이름이 중복되면 안 됩니다. 이후 OrbitP8 안의 **Orbit-P8.cmd**를 실행합니다. 관리자 권한은 장치 드라이버와 SDK 설치 때만 필요합니다. Python과 ComfyUI를 별도 설치하거나 예전 전체 설치 스크립트를 실행할 필요가 없습니다.
 
 ## 3. 촬영 전 확인 순서
@@ -31,6 +31,9 @@ Install-Orbit-P8.cmd와 아래 ZIP들을 같은 폴더에 두세요. 파일 이�
 | 7 | 아래 SDK 설치 후 ZED 2i로 HD720 30fps 3초 촬영합니다. 카메라를 사용하는 다른 앱을 닫고 권한 있는 장면으로 테스트하세요. P8-camera-*에 저장합니다. |
 | 2 | Orbit Studio 시작. LIVE → AI Assist → 림 지정 → 후보 확인 → F8 저장 → MP4 재생 순으로 점검하세요. 학습 수집은 기본 꺼짐입니다. |
 | 6 | UE 5.8 에디터로 기본 프로젝트를 엽니다. 첫 셰이더 준비 후 UE 렌더링을 별도로 시험하세요. |
+| 9 | AI Training Studio 단독 실행. 01만 있으면 됩니다. 권한 있는 사진 폴더나 영상을 가져와 정점 등록 → 전후 재생 → 검수본 내보내기를 시험하세요. |
+
+[학습 화면 안내](docs/TRAINING-STUDIO.md) · 향후 기기 변경 시 사용자 홈 BulletTime/captures/training은 설치 폴더와 별도로 관리하세요. 경기 전체에 대한 사용 권한과 이동 허가를 확인한 뒤 수집을 종료하고 세션 단위로 백업하세요. 현재 이주 ZIP에는 포함하지 않습니다.
 
 ## 4. ZED 2i
 
