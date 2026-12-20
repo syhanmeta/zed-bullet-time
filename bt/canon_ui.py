@@ -69,7 +69,7 @@ def settings(app):
     readings = [[tk.StringVar(win,"") for _ in range(5)] for _ in range(4)]
     signatures = {}
     from .rig_plan_ui import Planner
-    button(bias,"3D 배치",lambda:Planner(win,fields,app.ui.clip),DARK,LIME).pack(side="left",padx=4)
+    button(bias,"3D 배치",lambda:Planner(win,fields,app.ui.clip,getattr(app,"rehearsal_response",None)),DARK,LIME).pack(side="left",padx=4)
     button(bias,"실측각 보정",lambda:alignment(win,fields,readings,signatures),DARK,LIME).pack(side="right")
     label(body,"기본값은 예시입니다. 실측 후 각도 미리보기를 확인하세요.",9,color=MUTED).pack(fill="x")
     error = label(body,"",9,color="#ffaf88")

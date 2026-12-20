@@ -18,7 +18,8 @@ BG = "#10141e"
 
 
 class Planner:
-    def __init__(self,parent,fields,clip=None):
+    def __init__(self,parent,fields,clip=None,response=None):
+        self.response = response
         self.parent,self.fields = parent,fields
         self.mount = ("x","y","z","yaw","tilt_bias")
         self.front = None

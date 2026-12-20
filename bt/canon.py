@@ -180,6 +180,9 @@ class Hybrid:
         self.mode = "fixed"
         self.pending = None
         self.pending_at = 0
+        self.motion = None
+        from .ptz_feedback import Observer
+        self.observer = Observer()
         self.heartbeat = 0
         self.command_lock = threading.Lock()
         self.freed = None
@@ -252,7 +255,8 @@ class Hybrid:
             idx,delta = next(match_frames([stamp],frames,self.cfg["delay"],window))
             if idx is not None:
                 error = delta
-        return dict(skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
+        feedback = self.observer.read(self.freed,self.motion) if self.freed else None
+        return dict(feedback=feedback,skew_ms=error,fps=rate([x[0] for x in recent]),window_ms=round(window,1),image=pic[1] if age<.7 else None,state=self.state if age<.7 else "offline",
                     target=aim[1] if aim else None,
                     target_seq=aim[2] if aim and len(aim)>2 else None,
                     target_box=aim[3] if aim and len(aim)>3 else None,

@@ -112,10 +112,14 @@ class Monitor:
         button(bar, "촬영 종료", lambda: app.signal("q\n"), WHITE, INK).pack(side="right")
         from .director_ui import Director
         self.director = Director(self)
+        self.feedback = None
         self.tracking = None
         if app.canon_config:
             from .canon_ui import Tracking
             self.tracking = Tracking(self,bar)
+            from .ptz_feedback_ui import Feedback
+            self.feedback = Feedback(self.window,app)
+            button(top,"FreeD 진단",self.feedback.open,WHITE,LIME).pack(side="right")
             self.window.geometry("1280x720")
         self.panel = frame(self.window)
         self.panel.pack(fill="both", expand=True)
@@ -127,6 +131,8 @@ class Monitor:
     def hide(self):
         if self.tracking:
             self.tracking.clear()
+        if self.feedback:
+            self.feedback.close()
         self.guide.close()
         self.window.withdraw()
 
@@ -151,6 +157,8 @@ class Monitor:
         sync = "시각 없음" if min(times) <= 0 else "시차 %.1f ms" % skew
         count = len(views)
         if "canon" in packet:
+            if self.feedback:
+                self.feedback.add(packet)
             count += 1
             error = packet["canon"].get("skew_ms")
             sync = "최근 매칭 %+.1f ms"%error if error is not None else "매칭 대기"

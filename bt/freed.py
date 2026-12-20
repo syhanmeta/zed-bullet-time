@@ -80,6 +80,17 @@ class Receiver:
             if self.samples and time.monotonic()-self.samples[-1][0]<.5:
                 return self.samples[-1][1]
 
+    def recent(self, seconds):
+        cutoff = time.monotonic()-seconds
+        rows = []
+        with self.lock:
+            for sample in reversed(self.samples):
+                if sample[0]<cutoff:
+                    break
+                rows.append(sample)
+        rows.reverse()
+        return rows
+
     def snapshot(self):
         with self.lock:
             return list(self.samples)

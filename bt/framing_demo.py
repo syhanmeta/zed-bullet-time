@@ -108,8 +108,11 @@ class Rehearsal:
         self.view.current(2)
         self.view.pack(side="left")
         self.view.bind("<<ComboboxSelected>>", lambda e:self.draw())
-        self.delay = tk.StringVar(win,"250")
-        self.speed = tk.StringVar(win,"30")
+        delay,speed = planner.response or (250,30)
+        self.delay = tk.StringVar(win,str(delay))
+        self.speed = tk.StringVar(win,str(speed))
+        if planner.response:
+            label(row,"FreeD 기본값",9,color=GOLD).pack(side="right",padx=3)
         for title,var in (("지연 ms",self.delay),("속도 °/s",self.speed)):
             label(row,title,9).pack(side="left",padx=(12,3))
             ttk.Entry(row,textvariable=var,width=6).pack(side="left")

@@ -32,7 +32,11 @@ class Driver:
     def position(self,pos):
         if pos is not None:
             self.previous = pos
+        self.h.motion = None
+        sent = time.monotonic()
         self.move(self.h.cfg,pos)
+        if pos is not None:
+            self.h.motion = (sent,round(pos[0]*100)/100,round(pos[1]*100)/100,self.h.mode)
         self.previous = pos
 
     def stop_position(self):
