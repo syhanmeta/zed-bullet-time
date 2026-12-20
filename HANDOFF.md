@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- 테이크 검사에서 로컬 UE 리허설 가능. 신규 저장본부터 tilt_bias 포함. 구버전은 영상 전용.
+
 - 단일 stop 신호 회귀 수정 후 관련 34건 통과. UEQ7 영어 실행 오류 0줄.
 
 - 전체 점검 485 통과, test_expired_pending_motor_request 1건 실패. 기존 단일 종료 이벤트 경로 확인 중.
@@ -184,6 +186,9 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/optical-sync · 저장본 UE 리허설
+- UEQ9 --camera --review --english 송신·실제 픽셀·임시 액터·ACK 30건. test_take_review 12건. UEQ8은 모의 설정 source 누락으로 실행 전 중단 후 수정.
 
 ### Codex · codex/optical-sync · UE 언어 비교
 - UEQ7 --camera --dropout --english 68개 측정. 기본 언어 로그와 비교. 엔진 설정 파일은 수정하지 않음.

@@ -84,6 +84,52 @@ def test_saved_precision_and_missing_metadata(scene):
     assert all(r.usable() and not r.usable(True) for r in scan(take,None))
 
 
+def test_replay_clock_and_mount():
+    from bt.ue_review import playback_index,valid_mount,lens_inputs
+    assert [playback_index([0,18,155,201],1,t) for t in (0,.136,.137,.5)]==[1,1,2,3]
+    cfg = dict(x=1,y=0,z=-3,yaw=180)
+    assert not valid_mount(cfg)
+    assert valid_mount(dict(cfg,tilt_bias=1.5))
+    assert not valid_mount(dict(cfg,tilt_bias=float('nan')))
+    fd = dict(camera_id=1,zoom=20,focus=11,pan=0,tilt=0,roll=0)
+    assert lens_inputs(dict(fd,unrelated=4))==fd
+    assert not lens_inputs(dict(fd,pan=float('nan')))
+
+
+def test_review_ack_for_current_frame_only(scene):
+    import socket,struct
+    from bt.ue_review import Replay
+    from bt.ue_receipts import ACK
+    take,info = scene
+    info["frames"][1]["file"] = None
+    sender = Replay(take,info,port=0)
+    try:
+        with socket.create_connection(sender.server.getsockname(),timeout=2) as client:
+            stream = client.makefile("rb")
+            def draw(index,rear):
+                deadline = time.monotonic()+2
+                while not sender.connected and time.monotonic()<deadline:
+                    time.sleep(.005)
+                sender.show(index)
+                assert "확인" not in sender.status()
+                magic,n,a,b = struct.unpack("!4sIII",stream.read(16))
+                meta = json.loads(stream.read(n))
+                assert magic==b"ORB1" and meta["frame"]==index and meta["source"]=="review"
+                assert a>0 and bool(b)==rear and len(stream.read(a+b))==a+b
+                client.sendall(ACK.pack(b"ORA1",meta["sequence"],int(rear)))
+                while "확인" not in sender.status() and time.monotonic()<deadline:
+                    time.sleep(.005)
+                assert "#%d"%index in sender.status()
+                assert ("전후면" in sender.status())==rear
+            draw(2,True)
+            draw(1,False)
+            draw(0,True)
+            stream.close()
+    finally:
+        sender.close()
+    assert not sender.thread.is_alive()
+
+
 def test_frame_selection_does_not_rewrite_recording(tk_cleanup,scene):
     tk = pytest.importorskip("tkinter")
     from bt.control import Console
@@ -106,6 +152,10 @@ def test_frame_selection_does_not_rewrite_recording(tk_cleanup,scene):
             root.update()
             time.sleep(.02)
         assert q.rows and str(q.pin["state"])=="disabled"
+        q.toggle_play()
+        assert q.play_timer is not None
+        q.seek(1)
+        assert q.play_timer is None
         q.jump()
         assert q.current!=1
         q.apply()

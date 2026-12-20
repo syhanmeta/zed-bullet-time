@@ -156,7 +156,7 @@ def save_pair(root,ticks,index,frames,config,telemetry=None):
                 basis="media timestamps mapped to monotonic receive clock, arrival fallback",delay_ms=config["delay"],
                 tolerance_ms=tolerance,event_frame=index,event_matched=bool(rows[index]["file"]),
                 matched=sum(bool(r["file"]) for r in rows),frames=rows,
-                mount={k:config[k] for k in ("x","y","z","yaw")})
+                mount=dict({k:config[k] for k in ("x","y","z","yaw")},tilt_bias=config.get("tilt_bias",0)))
     pending = folder/"pending.json"
     pending.write_text(json.dumps(meta,indent=2),encoding="utf8")
     pending.rename(folder/"sync.json")

@@ -18,7 +18,7 @@ def measure(dt):
     obj = builtins.orbit_live
     try:
         cleared = dropout and results and not obj.meta
-        if (obj.meta.get("matched") or (dropout and obj.meta) or cleared) and (
+        if (obj.meta.get("matched") or obj.meta.get("source")=="review" or (dropout and obj.meta) or cleared) and (
                 not results or results[-1].get("sequence")!=obj.meta.get("sequence")):
             resumed = any(r["stage"]=="cleared" for r in results)
             stage = ("cleared" if cleared else "rear_lost" if not obj.meta.get("matched") else

@@ -1,5 +1,7 @@
 """Inspect saved takes without editing the recording or changing its event marker."""
 import queue
+import time
+from pathlib import Path
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -69,6 +71,17 @@ class Review:
         self.near.pack(side="right")
         self.note = label(win,"",9,color=MUTED)
         self.note.pack(fill="x",padx=14,pady=8)
+        self.play_timer = self.bridge = self.ue_timer = None
+        row = frame(win)
+        row.pack(fill="x",padx=14,pady=(0,6))
+        self.play = button(row,"▶ 재생",self.toggle_play,WHITE,INK,9,5)
+        self.play.pack(side="left")
+        self.send = button(row,"UE로 보내기",self.toggle_ue,WHITE,LIME,9,5)
+        self.send.pack(side="left",padx=5)
+        button(row,"수신 명령 복사",self.copy_command,WHITE,INK,9,5).pack(side="left")
+        self.ue_state = label(row,"저장 영상 · 로컬 미리보기",9,color=MUTED)
+        self.ue_state.pack(side="right")
+        win.bind("<Destroy>",lambda e:self.cleanup() if e.widget==win else None)
         footer = frame(win,WHITE,padx=12,pady=9)
         footer.pack(fill="x")
         self.csv = button(footer,"검사 CSV",self.save,DARK,INK)
@@ -76,7 +89,7 @@ class Review:
         self.pin = button(footer,"현재 프레임을 정지점으로",self.apply,LIME,DARK)
         self.pin.pack(side="right")
         button(footer,"닫기",self.close,DARK,INK).pack(side="right",padx=5)
-        for item in (self.pin,self.csv,self.near):
+        for item in (self.pin,self.csv,self.near,self.play,self.send):
             item.configure(state="disabled")
         win.bind("<Left>",lambda e:self.seek(self.current-1))
         win.bind("<Right>",lambda e:self.seek(self.current+1))
@@ -109,6 +122,9 @@ class Review:
                 self.status.configure(text="파일을 읽을 수 없습니다. 테이크 경로와 메타데이터를 확인하세요.")
                 return
             self.rows = msg
+            self.times = [r.elapsed_ms for r in msg]
+            self.play.configure(state="normal")
+            self.send.configure(state="normal")
             self.csv.configure(state="normal")
             self.refresh()
             return
@@ -144,7 +160,78 @@ class Review:
         if self.rows and self.candidate is not None:
             self.seek(self.candidate)
 
-    def seek(self,index):
+    def toggle_play(self):
+        if self.play_timer is not None:
+            self.stop_play()
+            return
+        self.start = self.current if self.current<len(self.rows)-1 else 0
+        self.started = time.monotonic()
+        self.play.configure(text="Ⅱ 정지")
+        self.advance()
+
+    def advance(self):
+        from .ue_review import playback_index
+        self.play_timer = None
+        i = playback_index(self.times,self.start,time.monotonic()-self.started)
+        if i!=self.current:
+            self.seek(i,playing=True)
+        if i==len(self.rows)-1:
+            self.stop_play()
+        else:
+            self.play_timer = self.win.after(12,self.advance)
+
+    def stop_play(self):
+        if self.play_timer is not None:
+            self.win.after_cancel(self.play_timer)
+            self.play_timer = None
+        self.play.configure(text="▶ 재생")
+
+    def profiles(self):
+        return getattr(self.studio.app,"ue_lens_paths",()) if self.dual else ()
+
+    def copy_command(self):
+        path = Path(__file__).resolve().parents[1]/"unreal/orbit_live.py"
+        self.win.clipboard_clear()
+        self.win.clipboard_append('py "'+path.as_posix()+'"'+(" --camera" if self.profiles() else ""))
+        self.note.configure(text="UE 출력 로그 콘솔에서 실행하세요. 다시 실행하면 연결을 종료합니다.")
+
+    def toggle_ue(self):
+        if self.bridge:
+            self.stop_ue()
+            self.send.configure(text="UE로 보내기")
+            self.ue_state.configure(text="송신 종료")
+            return
+        from .ue_review import Replay
+        from .ue_lens import Projection,load_profiles
+        try:
+            lens = Projection(load_profiles(self.profiles())) if self.profiles() else None
+        except (OSError,ValueError,TypeError,KeyError,IndexError,OverflowError):
+            self.ue_state.configure(text="설정에서 렌즈 JSON을 다시 선택하세요.")
+            return
+        try:
+            self.bridge = Replay(self.take,self.info,lens)
+        except OSError:
+            self.ue_state.configure(text="19858 포트 사용 중 · LIVE 송신을 확인하세요.")
+            return
+        self.send.configure(text="송신 종료")
+        self.update_ue()
+
+    def update_ue(self):
+        self.bridge.show(self.current)
+        self.ue_state.configure(text=self.bridge.status())
+        self.ue_timer = self.win.after(45,self.update_ue)
+
+    def stop_ue(self):
+        if self.ue_timer is not None:
+            self.win.after_cancel(self.ue_timer)
+            self.ue_timer = None
+        if self.bridge:
+            self.bridge.close()
+            self.bridge = None
+
+    def seek(self,index,playing=False):
+        if not playing and self.play_timer is not None:
+            self.stop_play()
         self.current = i = max(0,min(self.take.frame_count-1,index))
         cam = self.take.cameras[0]
         for j,c in enumerate(self.images):
@@ -226,8 +313,16 @@ class Review:
             self.studio.mark()
             self.close()
 
-    def close(self):
+    def cleanup(self):
+        self.stop_ue()
+        if self.play_timer is not None:
+            self.win.after_cancel(self.play_timer)
+            self.play_timer = None
         self.cancel.set()
         if self.timer is not None:
             self.win.after_cancel(self.timer)
+            self.timer = None
+
+    def close(self):
+        self.cleanup()
         self.win.destroy()

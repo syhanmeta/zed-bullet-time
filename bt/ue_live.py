@@ -57,6 +57,10 @@ def packet(sequence,stamp,front,hybrid,projection=None,metadata=None):
                 rear = preview(image)
     if metadata is not None:
         metadata.update(info)
+    return encode(info,front,rear)
+
+
+def encode(info,front,rear):
     data = json.dumps(info,allow_nan=False).encode()
     return struct.pack("!4sIII",b"ORB1",len(data),len(front),len(rear))+data+front+rear
 
@@ -86,6 +90,15 @@ class Bridge:
         if self.connected:
             self.pending.append((sequence,tick.sync_time,tick.rgb[0]))
 
+    def prepare(self,frame):
+        return preview(Image.fromarray(frame))
+
+    def build_packet(self,sequence,stamp,front):
+        meta = {}
+        data = packet(sequence,stamp,front,self.hybrid,self.projection,meta)
+        self.lens_state = meta.get("lens_state")
+        return data
+
     def run(self):
         while not self.stop.is_set():
             try:
@@ -109,15 +122,13 @@ class Bridge:
                             self.receipts.accept(data,time.monotonic())
                         if self.pending:
                             seq,stamp,rgb = self.pending.popleft()
-                            waiting.append((seq,stamp,preview(Image.fromarray(rgb))))
+                            waiting.append((seq,stamp,self.prepare(rgb)))
                         now = time.monotonic()
                         ready = None
                         while waiting and waiting[0][1]+self.delay<=now:
                             ready = waiting.popleft()
                         if ready and now-ready[1]<self.delay+.5:
-                            meta = {}
-                            data = packet(*ready,self.hybrid,self.projection,meta)
-                            self.lens_state = meta.get("lens_state")
+                            data = self.build_packet(*ready)
                             self.receipts.record(ready[0],ready[1],time.monotonic())
                             client.sendall(data)
                         elif not self.pending:
