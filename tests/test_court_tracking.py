@@ -15,6 +15,40 @@ def packet(x=.4,p=.99):
     return dict(players=[], balls=[], centres=[[x,.3,p],[.7,.2,.85]])
 
 
+def test_crossing_after_gap():
+    analyst = Analyst(motion=True)
+    def ids(i,*xs):
+        boxes = [[x-.04,.2,x+.04,.7,.95] for x in xs]
+        return [k for k,_ in analyst.update(i,i/10,boxes,[])[0]]
+    assert ids(0,.38,.62)==[1,2]
+    assert ids(1,.43,.57)==[1,2]
+    assert ids(2)==[]
+    assert ids(3,.47,.53)==[2,1]
+    assert ids(9,.53)==[3]
+
+
+def test_pose_rehearsal(tmp_path,monkeypatch):
+    from bt.__main__ import main
+    def fake(*args):
+        assert args[-1]
+        row = packet()
+        row["players"] = [[.1,.1,.2,.6,.83],[.6,.1,.7,.6,.93]]
+        row["poses"] = [{"nose":[.15,.12,4]}, {"nose":[.65,.12,5]}]
+        yield Confirmation().filter(0,row)
+    monkeypatch.setattr(rehearsal,"detect",fake)
+    video = tmp_path/"game.mp4"
+    video.touch()
+    out = tmp_path/"qa"
+    args = ["rehearse","--pose","--video",str(video),"--out",str(out)]
+    assert main(args)!=0 and not out.exists()
+    assert main(args+["--court"])==0
+    path = out/"tracks.jsonl"
+    original = path.read_bytes()
+    players = json.loads(original)["players"]
+    assert [p["keypoints"]["nose"][0] for p in players]==[.65,.15]
+    assert main(args+["--court"])!=0 and path.read_bytes()==original
+
+
 def test_close_game():
     for clock,away,expected in [("01:00","03",95),("01:01","03",90),
                                 ("00:00","04",90),("00:00",None,90)]:

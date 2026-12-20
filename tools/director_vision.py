@@ -35,13 +35,33 @@ def infer(model,prepare,image,finder):
     return boxes
 
 
+def infer_pose(model,prepare,image,finder,names):
+    from court_net import locate
+    device = next(model.parameters()).device
+    result = model([prepare(image).to(device)])[0]
+    w,h = image.size
+    players,poses = [],[]
+    for box,score,points,scores in zip(*(result[k].tolist() for k in
+            ("boxes","scores","keypoints","keypoints_scores"))):
+        if score < .80:
+            continue
+        players.append(restore(box+[score],(0,0,w,h),image.size))
+        poses.append({name:[x/w,y/h,s] for name,(x,y,_),s in zip(names,points,scores)
+                      if s>=2 and 0<=x<w and 0<=y<h})
+    return dict(players=players,poses=poses,balls=[],centres=locate(finder,image))
+
+
 def main():
     torch.set_num_threads(3)
-    weights = torchvision.models.detection.SSDLite320_MobileNet_V3_Large_Weights.DEFAULT
+    pose = "--pose" in sys.argv
+    detection = torchvision.models.detection
+    weights = (detection.KeypointRCNN_ResNet50_FPN_Weights.DEFAULT if pose else
+               detection.SSDLite320_MobileNet_V3_Large_Weights.DEFAULT)
     checkpoint = Path(torch.hub.get_dir())/"checkpoints"/weights.url.split("/")[-1]
     if not checkpoint.is_file():
-        raise FileNotFoundError("install SSDLite weights first")
-    model = torchvision.models.detection.ssdlite320_mobilenet_v3_large(weights=weights).eval()
+        raise FileNotFoundError("missing local weights: "+str(checkpoint))
+    factory = detection.keypointrcnn_resnet50_fpn if pose else detection.ssdlite320_mobilenet_v3_large
+    model = factory(weights=weights).eval()
     prepare = weights.transforms()
     finder = None
     if "--court" in sys.argv:
@@ -56,7 +76,8 @@ def main():
     with torch.inference_mode():
         for line in sys.stdin:
             image = Image.open(io.BytesIO(base64.b64decode(line))).convert("RGB")
-            boxes = infer(model,prepare,image,finder)
+            boxes = (infer_pose(model,prepare,image,finder,weights.meta["keypoint_names"])
+                     if pose else infer(model,prepare,image,finder))
             if finder:
                 gray = np.asarray(image.convert("L"))
                 boxes["backboard"] = backboard(gray,boxes["centres"][1])

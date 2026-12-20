@@ -83,9 +83,21 @@ def centre(box):
     return (x+r)/2, (y+b)/2
 
 
+def motion_centre(track,now):
+    end,_,box = track[-1]
+    x,y = centre(box)
+    if len(track)>=2:
+        start,_,old = track[-2]
+        if .012<=end-start<=.21 and 0<now-end<=.3+1e-9:
+            dx = (x-centre(old)[0])*min(3,(now-end)/(end-start))
+            x += max(-.12,min(.12,dx))
+    return x,y
+
+
 class Analyst:
     """Fixed camera. All coordinates are normalized, Y down. Scores are not probabilities."""
-    def __init__(self, sport="basketball", rim=None):
+    def __init__(self, sport="basketball", rim=None, motion=False):
+        self.motion = motion
         self.sport, self.rim = sport, rim
         self.tracks = {}
         self.balls = deque(maxlen=48)
@@ -118,7 +130,7 @@ class Analyst:
             height = box[3]-box[1]
             if height < .08:
                 continue
-            matches = [(math.dist((x,y),centre(t[-1][2])),i) for i,t in self.tracks.items()
+            matches = [(math.dist((x,y),motion_centre(t,now) if self.motion else centre(t[-1][2])),i) for i,t in self.tracks.items()
                        if i not in used and .56 < height/(t[-1][2][3]-t[-1][2][1]) < 1.8]
             dist,ident = min(matches,default=(1,None))
             if dist > min(.19,.4*height):

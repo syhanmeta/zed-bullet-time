@@ -66,12 +66,13 @@ def enrich(event, levels):
             event["importance"] = min(100,event["importance"]+5)
 
 
-def detect(video, hz, board=None, court=False, rim=None):
+def detect(video, hz, board=None, court=False, rim=None, pose=False):
     from .court import Confirmation
     confirm = Confirmation()
     args = FF+["-i",str(video),"-an","-vf",f"fps={hz}:start_time=0,scale=640:-2",
                "-f","image2pipe","-vcodec","ppm","pipe:1"]
-    with worker("director_vision.py",*(["--court"] if court else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE) as model:
+    flags = ["--court","--pose"] if pose else ["--court"] if court else []
+    with worker("director_vision.py",*flags,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as model:
         try:
             with subprocess.Popen(args,stdout=subprocess.PIPE) as proc:
                 try:
@@ -90,7 +91,7 @@ def detect(video, hz, board=None, court=False, rim=None):
                         model.stdin.flush()
                         line = model.stdout.readline()
                         if not line:
-                            raise RuntimeError("local detector stopped, check cached SSDLite weights")
+                            raise RuntimeError("local detector stopped, check cached detector and court weights")
                         row = json.loads(line)
                         yield confirm.filter((sample-1)/hz,row,rim) if court else row
                     if proc.wait():
@@ -121,6 +122,8 @@ def run(args):
         if not (0<w<=.5 and w/2<=x<=1-w/2 and 0<=y<=1):
             raise ValueError("rim expects normalized center x y and width")
     labels = json.loads(args.labels.read_text(encoding="utf-8-sig")) if args.labels else None
+    if args.pose and not args.court:
+        raise ValueError("--pose requires --court")
     if args.court and args.sport!="basketball":
         raise ValueError("--court requires basketball")
     board = None
@@ -128,7 +131,7 @@ def run(args):
         from .scoreboard import Scoreboard
         board = Scoreboard(args.scoreboard)
     args.out.mkdir(parents=True,exist_ok=False)
-    analyst = Analyst(args.sport,args.rim)
+    analyst = Analyst(args.sport,args.rim,motion=args.pose)
     started = time.monotonic()
     levels = audio_levels(args.video) if args.audio else []
     events = []
@@ -137,18 +140,23 @@ def run(args):
     pending = []
     from .court import restore_gaps
     with ((args.out/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
-        for count,row in enumerate(detect(args.video,args.hz,board,args.court,args.rim),1):
+        for count,row in enumerate(detect(args.video,args.hz,board,args.court,args.rim,args.pose),1):
             now = (count-1)/args.hz
             obs = row.pop("court",None)
             tracks,_,event = analyst.update(count,now,**row)
             if obs:
                 obs["players"] = []
+                poses = obs.pop("poses",[])
+                if args.pose and len(poses)!=len(row["players"]):
+                    raise ValueError("pose and player counts differ")
+                by_box = {id(b):p for b,p in zip(row["players"],poses)}
                 for ident,box in tracks:
                     joints = {name:p for name,p in obs.get("joints",{}).items()
                               if box[0]<=p[0]<=box[2] and box[1]<=p[1]<=box[3]
                               and sum(b[0]<=p[0]<=b[2] and b[1]<=p[1]<=b[3]
                                       for _,b in tracks)==1}
-                    obs["players"].append(dict(id=ident,box=box,joints=joints))
+                    obs["players"].append(dict(id=ident,box=box,joints=joints,
+                                               keypoints=by_box.get(id(box),{})))
                 predicted += bool(obs["predicted"])
                 hoops += bool(obs["hoop"])
                 pending.append(dict(sample=count,time=now,**obs))
@@ -171,7 +179,7 @@ def run(args):
             stream.write(json.dumps(item)+"\n")
     if not count:
         raise ValueError("no decodable video samples")
-    report = dict(court=args.court,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
+    report = dict(court=args.court,pose=args.pose,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
                   samples_with_players=people,samples_with_ball=balls,
                   samples_with_hoop=hoops,samples_predicted=predicted,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
@@ -203,6 +211,7 @@ def register(sub):
     p.add_argument("--scoreboard",type=Path)
     p.add_argument("--labels",type=Path)
     p.add_argument("--court",action="store_true",help="Experimental basketball crops and ball and hoop detection")
+    p.add_argument("--pose",action="store_true",help="Use cached Keypoint R-CNN with --court")
     p.add_argument("--clips",action="store_true")
     p.add_argument("--audio",action="store_true")
     p.set_defaults(func=main)
