@@ -1,5 +1,6 @@
 """Compare annotated sample IDs with Orbit tracks.jsonl (normalized boxes)."""
 import argparse
+from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
@@ -10,7 +11,7 @@ from bt.association import assign
 from bt.court import overlap
 
 
-def frames(stream):
+def frames(stream, teams=None):
     last = 0
     for line in stream:
         row = json.loads(line)
@@ -19,6 +20,8 @@ def frames(stream):
             raise ValueError("samples must be positive and strictly increasing")
         last = sample
         players = {}
+        if teams is not None:
+            teams.clear()
         for player in row["players"]:
             key = player["id"]
             if type(key) not in (str,int) or key in players:
@@ -28,6 +31,10 @@ def frames(stream):
                     0<=box[0]<box[2]<=1 and 0<=box[1]<box[3]<=1):
                 raise ValueError("invalid box")
             players[key] = box
+            if teams is not None and "team" in player:
+                if player["team"] not in ("A","B",None):
+                    raise ValueError("invalid team")
+                teams[key] = player["team"]
         yield sample,players
 
 
@@ -38,7 +45,11 @@ def compare(tracks,labels):
         raise ValueError("empty annotations")
     tp = fp = fn = switches = samples = 0
     previous = {}
-    for sample,found in frames(tracks):
+    teams = {}
+    votes = defaultdict(Counter)
+    has_teams = False
+    for sample,found in frames(tracks,teams):
+        has_teams |= bool(teams)
         if not target or target[0]>sample:
             continue
         if target[0]!=sample:
@@ -50,6 +61,8 @@ def compare(tracks,labels):
             key,observed = list(actual)[i],list(found)[j]
             switches += key in previous and previous[key]!=observed
             previous[key] = observed
+            if teams.get(observed):
+                votes[key][teams[observed]] += 1
         samples += 1
         tp += len(matches)
         fp += len(found)-len(matches)
@@ -57,7 +70,14 @@ def compare(tracks,labels):
         target = next(truth,None)
     if target:
         raise ValueError("missing annotated sample")
-    return dict(samples=samples,tp=tp,fp=fp,fn=fn,id_switches=switches)
+    result = dict(samples=samples,tp=tp,fp=fp,fn=fn,id_switches=switches)
+    if has_teams:
+        # Group by annotated identity even across tracker ID changes.
+        result["team_classified"] = sum(sum(v.values()) for v in votes.values())
+        result["team_majority_agreement"] = sum(max(v.values()) for v in votes.values())
+        result["team_mixed_ids"] = sum(len(v)>1 for v in votes.values())
+        result["team_classified_ids"] = len(votes)
+    return result
 
 
 if __name__=="__main__":

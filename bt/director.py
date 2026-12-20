@@ -94,7 +94,7 @@ def motion_centre(track,now):
     return x,y
 
 
-def motion_matches(players,tracks,now):
+def motion_matches(players,tracks,now,jerseys=None):
     from .association import assign
     keys = list(tracks)
     estimates = [motion_centre(tracks[k],now) for k in keys]
@@ -107,8 +107,12 @@ def motion_matches(players,tracks,now):
             ratio = h/(old[3]-old[1])
             dist = math.dist(centre(box),estimate)
             limit = min(.19,.4*h)
-            row.append(.85*dist/limit+.15*abs(math.log(ratio))
-                       if h>=.08 and .56<ratio<1.8 and dist<=limit else None)
+            cost = None
+            if h>=.08 and .56<ratio<1.8 and dist<=limit:
+                cost = .85*dist/limit+.15*abs(math.log(ratio))
+                if jerseys:
+                    cost = (cost+.1*jerseys.mismatch(box,ident))/1.1
+            row.append(cost)
         costs.append(row)
     return {index:keys[j] for index,j in assign(costs).items()}
 
@@ -124,7 +128,7 @@ class Analyst:
         self.next_id = 1
         self.last = self.triggered = -100.
 
-    def update(self, seq, now, players, balls):
+    def update(self, seq, now, players, balls, jerseys=None):
         if now <= self.last:
             return [],None,None
         self.last = now
@@ -147,7 +151,7 @@ class Analyst:
                 self.balls.clear()
             self.balls.append((now,*centre(ball)))
         ordered = sorted(players,key=lambda b:-b[4])
-        matched = motion_matches(ordered,self.tracks,now) if self.motion else {}
+        matched = motion_matches(ordered,self.tracks,now,jerseys) if self.motion else {}
         for index,box in enumerate(ordered):
             x,y = centre(box)
             height = box[3]-box[1]

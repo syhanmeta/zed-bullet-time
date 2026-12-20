@@ -68,7 +68,7 @@ def enrich(event, levels):
             event["importance"] = min(100,event["importance"]+5)
 
 
-def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False):
+def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False, teams=False):
     from .court import Confirmation
     if court:
         from .director_worker import court_weights
@@ -105,7 +105,10 @@ def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False
                         if not line:
                             raise RuntimeError("local detector stopped, check cached detector and court weights")
                         row = json.loads(line)
-                        yield confirm.filter((sample-1)/hz,row,rim) if court else row
+                        result = confirm.filter((sample-1)/hz,row,rim) if court else row
+                        if teams:
+                            result["image"] = image
+                        yield result
                     if proc.wait():
                         raise ValueError("FFmpeg could not decode video")
                 finally:
@@ -139,6 +142,8 @@ def run(args):
         polygon(args.zone)
         if not args.court:
             raise ValueError("--zone requires --court")
+    if args.teams and not (args.pose and args.court):
+        raise ValueError("--teams requires --court --pose")
     if args.sideline and not (args.pose and args.court):
         raise ValueError("--sideline requires --court --pose")
     if args.roles and not args.court:
@@ -179,7 +184,12 @@ def analyze(args,board,labels,stage):
     pending = []
     from .court import restore_gaps
     options = [args.video,args.hz,board,args.court,args.rim,args.pose]
-    if args.roles:
+    jerseys = None
+    if args.teams:
+        from .jersey import Jerseys
+        jerseys = Jerseys()
+        options.extend([args.roles,True])
+    elif args.roles:
         options.append(True)
     with ((stage/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
         for count,row in enumerate(detect(*options),1):
@@ -223,7 +233,14 @@ def analyze(args,board,labels,stage):
             if sideline:
                 row["players"],obs["sideline"] = sideline.split(now,row["players"],by_box)
                 sideline_count += len(obs["sideline"])
+            if jerseys:
+                jerseys.observe(row.pop("image"),row["players"],by_box)
+                row["jerseys"] = jerseys
             tracks,_,event = analyst.update(count,now,**row)
+            if jerseys:
+                jerseys.record(tracks,analyst.tracks)
+                if event:
+                    event["team"] = jerseys.at(event["player"],event["seq"])
             if obs:
                 for ident,box in tracks:
                     joints = {name:p for name,p in obs.get("joints",{}).items()
@@ -232,6 +249,8 @@ def analyze(args,board,labels,stage):
                                       for _,b in tracks)==1}
                     obs["players"].append(dict(id=ident,box=box,joints=joints,
                                                keypoints=by_box.get(id(box),{})))
+                    if jerseys:
+                        obs["players"][-1]["team"] = jerseys.at(ident,count)
                     if args.roles:
                         obs["players"][-1]["referee_score"] = role_by_box[id(box)]
                 predicted += bool(obs["predicted"])
@@ -261,6 +280,8 @@ def analyze(args,board,labels,stage):
                   samples_with_players=people,samples_with_ball=balls,
                   samples_with_hoop=hoops,samples_predicted=predicted,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
+    if jerseys:
+        report["teams"] = jerseys.report()
     if labels is not None:
         report["metrics"] = evaluate(events,labels)
     if args.clips:
@@ -290,6 +311,7 @@ def register(sub):
     p.add_argument("--labels",type=Path)
     p.add_argument("--court",action="store_true",help="Experimental basketball crops and ball and hoop detection")
     p.add_argument("--zone",type=float,nargs=8,metavar="N",help="Four normalized court corners in perimeter order")
+    p.add_argument("--teams",action="store_true",help="Group jersey colours with --court --pose")
     p.add_argument("--sideline",action="store_true",help="Suppress likely spectators with --court --pose")
     p.add_argument("--roles",action="store_true",help="Exclude high-confidence referees with --court")
     p.add_argument("--pose",action="store_true",help="Use cached Keypoint R-CNN with --court")

@@ -1,5 +1,6 @@
 """Non-modal highlight desk for a second display."""
 import os
+import json
 import io
 import queue
 import subprocess
@@ -253,6 +254,7 @@ class Panel:
         pose = tk.BooleanVar(master=dialog)
         roles = tk.BooleanVar(master=dialog)
         sideline = tk.BooleanVar(master=dialog)
+        teams = tk.BooleanVar(master=dialog)
         def enable_court():
             sport.current(0)
             court.set(True)
@@ -264,8 +266,9 @@ class Panel:
                 enable_court()
             else:
                 sideline.set(False)
-        def select_sideline():
-            if sideline.get():
+                teams.set(False)
+        def select_tracking():
+            if sideline.get() or teams.get():
                 pose.set(True)
                 enable_court()
         tk.Checkbutton(options,text="관절 · 이동 추적",variable=pose,
@@ -275,9 +278,13 @@ class Panel:
                        command=lambda: enable_court() if roles.get() else None,
                        bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left",padx=4)
         tk.Checkbutton(options,text="관중·벤치 제외 (실험)",variable=sideline,
-                       command=select_sideline,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
-        button(options,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
-        button(options,"영역 해제",picker.clear,DARK,INK).pack(side="left")
+                       command=select_tracking,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
+        tk.Checkbutton(options,text="유니폼 팀 구분 (실험)",variable=teams,
+                       command=select_tracking,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
+        zone_bar = frame(dialog)
+        zone_bar.pack(fill="x",padx=12,pady=(0,8))
+        button(zone_bar,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
+        button(zone_bar,"영역 해제",picker.clear,DARK,INK).pack(side="left")
         rim = []
 
         def select(e):
@@ -322,6 +329,8 @@ class Panel:
                     args.append("--pose")
                 if roles.get():
                     args.append("--roles")
+                if teams.get():
+                    args.append("--teams")
                 if sideline.get():
                     args.append("--sideline")
                 if picker.coords:
@@ -334,6 +343,11 @@ class Panel:
                 for clip in clips:
                     self.lib.register(clip)
                 self.app.append(str(out/"report.json"))
+                if "--teams" in args and (out/"report.json").is_file():
+                    report = json.loads((out/"report.json").read_text(encoding="utf8"))
+                    counts = report.get("teams",{}).get("observations",{})
+                    self.app.append("유니폼 관측 수 · A팀 %d · B팀 %d · 미분류 %d"%
+                                    tuple(counts.get(k,0) for k in ("A","B","unknown")))
                 if self.win.winfo_exists():
                     self.refresh()
                     self.note.configure(text="리허설 완료 · 후보 %d건 등록"%len(clips))
