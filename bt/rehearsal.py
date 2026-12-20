@@ -68,7 +68,7 @@ def enrich(event, levels):
             event["importance"] = min(100,event["importance"]+5)
 
 
-def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False, teams=False,
+def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False, include_image=False,
            recover=False):
     from .court import Confirmation
     if court:
@@ -109,7 +109,7 @@ def detect(video, hz, board=None, court=False, rim=None, pose=False, roles=False
                             raise RuntimeError("local detector stopped, check cached detector and court weights")
                         row = json.loads(line)
                         result = confirm.filter((sample-1)/hz,row,rim) if court else row
-                        if teams:
+                        if include_image:
                             result["image"] = image
                         yield result
                     if proc.wait():
@@ -145,6 +145,8 @@ def run(args):
         polygon(args.zone)
         if not args.court:
             raise ValueError("--zone requires --court")
+    if args.dynamic_court and (not args.court or args.zone is not None):
+        raise ValueError("--dynamic-court requires --court and cannot use a fixed --zone")
     if args.recover_players and not (args.pose and args.court):
         raise ValueError("--recover-players requires --court --pose")
     if args.reid and not args.teams:
@@ -191,10 +193,16 @@ def analyze(args,board,labels,stage):
     pending = []
     from .court import restore_gaps
     options = [args.video,args.hz,board,args.court,args.rim,args.pose]
+    boundary = None
+    if args.dynamic_court:
+        from .court_line import BoundaryTracker,far_line
+        boundary = BoundaryTracker()
+    include_image = args.teams or args.dynamic_court
     jerseys = None
     if args.teams:
         from .jersey import Jerseys
         jerseys = Jerseys(reid=args.reid)
+    if include_image:
         options.extend([args.roles,True])
     elif args.roles:
         options.append(True)
@@ -202,7 +210,7 @@ def analyze(args,board,labels,stage):
     if args.recover_players:
         from .player_recovery import PlayerRecovery
         recovery = PlayerRecovery()
-        options[6:] = [args.roles,args.teams,True]
+        options[6:] = [args.roles,include_image,True]
     with ((stage/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
         for count,row in enumerate(detect(*options),1):
             now = (count-1)/args.hz
@@ -234,9 +242,17 @@ def analyze(args,board,labels,stage):
                             for p in points.values()):
                         raise ValueError("invalid pose measurement")
                     by_box[id(box)] = points
-            if zone:
+            frame_zone = zone
+            if boundary:
+                line = far_line(row["image"])
+                state,coords = boundary.update(line)
+                frame_zone = polygon(coords) if coords else None
+                obs["boundary"] = dict(state=state,line=line,zone=frame_zone)
+                if not jerseys:
+                    row.pop("image")
+            if frame_zone:
                 total = len(row["players"])
-                row["players"] = [b for b in row["players"] if inside(zone,b)]
+                row["players"] = [b for b in row["players"] if inside(frame_zone,b)]
                 dropped = total-len(row["players"])
                 excluded += dropped
                 if obs:
@@ -316,6 +332,8 @@ def analyze(args,board,labels,stage):
                   samples_with_players=people,samples_with_ball=balls,
                   samples_with_hoop=hoops,samples_predicted=predicted,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
+    if boundary:
+        report["dynamic_court"] = boundary.counts
     if recovery:
         report["recovered_players"] = recovery.recovered
         report["samples_with_players"] += recovery.extra_samples
@@ -349,6 +367,7 @@ def register(sub):
     p.add_argument("--scoreboard",type=Path)
     p.add_argument("--labels",type=Path)
     p.add_argument("--court",action="store_true",help="Experimental basketball crops and ball and hoop detection")
+    p.add_argument("--dynamic-court",action="store_true",help="Track the far wood court edge with --court")
     p.add_argument("--zone",type=float,nargs=8,metavar="N",help="Four normalized court corners in perimeter order")
     p.add_argument("--teams",action="store_true",help="Group jersey colours with --court --pose")
     p.add_argument("--reid",action="store_true",help="Reconnect briefly occluded players with --teams")

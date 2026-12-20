@@ -38,7 +38,7 @@ def load_zone(path,video):
     report = path.with_name("report.json")
     if report.is_file():
         data = json.loads(report.read_text(encoding="utf-8-sig"))
-        if data.get("zone") or data.get("source_name",video.name)!=video.name or (
+        if data.get("zone") or data.get("dynamic_court") or data.get("source_name",video.name)!=video.name or (
                 "source_bytes" in data and data["source_bytes"]!=video.stat().st_size):
             raise ValueError("같은 영상에서 영역 지정 없이 분석한 결과를 선택하세요.")
     with path.open(encoding="utf-8-sig") as stream:

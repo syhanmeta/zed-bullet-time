@@ -251,6 +251,7 @@ class Panel:
         picker = ZonePicker(canvas,hint)
         options = frame(dialog)
         options.pack(fill="x",padx=12,pady=(0,8))
+        dynamic = tk.BooleanVar(master=dialog)
         pose = tk.BooleanVar(master=dialog)
         roles = tk.BooleanVar(master=dialog)
         sideline = tk.BooleanVar(master=dialog)
@@ -261,6 +262,7 @@ class Panel:
             sport.current(0)
             court.set(True)
         def start_zone():
+            dynamic.set(False)
             enable_court()
             picker.start()
         def select_pose():
@@ -357,10 +359,26 @@ class Panel:
             apply_zone(coords)
         line_bar = frame(dialog)
         line_bar.pack(fill="x",padx=12,pady=(0,8))
+        def select_dynamic():
+            if not dynamic.get():
+                hint.configure(text="자동 추적 해제 · 전체 화면을 분석합니다.")
+                return
+            if (picker.coords or picker.active) and not messagebox.askyesno(
+                    "영역 전환","기존 고정 영역을 해제하고 자동 추적으로 전환할까요?",parent=dialog):
+                dynamic.set(False)
+                return
+            enable_court()
+            picker.clear()
+            hint.configure(text="목재 코트 상단을 추적합니다. 경계가 불분명하면 전체 화면을 사용합니다.")
+        tk.Checkbutton(line_bar,text="동적 경계 추적 (실험)",variable=dynamic,
+                       command=select_dynamic,bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
         button(line_bar,"첫 화면 라인 감지",detect_line,DARK,LIME).pack(side="left")
         button(line_bar,"영역 추천",suggest_zone,DARK,INK).pack(side="left",padx=4)
         button(line_bar,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
-        button(line_bar,"영역 해제",picker.clear,DARK,INK).pack(side="left")
+        def clear_zone():
+            dynamic.set(False)
+            picker.clear()
+        button(line_bar,"영역 해제",clear_zone,DARK,INK).pack(side="left")
         rim = []
 
         def select(e):
@@ -385,7 +403,7 @@ class Panel:
             if picker.active:
                 hint.configure(text="네 모서리를 모두 지정하거나 영역을 해제하세요.")
                 return
-            if (pose.get() or roles.get() or picker.coords) and (not court.get() or sport.current()!=0):
+            if (pose.get() or roles.get() or dynamic.get() or picker.coords) and (not court.get() or sport.current()!=0):
                 hint.configure(text="관절·심판·영역 설정에는 농구 분할 분석이 필요합니다.")
                 return
             if court.get() and sport.current()==0:
@@ -413,6 +431,8 @@ class Panel:
                     args.append("--recover-players")
                 if sideline.get():
                     args.append("--sideline")
+                if dynamic.get():
+                    args.append("--dynamic-court")
                 if picker.coords:
                     args += ["--zone"]+list(map(str,picker.coords))
             if rim and sport.current()==0:
@@ -423,8 +443,12 @@ class Panel:
                 for clip in clips:
                     self.lib.register(clip)
                 self.app.append(str(out/"report.json"))
-                if ("--teams" in args or "--recover-players" in args) and (out/"report.json").is_file():
+                if any(flag in args for flag in ("--teams","--recover-players","--dynamic-court")) and (out/"report.json").is_file():
                     report = json.loads((out/"report.json").read_text(encoding="utf8"))
+                    if "--dynamic-court" in args:
+                        stats = report["dynamic_court"]
+                        self.app.append("동적 경계 적용 %d장 · 전체 화면 %d장"%
+                                        (stats["active"],report["samples"]-stats["active"]))
                     if "--recover-players" in args:
                         self.app.append("선수 관측 복구 %d건"%report["recovered_players"])
                     if "--teams" in args:

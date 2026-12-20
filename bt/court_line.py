@@ -55,3 +55,32 @@ def line_zone(line):
     """Leave space above the estimated sideline for jumps and detector jitter."""
     left,right = (round(max(0,y-.09),4) for y in line)
     return [0,left,1,right,1,1,0,1]
+
+
+class BoundaryTracker:
+    """Only restrict the image after two compatible observations."""
+    def __init__(self):
+        self.previous = None
+        self.filtered = None
+        self.counts = dict(active=0,missing=0,acquiring=0,jump=0)
+
+    def update(self,line):
+        old = self.previous
+        self.previous = line
+        if line is None:
+            state = "missing"
+        elif old is None:
+            state = "acquiring"
+        elif max(abs(a-b) for a,b in zip(old,line))>.06:
+            state = "jump"
+        else:
+            state = "active"
+        self.counts[state] += 1
+        if state!="active":
+            self.filtered = None
+            return state,None
+        # Expand immediately if the far edge moves up. Tighten gradually
+        # only where both observations agree, including during zoom changes.
+        anchor = self.filtered or old
+        self.filtered = tuple(min(a,b,.55*c+.45*b) for a,b,c in zip(old,line,anchor))
+        return state,line_zone(self.filtered)
