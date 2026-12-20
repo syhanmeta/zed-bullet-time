@@ -31,6 +31,8 @@ class LiveFeed:
                 self.bridge = Bridge(hybrid,projection=projection)
             except OSError as exc:
                 print("UE preview unavailable:",exc,flush=True)
+        from .live_quality import QualityWindow
+        self.quality = QualityWindow(hybrid)
         self.recent = deque(maxlen=60)
         self.pending = queue.Queue(maxsize=1)
         self.last = 0
@@ -38,6 +40,7 @@ class LiveFeed:
         self.thread.start()
 
     def submit(self, tick, units, ring):
+        self.quality.submit(ring.pushed,tick.sync_time)
         meter = getattr(self.hybrid,"meter",None)
         if meter:
             meter.submit(0,tick.sync_time,tick.rgb[0])
@@ -87,6 +90,10 @@ class LiveFeed:
                     if self.bridge.connected:
                         record["ue_receipt"] = self.bridge.receipts.status(time.monotonic())
                         record["ue_lens_state"] = "lens_mismatch" if self.lens_error else self.bridge.lens_state
+                try:
+                    record["quality"] = self.quality.measure(now)
+                except Exception as exc:
+                    record["quality_error"] = type(exc).__name__
                 previous = (pushed, now, tick.ts_ms)
                 print("@live " + json.dumps(record), flush=True)
             except Exception as exc:
@@ -114,6 +121,9 @@ class Monitor:
         self.guide = Guide(self.window, app.canon_config, app.signal)
         top = frame(self.window)
         top.pack(fill="x")
+        from .live_quality_ui import QualityPanel
+        self.quality = QualityPanel(self.window)
+        button(top,"입력 품질",self.quality.open,WHITE,LIME).pack(side="right",padx=4)
         button(top, "구도 추천", self.guide.open, WHITE, "#ffbd77").pack(side="right", padx=10)
         self.header = label(top, "카메라 연결 중", 12, True, LIME)
         self.header.pack(fill="x", padx=16, pady=10)
@@ -154,10 +164,12 @@ class Monitor:
         if self.feedback:
             self.feedback.close()
             self.light_panel.close()
+        self.quality.close()
         self.guide.close()
         self.window.withdraw()
 
     def watch(self):
+        self.quality.refresh()
         if time.monotonic() - self.last > 3:
             if self.tracking and self.tracking.enabled:
                 self.tracking.clear()
@@ -173,6 +185,7 @@ class Monitor:
         from PIL import ImageTk
         from .studio import frame, label, WHITE, LIME
         self.last = time.monotonic()
+        self.quality.update(packet.get("quality"))
         views = packet["views"]
         times = [v["timestamp"] for v in views]
         skew = max(times) - min(times)

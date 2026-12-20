@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- LIVE DIRECTOR 입력 품질 30초 통계와 JSON. 영상·주소 미포함.
+
 - 테이크 검사에서 로컬 UE 리허설 가능. 신규 저장본부터 tilt_bias 포함. 구버전은 영상 전용.
 
 - 단일 stop 신호 회귀 수정 후 관련 34건 통과. UEQ7 영어 실행 오류 0줄.
@@ -186,6 +188,9 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/optical-sync · 입력 품질
+- 직전 전체 Python 488 + Node 21 통과. 이후 입력 품질 관련 46건 확인. 60/30 모의 29.93초 창에서 연속 누락 19장, 재사용 890장 구분.
 
 ### Codex · codex/optical-sync · 저장본 UE 리허설
 - UEQ9 --camera --review --english 송신·실제 픽셀·임시 액터·ACK 30건. test_take_review 12건. UEQ8은 모의 설정 source 누락으로 실행 전 중단 후 수정.
