@@ -10,20 +10,84 @@ root = os.environ["BT_FUSION_DIR"]
 sys.path.insert(0, root)
 
 
+_lease = None
+
+
+def runtime_slot(m, editor, importer):
+    """Dedicated map. Only the pooled UE 5.8 worker owns this namespace."""
+    global _lease
+    import msvcrt
+    from pathlib import Path
+    if not unreal.SystemLibrary.get_engine_version().startswith("5.8."):
+        raise RuntimeError("Orbit runtime requires UE 5.8")
+    content = Path(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_content_dir()))
+    folder = content/"OrbitRuntime58"
+    marker = folder/".orbit-owner"
+    if _lease is None:
+        if not folder.exists():
+            folder.mkdir()
+            marker.write_bytes(b"orbit-stage-v1")
+        if not marker.is_file() or marker.read_bytes()!=b"orbit-stage-v1":
+            raise RuntimeError("Orbit runtime directory is not owned by this worker")
+        lease = marker.open("r+b")
+        msvcrt.locking(lease.fileno(),msvcrt.LK_NBLCK,1)
+        _lease = lease
+    base = "/Game/OrbitRuntime58"
+    level = base+"/Orbit_Persistent"
+    seq = unreal.LevelSequenceEditorBlueprintLibrary
+    seq.close_level_sequence()
+    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+    if not world or world.get_path_name().split(".")[0]!=level:
+        if unreal.EditorAssetLibrary.does_asset_exist(level):
+            if not editor.load_level(level):
+                raise RuntimeError("Cannot load runtime map")
+        elif not editor.new_level(level):
+            raise RuntimeError("Cannot create runtime map")
+    for actor in importer.level_actors():
+        if actor.get_actor_label().startswith(("BT_OrbitSlotA_", "BT_OrbitSlotB_")):
+            importer.destroy_actor(actor)
+    if any(a.get_actor_label().startswith(("BT_OrbitSlotA_", "BT_OrbitSlotB_")) for a in importer.level_actors()):
+        raise RuntimeError("Previous slot actors still active")
+    state = folder/".last-slot"
+    slot = "B" if state.exists() and state.read_text()=="A" else "A"
+    state.write_text(slot)
+    tag = "OrbitSlot"+slot
+    m.update(take=tag,content_path=base+"/"+tag,sequence_name="LS_"+tag,
+             runtime_slot=slot,actor_prefix="BT_"+tag+"_")
+    return level
+
+
 def run(root=root, quit_after=True):
     import import_bullet_time as importer
     import render_bullet_time as mrq
     path = os.path.join(root, "manifest.json")
     with open(path, encoding="utf8") as f:
         m = json.load(f)
-    dest = m["content_path"]
-    level = dest + "/Map_" + m["take"]
     editor = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
-    if not editor.new_level(level):
-        raise RuntimeError("Cannot create " + level)
+    pooled = not quit_after and not m.get("object_layers")
+    if pooled:
+        level = runtime_slot(m,editor,importer)
+        path = os.path.join(root,"runtime.json")
+        with open(path,"w",encoding="utf8") as stream:
+            json.dump(m,stream)
+    else:
+        level = m["content_path"] + "/Map_" + m["take"]
+        if not editor.new_level(level):
+            raise RuntimeError("Cannot create " + level)
+    dest = m["content_path"]
     result = importer.build(path)
     if result["frames"] != 1:
         raise RuntimeError("Expected a single imported mesh")
+    saved = dest+"/M_Fused"
+    material = unreal.load_asset(saved) if pooled and unreal.EditorAssetLibrary.does_asset_exist(saved) else None
+    if not material:
+        material = create_material(dest)
+    result.update(runtime_slot=m.get("runtime_slot"),worker_pid=os.getpid())
+    actors = {a.get_actor_label(): a for a in importer.level_actors()}
+    finish(root,path,editor,level,importer,mrq,m,result,material,actors,quit_after)
+
+
+def create_material(dest):
     material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
         "M_Fused", dest, unreal.Material, unreal.MaterialFactoryNew())
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
@@ -33,7 +97,11 @@ def run(root=root, quit_after=True):
         raise RuntimeError("Vertex color material connection failed")
     mel.recompile_material(material)
     unreal.EditorAssetLibrary.save_loaded_asset(material, False)
-    actors = {a.get_actor_label(): a for a in importer.level_actors()}
+    return material
+
+
+def finish(root,path,editor,level,importer,mrq,m,result,material,actors,quit_after):
+    dest = m["content_path"]
     label = "BT_%s_Frame_%06d" % (m["take"], m["fusion"]["frame"])
     component = actors[label].static_mesh_component
     # Keep measured high-frequency vertex colour on nearly planar surfaces.
@@ -99,8 +167,35 @@ def serve(folder):
     ready = pool/"ready"
     active = None
     last = time.monotonic()
+    library = os.environ.get("BT_ORBIT_LIBRARY")
+    watcher = None
+    if library:
+        try:
+            import runpy
+            watcher = runpy.run_path(os.path.join(root,"highlight_library.py"))["Watch"](library)
+        except Exception as exc:
+            unreal.log_warning("Orbit archive not connected: "+repr(exc))
+    heartbeat = pool.parent/"live"
 
+    def live():
+        try:
+            return 0<=time.time()-heartbeat.stat().st_mtime<35
+        except OSError:
+            return False
+
+    # Saving a media asset can pump Slate recursively while a job is pending.
+    busy = False
     def tick(delta):
+        nonlocal busy
+        if busy:
+            return
+        busy = True
+        try:
+            poll(delta)
+        finally:
+            busy = False
+
+    def poll(delta):
         nonlocal active, last
         now = time.monotonic()
         if active == "starting":
@@ -116,7 +211,9 @@ def serve(folder):
             job.unlink()
             last = now
             active = None
-        if now-last>120 or (pool/"stop").exists():
+        if (now-last>120 and not live()) or (pool/"stop").exists():
+            if watcher:
+                watcher.close()
             ready.unlink(missing_ok=True)
             (pool/"stopped").touch()
             unreal.unregister_slate_post_tick_callback(handle)
@@ -126,6 +223,8 @@ def serve(folder):
             return
         if not ready.exists() or time.time()-ready.stat().st_mtime>1:
             ready.touch()
+        if watcher:
+            watcher.tick(delta)
         for job in pool.glob("*.job"):
             ready.unlink(missing_ok=True)
             active = "starting"

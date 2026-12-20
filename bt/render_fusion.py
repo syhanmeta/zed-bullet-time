@@ -140,7 +140,7 @@ def main(args):
 def launch(args, out, m):
     print(out, flush=True)
     scripts = Path(__file__).resolve().parents[1] / "unreal"
-    for name in ("render_fusion", "import_bullet_time", "render_bullet_time"):
+    for name in ("render_fusion", "import_bullet_time", "render_bullet_time", "highlight_library"):
         shutil.copyfile(scripts / (name + ".py"), out / (name + ".py"))
     env = dict(os.environ, BT_FUSION_DIR=str(out))
     env.pop("PYTHONPATH", None)

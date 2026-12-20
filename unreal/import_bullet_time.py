@@ -294,6 +294,8 @@ def import_frames(manifest, base_dir, content_path):
         except Exception:
             paths = []
         mesh = _find_static_mesh(paths)
+        if mesh is None and manifest.get("runtime_slot"):
+            raise RuntimeError("Slot import failed, refusing to reuse a previous frame")
         if mesh is None:  # Interchange may not fill imported_object_paths: scan the folder
             mesh = _find_static_mesh(unreal.EditorAssetLibrary.list_assets(dest, True, False))
         if mesh is None:

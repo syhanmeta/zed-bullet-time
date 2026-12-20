@@ -20,6 +20,24 @@ def register(subparsers):
     p.set_defaults(func=main)
 
 
+def measured_surface(take,frame,path):
+    """One depth view already gives connectivity. Avoid sparse voxel crossings."""
+    from .geometry import mesh_from_depth,transform_points
+    from .rig_quality import linear,write_mesh
+    cam = take.cameras[0]
+    depth = take.read_depth_m(cam.id,frame)
+    rgb = take.read_rgb(cam.id,frame)
+    stride = max(1,(cam.width+959)//960)
+    xyz,uv,faces = mesh_from_depth(depth,cam.fx,cam.fy,cam.cx,cam.cy,
+                                  stride=stride,max_rel_jump=.045)
+    if not len(faces):
+        raise ValueError("No valid depth surface at highlight frame")
+    x,y = (uv*[cam.width,cam.height]).astype(int).T
+    mesh = dict(positions=transform_points(cam.pose,xyz).astype("float32"),
+                colors=linear(rgb[y,x]).astype("float32"),indices=faces)
+    write_mesh(path,mesh,dict(frame=frame,cameras=1,source="measured_depth_grid",stride=stride))
+
+
 def add_backdrop(take,frame,source):
     """Bridge sparse far-field lattice gaps with measured depth triangles away from the action."""
     import numpy as np
@@ -122,6 +140,8 @@ def main(args):
         if args.mode=="pose":
             from .pose_replay import pose_mesh
             pose_mesh(take,frame,mesh)
+        elif args.mode in ("ue","dual-ue") and len(take.cameras)==1:
+            measured_surface(take,frame,mesh)
         else:
             run("fuse",*freeze,"--out",str(mesh),*options)
         project = ["--project",str(args.project)]
