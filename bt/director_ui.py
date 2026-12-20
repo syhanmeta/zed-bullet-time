@@ -19,6 +19,7 @@ class Director:
         self.suggestions = deque(maxlen=6)
         self.requested = deque(maxlen=16)
         self.tracks, self.ball, self.updated = [],None,0
+        self.observation = {}
         panel = frame(monitor.window, WHITE, padx=14,pady=12)
         panel.pack(side="right",fill="y",padx=6,pady=4)
         label(panel,"LIVE DIRECTOR",14,True,LIME).pack(fill="x")
@@ -77,6 +78,7 @@ class Director:
         if getattr(self.monitor, "guide", None):
             self.monitor.guide.reset()
         self.updated = 0
+        self.observation = {}
         self.detected_seq = -1
         self.suggestions.clear()
         self.list.delete(0,"end")
@@ -176,6 +178,14 @@ class Director:
             a,b,r = self.rim
             c.create_oval(x+(a-r/2)*w,y+b*h-4,x+(a+r/2)*w,y+b*h+4,outline="#ff9868",width=3)
         if p["clock"]-self.updated<.45:
+            for key,title,color in (("predicted","공 예측","#53cfee"),("hoop","골대 추정","#d0a5ff")):
+                from .court import visible_prediction
+                pos = (visible_prediction(self.observation,p["clock"]) if key=="predicted"
+                       else self.observation.get(key))
+                if pos and not (key=="hoop" and self.rim):
+                    u,v = x+pos[0]*w,y+pos[1]*h
+                    c.create_oval(u-10,v-10,u+10,v+10,dash=(4,3),outline=color,width=2)
+                    c.create_text(u,v-12,text=title,fill=color,anchor="s")
             for ident,box in self.tracks+([("BALL",self.ball)] if self.ball else []):
                 a,b,r,d = box[:4]
                 color = "#ffb685" if ident=="BALL" else "#77ecbe"
@@ -207,14 +217,16 @@ class Director:
                 seq,t,row = result
                 if t<self.since:
                     continue
-                tracks,ball,event = row if isinstance(row,tuple) else self.analyst.update(seq,t,**row)
+                result = row if isinstance(row,tuple) else self.analyst.update(seq,t,**row)
+                tracks,ball,event = result[:3]
                 if p["clock"]-t>.75 and not event:
                     continue
+                self.observation = result[3] if len(result)>3 else {}
                 self.tracks,self.ball = tracks,ball
                 self.detected_seq = seq
                 self.updated = t
                 self.info.configure(text="사람 %d    공 %s    지연 %.0f ms"%(
-                    len(self.tracks),"감지" if self.ball else "—",(time.monotonic()-t)*1000))
+                    len(self.tracks),"감지" if self.ball else "예측" if self.observation.get("predicted") else "—",(time.monotonic()-t)*1000))
                 if event:
                     self.suggest(event)
 

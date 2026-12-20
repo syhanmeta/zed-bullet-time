@@ -1,5 +1,6 @@
 """Reproducible local replay of a game file through the live detector."""
 import base64
+from contextlib import nullcontext
 import io
 import json
 import math
@@ -126,23 +127,31 @@ def run(args):
     levels = audio_levels(args.video) if args.audio else []
     events = []
     count = people = balls = 0
-    for count,row in enumerate(detect(args.video,args.hz,board,args.court,args.rim),1):
-        now = (count-1)/args.hz
-        people += bool(row["players"])
-        balls += bool(row["balls"])
-        _,_,event = analyst.update(count,now,**row)
-        if event:
-            event["decision_seconds"] = round(now-event["time"],3)
-            if board:
-                event["scoreboard"] = board.at(event["time"])
-            enrich(event,levels)
-            events.append(event)
-        if count%(args.hz*30)==0:
-            print("Analyzed %d s, %d candidates"%(count//args.hz,len(events)),flush=True)
+    hoops = predicted = 0
+    with ((args.out/"tracks.jsonl").open("x",encoding="utf8") if args.court else nullcontext()) as stream:
+        for count,row in enumerate(detect(args.video,args.hz,board,args.court,args.rim),1):
+            now = (count-1)/args.hz
+            obs = row.pop("court",None)
+            if obs:
+                predicted += bool(obs["predicted"])
+                hoops += bool(obs["hoop"])
+                stream.write(json.dumps(dict(sample=count,time=now,**obs))+"\n")
+            people += bool(row["players"])
+            balls += bool(row["balls"])
+            _,_,event = analyst.update(count,now,**row)
+            if event:
+                event["decision_seconds"] = round(now-event["time"],3)
+                if board:
+                    event["scoreboard"] = board.at(event["time"])
+                enrich(event,levels)
+                events.append(event)
+            if count%(args.hz*30)==0:
+                print("Analyzed %d s, %d candidates"%(count//args.hz,len(events)),flush=True)
     if not count:
         raise ValueError("no decodable video samples")
     report = dict(court=args.court,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
                   samples_with_players=people,samples_with_ball=balls,
+                  samples_with_hoop=hoops,samples_predicted=predicted,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
     if labels is not None:
         report["metrics"] = evaluate(events,labels)
@@ -171,7 +180,7 @@ def register(sub):
     p.add_argument("--hz",type=int,choices=range(2,31),default=10)
     p.add_argument("--scoreboard",type=Path)
     p.add_argument("--labels",type=Path)
-    p.add_argument("--court",action="store_true",help="Experimental basketball crops and orange ball classifier")
+    p.add_argument("--court",action="store_true",help="Experimental basketball crops and ball and hoop detection")
     p.add_argument("--clips",action="store_true")
     p.add_argument("--audio",action="store_true")
     p.set_defaults(func=main)

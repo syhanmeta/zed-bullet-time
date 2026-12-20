@@ -284,6 +284,12 @@ class Panel:
             dialog.destroy()
             self.app.start(args,complete)
 
+        def annotate():
+            from .court_labels import LabelDesk
+            dialog.destroy()
+            LabelDesk(self.win,path,self.lib.folder)
+
+        button(bar,"정답 표시",annotate,DARK,INK).pack(side="left")
         button(bar,"분석 후 후보 클립 등록",launch,LIME,DARK).pack(side="right")
         dialog.grab_set()
 

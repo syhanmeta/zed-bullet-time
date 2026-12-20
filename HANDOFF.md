@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- codex/court-training에서 로컬 CourtNet과 정답 표시를 연결했습니다. docs/COURT-MODEL.md의 환경 변수 설정 필요.
+
 - codex/basketball-vision에서 LIVE와 경기 리허설에 선택형 농구 분할 분석과 작은 농구공 분류기를 추가했습니다. docs/LIVE-DIRECTOR.md에 설치 조건과 표본 비교가 있습니다. Python 532개, Node 21개 통과.
 
 - codex/live-director-v2에서 CAM 01 분석과 UI를 분리하고 후보 보존, 중요도·구도·깊이 기록, 지연 승인 구간 절단, 슛·블록 추정과 MP4 리허설을 구현했습니다. Python 526개, Node 21개 통과. docs/LIVE-DIRECTOR.md 참고.
@@ -149,6 +151,8 @@
 
 ## 다음 할 일 (우선순위)
 
+- 공 전용 검증 개선 → 가림 복원 → 백보드 → 선수 ID·관절 → 점수·시간 반영 순서입니다.
+
 - 고정 카메라 실제 경기에서 공 중심과 가림 구간을 라벨링해 별도 검증 세트로 평가하세요. 현재 공 추적은 실험 단계입니다. Auto 기본 활성화 금지. 렌더와 동시 실행 시 추론 지연도 측정하세요.
 
 - 고정 카메라 실제 경기 영상에 정답 시각과 종류를 표시하고 rehearse --labels로 평가하세요. 전광판은 CLI 고정형 7세그먼트, 음량은 파일 분석만 지원합니다. 실시간 멀티모달 판정과 실장비 장시간 검증은 남아 있습니다.
@@ -201,6 +205,8 @@
 
 ## 열린 질문 / 결정 필요
 
+- 연속 가림과 백보드 모서리, 선수별 관절 및 경기 시계 정답이 있는 별도 경기 확보 필요.
+
 - ~~자동 매트 프레임 간 깜빡임~~ → `--matte auto-fixed`로 해결(실물 ZED 검증 완료).
 - ~~링 리그 멀티 SVO 재생~~ → `--svo cam0.svo2,cam1.svo2,... --calib zed360.json`으로 구현 완료.
 - ~~언리얼 CineCamera 주점(`cx, cy`) 센서 오프셋 부호 규약~~ → UE 5.8.4 `MinimalViewInfo.calculate_projection_matrix`로 부호 규약 확정 및 적용 완료.
@@ -209,6 +215,10 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### 2026-12-20 · Codex · branch `codex/court-training` @ 24ad274
+- 중단된 bt/court*, director UI·worker, highlight_ui, rehearsal, tools/*court*, director_vision과 test_court_tracking을 인수했습니다. 학습 경로 설정과 지연 화면 만료를 보완했습니다.
+- 초기 Python 541개, Node 21개 통과. E-BARD 시험 6경기 180장 JPEG 경로 공 정밀도 85.7%, 재현율 60.4%. 실제 ZED·PTZ·UE 미검증. 다음은 검증 경기에서 공 개선 확인입니다.
 
 ### Codex · codex/basketball-vision · 분할 분석 및 농구공 실험
 - NBA 중계 세 구간의 같은 285장에서 인물 검출 표본 93 → 265장. 합성 CNN 초기 후보는 유니폼과 전광판 오탐이 많았습니다. 명암·주변 인물·시간 필터 조정 후 공은 어빙 드리블 2장에서만 확인했습니다. 덩크/블록/슛 분류 성공 0건. 일반 점프 자동 저장은 실험 모드에서 제한합니다.

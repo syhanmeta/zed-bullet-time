@@ -53,11 +53,12 @@ class Detector:
                         confirm = Confirmation()
                         current = analyst
                     row = confirm.filter(clock,row,getattr(analyst,"rim",None))
+                observation = row.pop("court",None)
                 if analyst is not None:
                     tracks,ball,event = analyst.update(seq,clock,**row)
                     if event:
                         self.publish((clock,event),self.events)
-                    row = tracks,ball,None
+                    row = (tracks,ball,None,observation) if observation else (tracks,ball,None)
                 self.publish((seq,clock,row))
         except (OSError,ValueError):
             if not self.closed:

@@ -29,7 +29,8 @@ def infer(model,prepare,image,finder):
                 boxes["players" if category==1 else "balls"].append(restore(box+[score],crop,image.size))
     if finder:
         boxes = {key:merge(value) for key,value in boxes.items()}
-        boxes["orange"] = finder.find(image)
+        from court_net import locate
+        boxes["centres"] = locate(finder,image)
     return boxes
 
 
@@ -43,10 +44,10 @@ def main():
     prepare = weights.transforms()
     finder = None
     if "--court" in sys.argv:
-        from basketball import BallFinder
-        finder = BallFinder()
+        from court_net import load
         if torch.cuda.is_available():
             model.cuda()
+        finder = load(device=next(model.parameters()).device)
     with torch.inference_mode():
         for line in sys.stdin:
             image = Image.open(io.BytesIO(base64.b64decode(line))).convert("RGB")

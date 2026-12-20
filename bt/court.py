@@ -35,10 +35,74 @@ def merge(boxes):
     return kept
 
 
+# Normalized centre confidence thresholds, selected on the validation games.
+BALL_SCORE = .55
+HOOP_SCORE = .55
+
+
+def accepted(point,cutoff):
+    return (point is not None and len(point)==3 and
+            0<=point[0]<=1 and 0<=point[1]<=1 and cutoff<=point[2]<=1)
+
+
+class BallTrack:
+    """Display only. Estimates never become evidence for a mark, camera or score."""
+    def __init__(self):
+        self.history = []
+        self.last = None
+
+    def update(self,now,point):
+        if self.last is not None and (now<=self.last or now-self.last>.2):
+            self.history.clear()
+        self.last = now
+        if self.history and now-self.history[-1][0]>.2:
+            self.history.clear()
+        if point:
+            if self.history:
+                t,x,y = self.history[-1]
+                if math.hypot(x-point[0],y-point[1])>min(.24,.04+2*(now-t)):
+                    self.history.clear()
+            self.history = self.history[-1:]+[(now,point[0],point[1])]
+        elif len(self.history)==2:
+            (t,x,y),(end,u,v) = self.history
+            dt = end-t
+            if .012<=dt<=.2 and now-end<=min(.2,2*dt):
+                k = (now-end)/dt
+                a,b = u+(u-x)*k,v+(v-y)*k
+                if 0<=a<=1 and 0<=b<=1:
+                    return [a,b]
+        return None
+
+
+def court_measurement(now,row,tracker):
+    ball,hoop = row.pop("centres")
+    if not accepted(ball,BALL_SCORE):
+        ball = None
+    if not accepted(hoop,HOOP_SCORE):
+        hoop = None
+    # Analyst consumes measured centres only. Box size is a display approximation.
+    row.pop("orange",None)
+    row["balls"] = []
+    if ball:
+        x,y,p = ball
+        dx,dy = min(.011,x,1-x),min(.02,y,1-y)
+        row["balls"] = [[x-dx,y-dy,x+dx,y+dy,p]]
+    obs = dict(ball=ball,hoop=hoop,predicted=tracker.update(now,ball))
+    if obs["predicted"]:
+        obs["expires"] = tracker.history[-1][0]+.2
+    return obs
+
+
+def visible_prediction(obs, now):
+    if now <= obs.get("expires", -math.inf):
+        return obs.get("predicted")
+
+
 class Confirmation:
     """Prefer moving orange candidates seen twice. Keep classic detector fallback."""
     def __init__(self):
         self.last = -1e9
+        self.tracker = BallTrack()
         self.previous = []
         self.people = []
         self.tracked = []
@@ -59,6 +123,9 @@ class Confirmation:
         return False
 
     def filter(self,now,row,rim=None):
+        if "centres" in row:
+            row["court"] = court_measurement(now,row,self.tracker)
+            return row
         proposals = merge([b for b in row.pop("orange",[]) if b[4]>=.95])
         self.people = [(t,p) for t,p in self.people if 0<now-t<=.20][-4:]
         nearby = row["players"]+[p for _,boxes in self.people for p in boxes]

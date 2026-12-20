@@ -1,0 +1,117 @@
+import json
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+from bt import rehearsal
+from bt.court import Confirmation, BallTrack
+from bt.court_labels import save_example, get_frame
+from bt.director import Analyst
+
+
+def packet(x=.4,p=.99):
+    return dict(players=[], balls=[], centres=[[x,.3,p],[.7,.2,.85]])
+
+
+def test_delayed_display():
+    from bt.court import visible_prediction
+    track = Confirmation()
+    track.filter(0,packet())
+    track.filter(.1,packet(.42))
+    obs = track.filter(.2,packet(p=0))["court"]
+    assert visible_prediction(obs,.29)
+    assert visible_prediction(obs,.301) is None
+
+
+def test_display_extrapolation_excluded_from_analyst():
+    track = Confirmation()
+    analyst = Analyst(rim=(.5,.32,.11))
+    for i,score in enumerate((.99,.9,.1,.1,.1)):
+        row = track.filter(i/10,packet(.4+.02*i,score))
+        info = row.pop("court")
+        assert info["hoop"]==[.7,.2,.85]
+        if i in (2,3):
+            assert info["predicted"]==pytest.approx([.4+.02*i,.3])
+        else:
+            assert info["predicted"] is None
+        _,ball,event = analyst.update(i+1,i/10,**row)
+        assert event is None
+        assert bool(ball)==(i<2)
+    assert len(analyst.balls)==2
+
+
+@pytest.mark.parametrize("after",[-1,.1,.301,2.1])
+def test_reset_and_missing_timestamps(after):
+    track = BallTrack()
+    track.update(0,[.3,.3])
+    track.update(.1,[.4,.3])
+    assert track.update(after,None) is None
+
+
+def test_discontinuous_observation_and_edges():
+    track = BallTrack()
+    for t,x in [(0,.1),(.1,.9),(.2,.98)]:
+        track.update(t,[x,.4])
+        assert track.update(t+.03,None) is None
+    assert Confirmation().filter(1,packet(float("nan")))["balls"]==[]
+
+
+def test_label_validation_and_reuse(tmp_path):
+    im = Image.new("RGB",(20,30))
+    dest = tmp_path/"label"
+    for points in ({"ball":[1,.3]},{"ball":[float("nan"),0],"hoop":None}):
+        with pytest.raises(ValueError):
+            save_example(dest,"game.mp4",50,im,points)
+    assert not dest.exists()
+    save_example(dest,"game.mp4",50,im,{"ball":[.25,.6],"hoop":None})
+    old = next(dest.glob("*.jpg")).read_bytes()
+    with pytest.raises(ValueError):
+        save_example(dest,"game.mp4",50,Image.new("RGB",(1,1)),{"ball":None,"hoop":None})
+    assert next(dest.glob("*.jpg")).read_bytes()==old
+    assert json.loads(next(dest.glob("*.json")).read_text())["ball"]==[.25,.6]
+
+
+def test_rehearsal_telemetry(tmp_path,monkeypatch):
+    from bt.__main__ import main
+    def fake(*_):
+        c = Confirmation()
+        for i in range(4):
+            yield c.filter(i/10,packet(.3+i*.01,.8 if i<2 else .1))
+    monkeypatch.setattr(rehearsal,"detect",fake)
+    video = tmp_path/"game.mp4"
+    video.touch()
+    out = tmp_path/"qa"
+    assert main(["rehearse","--court","--video",str(video),"--out",str(out)])==0
+    report = json.loads((out/"report.json").read_text())
+    assert report["samples_with_ball"]==2 and report["samples_predicted"]==2
+    assert report["samples_with_hoop"]==4 and report["events"]==[]
+    rows = [json.loads(s) for s in (out/"tracks.jsonl").read_text().splitlines()]
+    assert rows[2]["predicted"] and not rows[2]["ball"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"),reason="ffmpeg required")
+def test_label_desk(tmp_path):
+    import tkinter as tk
+    from bt.court_labels import LabelDesk
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("No display")
+    root.withdraw()
+    try:
+        video = tmp_path/"코트.mp4"
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=size=320x180:duration=1",
+                        str(video)],check=True)
+        desk = LabelDesk(root,video,tmp_path)
+        root.update()
+        desk.seek(100)
+        desk.mark("ball",SimpleNamespace(x=100,y=100))
+        desk.mark("hoop",None)
+        desk.save()
+        assert desk.count==1 and len(list(desk.folder.glob("*.json")))==1
+        desk.seek(2000)
+        assert desk.current==100
+    finally:
+        root.destroy()
