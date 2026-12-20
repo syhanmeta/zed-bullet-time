@@ -37,6 +37,7 @@ class Planner:
         label(top,"ORBIT   /   카메라 배치",14,True,INK).pack(side="left",padx=16,pady=10)
         label(top,"오프라인  ·  모터 제어 없음",9,True,LIME).pack(side="left")
         button(top,"배치 추천",self.search,LIME,DARK,12,5).pack(side="right",padx=10)
+        button(top,"동선 리허설",self.rehearse,DARK,"#ffbd77",9,5).pack(side="right")
         for title,az,el in [("평면",0,90),("측면",90,22),("3D",32,40)]:
             button(top,title,lambda a=az,e=el:self.view(a,e),DARK,INK,10,5).pack(side="right",padx=3)
         base = frame(win,WHITE)
@@ -119,6 +120,13 @@ class Planner:
         win.protocol("WM_DELETE_WINDOW",self.close)
         win.grab_set()
         self.schedule()
+
+    def rehearse(self):
+        from .framing_demo import Rehearsal
+        try:
+            return Rehearsal(self, self.config())
+        except ValueError:
+            self.status.configure(text="배치와 분석 영역의 숫자를 확인하세요.", fg=COLORS[0])
 
     def search(self):
         from .rig_search_ui import Search

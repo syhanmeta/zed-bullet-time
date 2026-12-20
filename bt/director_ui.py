@@ -71,6 +71,10 @@ class Director:
     def reset(self,*args):
         if getattr(self.monitor,"tracking",None):
             self.monitor.tracking.clear()
+        if getattr(self.monitor, "guide", None):
+            self.monitor.guide.reset()
+        self.updated = 0
+        self.detected_seq = -1
         self.suggestions.clear()
         self.list.delete(0,"end")
         self.analyst = Analyst(tuple(PRESETS)[self.sport.current()],self.rim)

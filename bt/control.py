@@ -338,7 +338,7 @@ class Console:
             try:
                 self.live_proc.stdin.write(command)
                 self.live_proc.stdin.flush()
-                if command.startswith(("aim ","ptz ")):
+                if command.startswith(("aim ","ptz ","guide ")):
                     return
                 self.monitor.message.configure(text="저장 중…" if command.startswith("mark ") else "종료 중…")
                 if command.startswith("q"):

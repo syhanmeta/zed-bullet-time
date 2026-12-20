@@ -14,6 +14,7 @@ from PIL import Image
 class LiveFeed:
     def __init__(self,hybrid=None):
         self.hybrid = hybrid
+        self.guide_enabled = False
         self.bridge = None
         if os.environ.pop("BT_UE_PREVIEW","")=="1":
             from .ue_live import Bridge
@@ -35,7 +36,7 @@ class LiveFeed:
             return
         self.last = now
         self.pending.put_nowait((tick, [(u.cam.serial, u.dropped()) for u in units],
-                                 len(ring), ring.capacity, ring.pushed, now))
+                                 len(ring), ring.capacity, ring.pushed, now, units[0].cam))
 
     def encode(self):
         previous = None
@@ -43,7 +44,7 @@ class LiveFeed:
             item = self.pending.get()
             if item is None:
                 return
-            tick, devices, count, capacity, pushed, now = item
+            tick, devices, count, capacity, pushed, now, front = item
             views = []
             try:
                 for i, (rgb, depth, ts) in enumerate(zip(tick.rgb, tick.depth_mm, tick.ts_ms)):
@@ -66,6 +67,9 @@ class LiveFeed:
                     cutoff = now-lookahead(self.hybrid.cfg)
                     stamp = next((t for t in reversed(self.recent) if t<=cutoff),None)
                     record["canon"] = self.hybrid.metadata(stamp)
+                    if self.guide_enabled:
+                        from .framing import depth_packet
+                        record["guide_depth"] = depth_packet(front, tick.depth_mm[0])
                 if self.bridge:
                     record["ue_connected"] = self.bridge.connected
                 previous = (pushed, now, tick.ts_ms)
@@ -91,7 +95,12 @@ class Monitor:
         self.window.minsize(920, 560)
         self.window.configure(bg=DARK)
         self.window.protocol("WM_DELETE_WINDOW", self.hide)
-        self.header = label(self.window, "카메라 연결 중", 12, True, LIME)
+        from .framing_ui import Guide
+        self.guide = Guide(self.window, app.canon_config, app.signal)
+        top = frame(self.window)
+        top.pack(fill="x")
+        button(top, "구도 추천", self.guide.open, WHITE, "#ffbd77").pack(side="right", padx=10)
+        self.header = label(top, "카메라 연결 중", 12, True, LIME)
         self.header.pack(fill="x", padx=16, pady=10)
         bar = frame(self.window, WHITE)
         bar.pack(side="bottom", fill="x")
@@ -118,6 +127,7 @@ class Monitor:
     def hide(self):
         if self.tracking:
             self.tracking.clear()
+        self.guide.close()
         self.window.withdraw()
 
     def watch(self):
@@ -188,5 +198,6 @@ class Monitor:
             picture.create_image(w/2,h/2,image=picture.photo)
             if i == 0:
                 self.director.show(packet, picture)
+                self.guide.show(packet, self.director, picture, im)
                 if self.tracking and "canon" in packet:
                     self.tracking.update(packet,picture)
