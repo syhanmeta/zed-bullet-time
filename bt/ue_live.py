@@ -2,6 +2,7 @@
 from collections import deque
 import io
 import json
+import select
 import socket
 import struct
 import threading
@@ -12,10 +13,21 @@ from PIL import Image
 from .canon import match_frames
 from .frame_sync import limit,lookahead
 from .freed import sample_at
+from .ue_receipts import Receipts
 
 
 def preview(image):
     image.thumbnail((640,360))
+    # Avoid stretching a 4:3 source onto a 16:9 render target.
+    w,h = image.size
+    if 9*w!=16*h:
+        scale = min(640/w,360/h)
+        size = max(1,round(w*scale)),max(1,round(h*scale))
+        canvas = Image.new("RGB",(640,360))
+        canvas.paste(image.resize(size),((640-size[0])//2,(360-size[1])//2))
+        image = canvas
+    elif image.mode!="RGB":
+        image = image.convert("RGB")
     buf = io.BytesIO()
     image.save(buf,"JPEG",quality=85)
     return buf.getvalue()
@@ -23,7 +35,7 @@ def preview(image):
 
 def packet(sequence,stamp,front,hybrid):
     rear = b""
-    info = dict(sequence=sequence,monotonic=stamp,skew_ms=None,freed=None)
+    info = dict(sequence=sequence,monotonic=stamp,skew_ms=None,freed=None,ack_version=1)
     if hybrid:
         frames = hybrid.snapshot()
         cfg = hybrid.cfg
@@ -57,6 +69,7 @@ class Bridge:
             raise
         self.stop = threading.Event()
         self.connected = False
+        self.receipts = Receipts(self.delay)
         self.pending = deque(maxlen=2)
         self.thread = threading.Thread(target=self.run,daemon=True)
         self.thread.start()
@@ -75,10 +88,17 @@ class Bridge:
                 return
             with client:
                 client.settimeout(.4)
+                client.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                 waiting = deque(maxlen=256)
+                self.receipts = Receipts(self.delay)
                 self.connected = True
                 try:
                     while not self.stop.is_set():
+                        if select.select([client],[],[],0)[0]:
+                            data = client.recv(4096)
+                            if not data:
+                                break
+                            self.receipts.accept(data,time.monotonic())
                         if self.pending:
                             seq,stamp,rgb = self.pending.popleft()
                             waiting.append((seq,stamp,preview(Image.fromarray(rgb))))
@@ -87,7 +107,9 @@ class Bridge:
                         while waiting and waiting[0][1]+self.delay<=now:
                             ready = waiting.popleft()
                         if ready and now-ready[1]<self.delay+.5:
-                            client.sendall(packet(*ready,self.hybrid))
+                            data = packet(*ready,self.hybrid)
+                            self.receipts.record(ready[0],ready[1],time.monotonic())
+                            client.sendall(data)
                         elif not self.pending:
                             self.stop.wait(.003)
                 except (OSError,ValueError):

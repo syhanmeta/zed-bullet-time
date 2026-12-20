@@ -220,6 +220,14 @@ python -m bt object-layers --take $p --mesh "$p/quality01/best.glb" --plane 408 
 
 참고 자료는 [Stereolabs 영상 시각](https://docs.stereolabs.com/docs/development/zed-sdk/modules/sensors/time-synchronization), [Epic Timed Data Monitor](https://dev.epicgames.com/documentation/unreal-engine/timed-data-monitor-in-unreal-engine), [광학 신호를 이용한 동기 평가 연구](https://pmc.ncbi.nlm.nih.gov/articles/PMC8473271/)입니다. 여기서 구현한 밝기 전환 추정기는 별도 구현입니다.
 
+### UE 5.8 텍스처 상태 확인
+
+기존 동기 영상 전송을 켜고 최신 `unreal/orbit_live.py` 수신기를 실행하면 LIVE DIRECTOR가 소켓 연결과 UE 텍스처 그리기 응답을 따로 표시합니다. 응답은 UE 에디터에서 캔버스 그리기 호출을 마친 시점에 보냅니다. 전체 시간은 정면 미디어 시각부터 PC가 응답을 받을 때까지로 매칭 대기 시간을 포함합니다. 전송 후 시간은 소켓으로 보낸 뒤부터 응답까지입니다. 둘 다 디스플레이 발광까지 걸린 시간은 아닙니다.
+
+- 최근 최대 90개 응답 사이에 확인되지 않은 입력 번호를 집계합니다. 최신 프레임을 우선하므로 에디터 부하에 따라 일부 번호를 건너뜁니다. 응답이 0.75초 넘게 없으면 경고합니다. 구형 수신기는 응답 대기 상태로 남습니다.
+- 4:3 같은 다른 비율의 소스는 검은 여백으로 맞춥니다. 후면 매칭 실패 시 해당 타깃을 비우고 FreeD도 제외합니다. FreeD만 빠진 경우 영상은 유지합니다.
+- `python tools/test_ue_sync.py captures/ue-check`와 `python tools/test_ue_sync.py captures/ue-drop --dropout`은 각각 새 출력 폴더와 별도 UE 에디터를 사용합니다. `BT_UE_PROJECT` 환경 변수로 테스트용 .uproject를 지정하세요. 두 번째 시험은 FreeD 단절 → 후면 누락 → 전체 중단 → 복귀를 확인합니다. 실물 카메라는 사용하지 않습니다.
+
 ### FreeD 구동 진단
 
 CR-N300 조합으로 **LIVE DIRECTOR → FreeD 진단**을 열면 수신한 D1 각도와 XC 요청이 성공한 마지막 절대각의 차이를 봅니다. 진단 창은 카메라를 구동하지 않습니다. FreeD ID, 수신 주기, 최근 10초간 팬·틸트 오차를 표시합니다. **CSV 저장**은 최근 최대 1,500개 미리보기 시점의 수치와 상태만 기록합니다. 원본 UDP 패킷 전체를 기록하는 기능은 아닙니다.

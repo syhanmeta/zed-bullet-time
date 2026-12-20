@@ -23,18 +23,26 @@ def main():
     folder = Path(sys.argv[1]).resolve()
     folder.mkdir(parents=True,exist_ok=False)
     report = folder/"test.json"
+    dropout = "--dropout" in sys.argv[2:]
+    outage = None
+    stale = False
     frames = deque(maxlen=180)
+    receipts = []
     buf = io.BytesIO()
     Image.new("RGB",(640,360),"blue").save(buf,"JPEG")
-    front = np.zeros((360,640,3),np.uint8)
+    front = np.zeros((360,480,3),np.uint8)
     front[:,:,0] = 250
-    hybrid = SimpleNamespace(snapshot=lambda:list(frames),cfg=dict(delay=80,tolerance=40),freed=None)
+    samples = deque(maxlen=180)
+    pose = dict(camera_id=7,pan=13.5,tilt=-2,roll=0,zoom=850,focus=20)
+    hybrid = SimpleNamespace(snapshot=lambda:list(frames),cfg=dict(delay=80,tolerance=40,
+                             freed_delay=10,freed_port=5555),
+                             freed=SimpleNamespace(snapshot=lambda:list(samples)))
     bridge = Bridge(hybrid)
     script = ROOT/"unreal/test_orbit_editor.py"
     try:
         proc = subprocess.Popen([str(editor),str(project),'-ExecCmds=py '+script.as_posix(),
                                  '-unattended','-nosplash','-nop4','-windowed','-NoSound','-NoThrottling',
-                                 '-abslog='+str(folder/"editor.log")],env=dict(os.environ,ORBIT_TEST_REPORT=str(report)),
+                                 '-abslog='+str(folder/"editor.log")],env=dict(os.environ,ORBIT_TEST_REPORT=str(report),ORBIT_TEST_DROPOUT=str(int(dropout))),
                                  creationflags=subprocess.CREATE_NO_WINDOW)
         start = time.monotonic()
         i = j = 0
@@ -43,20 +51,50 @@ def main():
             if now>150:
                 proc.terminate()
                 raise TimeoutError("editor timeout")
+            if dropout and outage is None and len(receipts)>=15:
+                outage = now
+            phase = now-outage if outage is not None else -1
             while j*1001/60000<=now:
-                frames.append((start+j*1001/60000,buf.getvalue()))
+                moment = start+j*1001/60000
+                if not .7<=phase<1.4:
+                    frames.append((moment,buf.getvalue()))
+                if not 0<=phase<1.4:
+                    samples.append((moment-.07,pose))
                 j += 1
             if i/30<=now:
-                bridge.submit(SimpleNamespace(rgb=[front],sync_time=start+i/30),i)
+                if not 1.4<=phase<3.1:
+                    bridge.submit(SimpleNamespace(rgb=[front],sync_time=start+i/30),i)
                 i += 1
+            receipt = bridge.receipts.status(time.monotonic())
+            if receipt["state"]=="stale":
+                stale = True
+            if receipt["state"]=="drawn" and (not receipts or receipt["sequence"]!=receipts[-1]["sequence"]):
+                receipts.append(receipt)
             time.sleep(.002)
         data = json.loads(report.read_text())
+        (folder/"receipts.json").write_text(json.dumps(receipts,indent=2),encoding="utf8")
+        if dropout:
+            stages = {row["stage"] for row in data}
+            assert {"paired","pose_lost","rear_lost","cleared","recovered"}<=stages,stages
+            assert stale and any(not r["rear"] for r in receipts)
+            assert any(r["rear"] and not r["freed"] for r in receipts)
+            for row in data:
+                a,b = row["pixels"]
+                assert (a[0]>180)==(row["stage"]!="cleared")
+                assert (b[2]>180)==(row["stage"] not in ("rear_lost","cleared"))
+            print("dropout verified",len(data),"frames",sorted(stages))
+            return
         assert len(data)==30
+        assert len(receipts)>=5 and all(r["rear"] and r["freed"] for r in receipts),len(receipts)
+        assert len({r["sequence"] for r in receipts}&{r["sequence"] for r in data})>=5
         for row in data:
             a,b = row["pixels"]
             assert a[0]>180 and b[2]>180 and a[2]<60 and b[0]<60, row
             assert abs(row["skew_ms"])<=8.35
-        print(len(data),data[0],data[-1])
+            assert row["left_red"]<20, row
+            assert row["freed"]["pan"]==13.5, row
+        print("verified",len(data),"pairs,",len(receipts),"editor responses, p95 ms",
+              np.percentile([r["total_ms"] for r in receipts],95))
     finally:
         bridge.close()
 

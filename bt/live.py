@@ -75,6 +75,8 @@ class LiveFeed:
                         record["guide_depth"] = depth_packet(front, tick.depth_mm[0])
                 if self.bridge:
                     record["ue_connected"] = self.bridge.connected
+                    if self.bridge.connected:
+                        record["ue_receipt"] = self.bridge.receipts.status(time.monotonic())
                 previous = (pushed, now, tick.ts_ms)
                 print("@live " + json.dumps(record), flush=True)
             except Exception as exc:
@@ -105,6 +107,7 @@ class Monitor:
         button(top, "구도 추천", self.guide.open, WHITE, "#ffbd77").pack(side="right", padx=10)
         self.header = label(top, "카메라 연결 중", 12, True, LIME)
         self.header.pack(fill="x", padx=16, pady=10)
+        self.ue_status = label(self.window,"",9,color=LIME)
         bar = frame(self.window, WHITE)
         bar.pack(side="bottom", fill="x")
         self.save = button(bar, "●  이벤트 저장   F8", lambda: app.signal("\n"), LIME, DARK)
@@ -149,6 +152,8 @@ class Monitor:
             if self.tracking and self.tracking.enabled:
                 self.tracking.clear()
             self.header.configure(text="영상 수신 대기 중 · 연결을 확인하세요", fg="#ff966f")
+            if self.ue_status.winfo_manager():
+                self.ue_status.configure(text="UE  ·  영상 수신 대기",fg="#ff966f")
             self.save.configure(state="disabled")
             self.app.save_button.configure(state="disabled")
         self.window.after(1000, self.watch)
@@ -173,7 +178,27 @@ class Monitor:
             sync = "최근 매칭 %+.1f ms"%error if error is not None else "매칭 대기"
             warn = warn or error is None
         if "ue_connected" in packet:
-            sync += " · UE 연결" if packet["ue_connected"] else " · UE 대기"
+            if not self.ue_status.winfo_manager():
+                self.ue_status.pack(fill="x",before=self.panel,padx=16,pady=(0,4))
+            receipt = packet.get("ue_receipt",{})
+            state = receipt.get("state")
+            healthy = state=="drawn"
+            message = "UE  ·  연결 대기"
+            if packet["ue_connected"]:
+                message = "UE  ·  소켓 연결됨  /  에디터 그리기 응답 대기"
+            if state=="stale":
+                message = "UE  ·  그리기 응답 지연  /  마지막 확인 #%d"%receipt["sequence"]
+            if healthy:
+                message = ("UE 텍스처  #%d     %.0f ms  (전송 후 %.0f ms)     %s fps    ·    최근 %d회 중간 미확인 %d장"%
+                           (receipt["sequence"],receipt["total_ms"],receipt["ack_ms"],
+                            receipt["fps"] or "–",receipt["samples"],receipt["skipped"]))
+                if "canon" in packet:
+                    message += "    /    후면 "+("확인" if receipt["rear"] else "누락")
+                    healthy = receipt["rear"]
+                    if self.app.canon_config.get("freed_port"):
+                        message += "    FreeD "+("확인" if receipt["freed"] else "누락")
+                        healthy = healthy and receipt["freed"]
+            self.ue_status.configure(text=message,fg=LIME if healthy else "#ff966f")
         self.header.configure(text="LIVE    %d CAM    /    %s    /    %.1f fps    /    버퍼 %d / %d" %
                               (count, sync, packet["fps"], packet["filled"], packet["capacity"]),
                               fg="#ff966f" if warn else LIME)

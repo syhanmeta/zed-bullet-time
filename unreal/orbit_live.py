@@ -1,6 +1,7 @@
 """Run via 'py .../orbit_live.py' in UE 5.8 Editor. Run again to disconnect."""
 import builtins
 import json
+import select
 import socket
 import struct
 import threading
@@ -30,6 +31,8 @@ def receive(sock):
 class Orbit:
     def __init__(self):
         self.queue = deque(maxlen=1)
+        self.receipts = deque(maxlen=32)
+        self.session = 0
         self.stop = threading.Event()
         self.targets = []
         self.world = None
@@ -44,8 +47,17 @@ class Orbit:
             try:
                 with socket.create_connection(("127.0.0.1",19858),timeout=1) as sock:
                     sock.settimeout(4)
+                    sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+                    self.session += 1
+                    self.receipts.clear()
                     while not self.stop.is_set():
-                        self.queue.append(receive(sock))
+                        while self.receipts:
+                            session,ack = self.receipts.popleft()
+                            if session==self.session:
+                                sock.sendall(ack)
+                        if select.select([sock],[],[],.003)[0]:
+                            meta,front,rear = receive(sock)
+                            self.queue.append((self.session,time.monotonic(),meta,front,rear))
             except (OSError,EOFError,ValueError):
                 self.stop.wait(.5)
 
@@ -69,7 +81,10 @@ class Orbit:
                 if self.last and time.monotonic()-self.last>.75:
                     self.clear()
                 return
-            meta,front,rear = self.queue.pop()
+            session,arrived,meta,front,rear = self.queue.pop()
+            if session!=self.session or time.monotonic()-arrived>.75:
+                self.clear()
+                return
             if not self.targets:
                 self.targets = [lib.create_render_target2d(world,640,360,unreal.TextureRenderTargetFormat.RTF_RGBA8) for _ in range(2)]
             for target,data in zip(self.targets,(front,rear)):
@@ -89,6 +104,9 @@ class Orbit:
             self.meta = dict(meta,matched=bool(rear))
             self.last = time.monotonic()
             self.count += 1
+            if meta.get("ack_version")==1:
+                flags = (1 if rear else 0) | (2 if rear and meta.get("freed") else 0)
+                self.receipts.append((session,struct.pack("!4sQB",b"ORA1",meta["sequence"],flags)))
             if self.count==1:
                 unreal.log("Orbit Studio received live video")
         except Exception as exc:
@@ -100,6 +118,8 @@ class Orbit:
             return
         self.stop.set()
         unreal.unregister_slate_post_tick_callback(self.handle)
+        if self.targets:
+            self.clear()
         self.targets = []
         self.world = None
 
