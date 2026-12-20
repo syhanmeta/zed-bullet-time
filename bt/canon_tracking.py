@@ -155,8 +155,9 @@ class Driver:
 
     def run(self):
         h = self.h
+        interrupt = getattr(h,"motor_stop",h.stop)
         while True:
-            closing = getattr(h,'motor_stop',h.stop).wait(.15) or h.stop.is_set()
+            closing = interrupt.wait(.15) or (interrupt is not h.stop and h.stop.is_set())
             with h.command_lock:
                 cmd,h.pending = h.pending,None
                 if (cmd and cmd not in ("ptz off","ptz fixed","ptz native-off")

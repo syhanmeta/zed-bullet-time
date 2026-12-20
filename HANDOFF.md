@@ -5,6 +5,10 @@
 
 ## 현재 상태
 
+- 단일 stop 신호 회귀 수정 후 관련 34건 통과. UEQ7 영어 실행 오류 0줄.
+
+- 전체 점검 485 통과, test_expired_pending_motor_request 1건 실패. 기존 단일 종료 이벤트 경로 확인 중.
+
 - LIVE 종료 시 PTZ 제어와 수신 정리 순서 분리. 지연 수집과 PNG 저장 독립 처리.
 
 - 테이크 검사와 듀얼 렌더의 JPEG·시차 검증 통일. 정지점 수동 선택, CSV 지원.
@@ -180,6 +184,12 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/optical-sync · UE 언어 비교
+- UEQ7 --camera --dropout --english 68개 측정. 기본 언어 로그와 비교. 엔진 설정 파일은 수정하지 않음.
+
+### Codex · codex/optical-sync · 회귀 점검
+- 단일 stop.wait() 사용 시 중복 is_set() 검사로 모의 종료 신호 조기 감지. Node 21건 통과.
 
 ### Codex · codex/optical-sync · 종료 시 후면 보존
 - 가상 ZED + 지연 120ms 후면과 디스크 실패 2건 확인. 실기 PTZ 정지 응답은 현장 점검 필요.

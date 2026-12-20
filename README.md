@@ -255,6 +255,10 @@ python -m bt object-layers --take $p --mesh "$p/quality01/best.glb" --plane 408 
 
 [위상 상관 영상 정합](https://docs.opencv.org/3.4.7/d7/df3/group__imgproc__motion.html)을 참고해 NumPy FFT로 중앙 영역을 비교합니다. 5ms 간격으로 지연을 탐색하며 ±1000ms 경계값은 채택하지 않습니다. 평행 이동 모델이므로 가까운 물체, 큰 회전, 관객 움직임, 롤링 셔터가 결과에 영향을 줄 수 있습니다. `python tools/qa_pose_sync.py docs/pose-qa.csv`로 [96개 합성 조건](docs/pose-qa.csv)을 재현합니다. 절대오차 중앙값 2ms, P95 3ms, 최대 4ms는 가상 배경·수신 지터·검출 누락을 포함한 모의 시험 수치입니다.
 
+### UE 시작 로그 비교
+
+격리된 테스트 프로젝트에서 `python tools/test_ue_sync.py captures/UECheck --camera --dropout --english`로 프로세스 언어만 영어로 바꿔 비교할 수 있습니다. 새 출력 경로를 지정하세요. UE 5.8.4 한국어 시작 시 Python 실행 전에 Condition failed 15줄이 발생했습니다. 영어 실행은 오류 0줄, 연결·자세 중단·후면 중단·전체 소거·복귀 68개 기록 확인. 엔진의 UnifiedErrorTests에 영어 문자열 비교가 있어 지역화 영향이 의심되며 개별 실패 원인은 미확정입니다.
+
 ### UE 5.8 텍스처 상태 확인
 
 기존 동기 영상 전송을 켜고 최신 `unreal/orbit_live.py` 수신기를 실행하면 LIVE DIRECTOR가 소켓 연결과 UE 텍스처 그리기 응답을 따로 표시합니다. 응답은 UE 에디터에서 캔버스 그리기 호출을 마친 시점에 보냅니다. 전체 시간은 정면 미디어 시각부터 PC가 응답을 받을 때까지로 매칭 대기 시간을 포함합니다. 전송 후 시간은 소켓으로 보낸 뒤부터 응답까지입니다. 둘 다 디스플레이 발광까지 걸린 시간은 아닙니다.

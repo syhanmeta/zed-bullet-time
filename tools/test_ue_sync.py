@@ -50,6 +50,7 @@ def main():
     try:
         proc = subprocess.Popen([str(editor),str(project),'-ExecCmds=py '+script.as_posix()+(' --camera' if camera else ''),
                                  '-unattended','-nosplash','-nop4','-windowed','-NoSound','-NoThrottling',
+                                 *(['-culture=en'] if '--english' in sys.argv[2:] else []),
                                  '-abslog='+str(folder/"editor.log")],env=dict(os.environ,ORBIT_TEST_REPORT=str(report),ORBIT_TEST_DROPOUT=str(int(dropout))),
                                  creationflags=subprocess.CREATE_NO_WINDOW)
         start = time.monotonic()
@@ -81,6 +82,13 @@ def main():
             if receipt["state"]=="drawn" and (not receipts or receipt["sequence"]!=receipts[-1]["sequence"]):
                 receipts.append(receipt)
             time.sleep(.002)
+        if proc.returncode:
+            raise RuntimeError("Editor returned %d. See editor.log"%proc.returncode)
+        log = (folder/"editor.log").read_text(encoding="utf-8-sig",errors="replace")
+        errors = [line for line in log.splitlines() if ": Error:" in line]
+        print("Editor error lines:",len(errors))
+        if errors:
+            print(errors[0][:180])
         data = json.loads(report.read_text())
         (folder/"receipts.json").write_text(json.dumps(receipts,indent=2),encoding="utf8")
         if camera:
