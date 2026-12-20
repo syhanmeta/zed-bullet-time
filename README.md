@@ -206,6 +206,12 @@ python -m bt object-layers --take $p --mesh "$p/quality01/best.glb" --plane 408 
 
 앞뒤 이동은 ZED 쪽에서만 35/121회 발이 잘렸습니다. 정면 거리를 약 0.57m 늘려 확인할 수 있습니다. `python tools/qa_motion.py --out motion-qa.csv`로 4동선 × 3대상 × 3응답 조건 × 4배치 [144건의 비교 결과](docs/motion-qa.csv)를 재현합니다. 실제 장비 성능은 현장에서 검증해야 합니다.
 
+### 하이라이트 시간 보존
+
+두 영상 비교와 UE 합성 하이라이트는 실제 촬영 시각을 기준으로 정지점 전 최대 3초와 이후 최대 1초를 잡아 일정한 FPS로 변환합니다. 정지점 전후 350ms는 느리게 보여 줍니다. 출력 시각에 가장 가까운 관측이 0.75프레임보다 멀면 **NO SOURCE FRAME**으로 표시합니다. 입력 시각이 유효하지 않으면 명목 FPS를 사용합니다. 기본 video 모드는 기존 방식입니다.
+
+결과 폴더의 `timing.json`은 출력 시작 번호·길이·촬영 프레임과 합성·정지·누락 구간을 기록합니다. `python tools/qa_hybrid.py captures/MixedTest`는 새 폴더에 모의 정면 및 로컬 RTSP·FreeD 테스트를 수행합니다. FFmpeg·ffprobe와 OpenCV 작업자 환경이 필요합니다.
+
 ### LIVE DIRECTOR → 입력 품질
 
 화면 표시 속도 제한 전에 수집한 ZED 프레임 시각으로 최근 30초를 집계합니다. ZED 속도·간격과 후면 매칭·재사용·연속 누락·시차 P95, FreeD 매칭을 확인합니다. 후면이 느릴 때 정상적으로 재사용될 수 있습니다. 긴 간격은 중앙값의 1.5배 초과이며 실제 유실 장수와 다릅니다. ZED 입력을 받기 전에 누락되거나 제외된 프레임은 분모에서 빠집니다.

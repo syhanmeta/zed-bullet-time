@@ -38,17 +38,15 @@ def render(take,index,out,ue=None):
     cmd = ["ffmpeg","-nostdin","-v","error","-f","rawvideo","-pixel_format","rgb24",
            "-video_size","1280x720","-framerate",str(fps),"-i","-","-an","-c:v","libx264",
            "-pix_fmt","yuv420p","-crf","17","-movflags","+faststart",str(out)]
+    from .highlight_time import plan,write
+    files = sorted((ue/"png").glob("Fusion.*.png")) if ue else []
+    if ue and not files:
+        raise ValueError("no rendered frames")
+    report = plan(take,index,info,True,len(files))
+    def raw(i):
+        return pair(take,i,rows,sim,info.get("tolerance_ms")).tobytes()
     with subprocess.Popen(cmd,stdin=subprocess.PIPE) as proc:
-        for i in range(max(0,index-round(3*fps)),min(take.frame_count,index+round(fps)+1)):
-            data = pair(take,i,rows,sim,info.get("tolerance_ms")).tobytes()
-            repeat = 2 if abs(index-i)<fps*.35 else 1
-            if i==index:
-                repeat = max(1,round(fps*.65))
-            for _ in range(repeat):
-                proc.stdin.write(data)
-            if i==index and ue:
-                for png in sorted((ue/"png").glob("Fusion.*.png")):
-                    with Image.open(png) as im:
-                        proc.stdin.write(im.convert("RGB").tobytes())
+        write(proc.stdin,report,files,raw)
     if proc.returncode:
         raise RuntimeError("dual replay encoding failed")
+    return report

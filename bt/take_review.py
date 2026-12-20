@@ -82,17 +82,22 @@ class Quality:
                 and (not pose or self.freed))
 
 
-def scan(take,info,cancel=None,progress=None):
-    seen = set()
-    rows = []
+def timeline_ms(take,info):
     clocks = [(r.get("elapsed_ms") if isinstance(r,dict) else None) for r in (info or {}).get("frames",[])]
     def consistent(ts):
         return (len(ts)==take.frame_count and all(type(v) in (int,float) and abs(v)<1e16 for v in ts)
                 and all(y>x for x,y in zip(ts,ts[1:])))
-    if not consistent(clocks):
-        clocks = take.timestamps_ms or []
-    if not consistent(clocks):
-        clocks = [1000*i/take.fps for i in range(take.frame_count)]
+    if consistent(clocks):
+        return clocks,"elapsed_ms"
+    if consistent(take.timestamps_ms or []):
+        return take.timestamps_ms,"timestamps_ms"
+    return [1000*i/take.fps for i in range(take.frame_count)],"nominal_fps"
+
+
+def scan(take,info,cancel=None,progress=None):
+    seen = set()
+    rows = []
+    clocks,_ = timeline_ms(take,info)
     for i in range(take.frame_count):
         if cancel and cancel.is_set():
             return None

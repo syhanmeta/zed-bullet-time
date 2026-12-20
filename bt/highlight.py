@@ -60,20 +60,17 @@ def compose(take,index,directory,out):
     cmd = ["ffmpeg","-nostdin","-v","error","-f","rawvideo","-pixel_format","rgb24",
            "-video_size","1280x720","-framerate",str(fps),"-i","-","-an","-c:v","libx264",
            "-pix_fmt","yuv420p","-crf","17","-movflags","+faststart",str(out)]
+    from .highlight_time import plan,write
+    from .take_review import metadata
+    report = plan(take,index,metadata(take),False,len(files))
+    def raw(i):
+        rgb = take.read_rgb(take.cameras[0].id,i)
+        return ImageOps.fit(Image.fromarray(rgb),(1280,720)).tobytes()
     with subprocess.Popen(cmd,stdin=subprocess.PIPE) as proc:
-        for i in range(max(0,index-round(3*fps)),min(take.frame_count,index+1+round(fps))):
-            if i==index:
-                for file in files:
-                    with Image.open(file) as im:
-                        proc.stdin.write(im.convert("RGB").tobytes())
-            else:
-                rgb = take.read_rgb(take.cameras[0].id,i)
-                data = ImageOps.fit(Image.fromarray(rgb),(1280,720)).tobytes()
-                proc.stdin.write(data)
-                if abs(i-index) <= .35*fps:
-                    proc.stdin.write(data)
+        write(proc.stdin,report,files,raw)
     if proc.returncode:
         raise RuntimeError("highlight encoding failed")
+    return report
 
 
 def main(args):
@@ -101,9 +98,10 @@ def main(args):
         if stage([name]+base+list(options)):
             raise RuntimeError(name+" failed")
 
+    cut_list = None
     if args.mode=="hybrid":
         from .dual_replay import render as dual_render
-        dual_render(take,frame,temp)
+        cut_list = dual_render(take,frame,temp)
     elif args.mode=="video":
         run("export-video",*freeze,"--out",str(temp),"--width","960")
     else:
@@ -143,11 +141,13 @@ def main(args):
             "--seconds","3","--degrees",degrees)
         if args.mode=="dual-ue":
             from .dual_replay import render as dual_render
-            dual_render(take,frame,temp,render)
+            cut_list = dual_render(take,frame,temp,render)
         else:
-            compose(take,frame,render,temp)
+            cut_list = compose(take,frame,render,temp)
     if not temp.is_file() or temp.stat().st_size<100:
         raise RuntimeError("missing highlight video")
+    if cut_list:
+        (out/"timing.json").write_text(json.dumps(cut_list,indent=2),encoding="utf8")
     (out/"highlight.json").write_text(json.dumps(dict(frame=frame,mode=args.mode,
         source=str(args.take.resolve()),director=take.extra.get("capture",{}).get("director"))),encoding="utf8")
     temp.rename(out/"Highlight.mp4")

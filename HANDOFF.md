@@ -5,6 +5,8 @@
 
 ## 현재 상태
 
+- 하이라이트 합성에 시간축 보존과 timing.json 추가. tools/qa_hybrid.py 로컬 수신 QA.
+
 - LIVE DIRECTOR 입력 품질 30초 통계와 JSON. 영상·주소 미포함.
 
 - 테이크 검사에서 로컬 UE 리허설 가능. 신규 저장본부터 tilt_bias 포함. 구버전은 영상 전용.
@@ -188,6 +190,9 @@
 ---
 
 ## 세션 로그 (최신이 위)
+
+### Codex · codex/optical-sync · MP4 시각 보존
+- Mixed01 30/15fps 모의 입력 H.264와 UDP. 저장 후 56/56 FreeD 매칭, 실시간 50/56. 의도적 5장 공백과 실제 100프레임 MP4 확인. 시간축·검사 21건.
 
 ### Codex · codex/optical-sync · 입력 품질
 - 직전 전체 Python 488 + Node 21 통과. 이후 입력 품질 관련 46건 확인. 60/30 모의 29.93초 창에서 연속 누락 19장, 재사용 890장 구분.
