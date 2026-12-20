@@ -94,6 +94,25 @@ def motion_centre(track,now):
     return x,y
 
 
+def motion_matches(players,tracks,now):
+    from .association import assign
+    keys = list(tracks)
+    estimates = [motion_centre(tracks[k],now) for k in keys]
+    costs = []
+    for box in players:
+        h = box[3]-box[1]
+        row = []
+        for ident,estimate in zip(keys,estimates):
+            old = tracks[ident][-1][2]
+            ratio = h/(old[3]-old[1])
+            dist = math.dist(centre(box),estimate)
+            limit = min(.19,.4*h)
+            row.append(.85*dist/limit+.15*abs(math.log(ratio))
+                       if h>=.08 and .56<ratio<1.8 and dist<=limit else None)
+        costs.append(row)
+    return {index:keys[j] for index,j in assign(costs).items()}
+
+
 class Analyst:
     """Fixed camera. All coordinates are normalized, Y down. Scores are not probabilities."""
     def __init__(self, sport="basketball", rim=None, motion=False, sample_period=0.):
@@ -127,15 +146,21 @@ class Analyst:
             if self.balls and math.dist(centre(ball),self.balls[-1][1:]) > .24:
                 self.balls.clear()
             self.balls.append((now,*centre(ball)))
-        for box in sorted(players,key=lambda b:-b[4]):
+        ordered = sorted(players,key=lambda b:-b[4])
+        matched = motion_matches(ordered,self.tracks,now) if self.motion else {}
+        for index,box in enumerate(ordered):
             x,y = centre(box)
             height = box[3]-box[1]
             if height < .08:
                 continue
-            matches = [(math.dist((x,y),motion_centre(t,now) if self.motion else centre(t[-1][2])),i) for i,t in self.tracks.items()
-                       if i not in used and .56 < height/(t[-1][2][3]-t[-1][2][1]) < 1.8]
-            dist,ident = min(matches,default=(1,None))
-            if dist > min(.19,.4*height):
+            ident = matched.get(index)
+            if not self.motion:
+                matches = [(math.dist((x,y),centre(t[-1][2])),i) for i,t in self.tracks.items()
+                           if i not in used and .56 < height/(t[-1][2][3]-t[-1][2][1]) < 1.8]
+                dist,ident = min(matches,default=(1,None))
+                if dist > min(.19,.4*height):
+                    ident = None
+            if ident is None:
                 ident = self.next_id
                 self.next_id += 1
                 self.tracks[ident] = deque(maxlen=40)

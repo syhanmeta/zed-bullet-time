@@ -9,9 +9,19 @@ import threading
 TOOLS = Path(__file__).resolve().parents[1]/"tools"
 
 
+def court_weights():
+    if "BT_COURT_WEIGHTS" in os.environ:
+        return Path(os.environ["BT_COURT_WEIGHTS"]).resolve()
+    default = TOOLS/"court_net.npz"
+    local = TOOLS.parent/"captures"/"ebard"/"run1"/"court_net.npz"
+    return local if not default.is_file() and local.is_file() else default
+
+
 def worker(script,*args,**kwargs):
     env = dict(os.environ)
     env.pop("PYTHONPATH",None)
+    if "--court" in args:
+        env["BT_COURT_WEIGHTS"] = str(court_weights())
     python = env.get("BT_DIRECTOR_PYTHON","D:/ComfyUI/venv/Scripts/python.exe")
     return subprocess.Popen([python,"-u",str(TOOLS/script),*args],env=env,
                             creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),**kwargs)

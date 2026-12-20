@@ -246,9 +246,28 @@ class Panel:
         court = tk.BooleanVar(master=dialog)
         tk.Checkbutton(bar,text="농구 분할 분석 + 공 추적 (실험)",variable=court,
                        bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left",padx=6)
+        from .court_zone import ZonePicker
+        picker = ZonePicker(canvas,hint)
+        options = frame(dialog)
+        options.pack(fill="x",padx=12,pady=(0,8))
+        pose = tk.BooleanVar(master=dialog)
+        def enable_court():
+            sport.current(0)
+            court.set(True)
+        def start_zone():
+            enable_court()
+            picker.start()
+        tk.Checkbutton(options,text="관절 · 이동 추적",variable=pose,
+                       command=lambda: enable_court() if pose.get() else None,
+                       bg=DARK,fg=LIME,selectcolor=WHITE).pack(side="left")
+        button(options,"코트 4점 지정",start_zone,DARK,INK).pack(side="left",padx=4)
+        button(options,"영역 해제",picker.clear,DARK,INK).pack(side="left")
         rim = []
 
         def select(e):
+            if picker.active:
+                picker.add(e.x,e.y,image.width,image.height)
+                return
             a,b = canvas.start
             w,h = image.size
             if 8<=abs(e.x-a)<=w*.5 and 0<=e.x<=w and 0<=e.y<h:
@@ -264,11 +283,26 @@ class Panel:
             if self.app.proc or self.app.live_proc:
                 hint.configure(text="작업 종료 후 다시 시도하세요.")
                 return
+            if picker.active:
+                hint.configure(text="네 모서리를 모두 지정하거나 영역을 해제하세요.")
+                return
+            if (pose.get() or picker.coords) and (not court.get() or sport.current()!=0):
+                hint.configure(text="관절과 코트 영역을 사용하려면 농구 분할 분석을 켜세요.")
+                return
+            if court.get() and sport.current()==0:
+                from .director_worker import court_weights
+                if not court_weights().is_file():
+                    hint.configure(text="CourtNet 파일을 찾지 못했습니다. BT_COURT_WEIGHTS를 확인하세요.")
+                    return
             out = self.lib.folder/"Rehearsals"/str(time.time_ns())
             args = ["rehearse","--video",path,"--out",str(out),"--clips","--audio",
                     "--sport",("basketball","volleyball","dance")[sport.current()]]
             if court.get() and sport.current()==0:
                 args.append("--court")
+                if pose.get():
+                    args.append("--pose")
+                if picker.coords:
+                    args += ["--zone"]+list(map(str,picker.coords))
             if rim and sport.current()==0:
                 args += ["--rim"]+list(map(str,rim))
 

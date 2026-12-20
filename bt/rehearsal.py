@@ -71,7 +71,8 @@ def enrich(event, levels):
 def detect(video, hz, board=None, court=False, rim=None, pose=False):
     from .court import Confirmation
     if court:
-        weights = Path(os.environ.get("BT_COURT_WEIGHTS",Path(__file__).resolve().parents[1]/"tools"/"court_net.npz"))
+        from .director_worker import court_weights
+        weights = court_weights()
         if not weights.is_file():
             raise ValueError("Set BT_COURT_WEIGHTS to a local CourtNet file: "+str(weights))
     confirm = Confirmation()
@@ -128,6 +129,11 @@ def run(args):
         if not (0<w<=.5 and w/2<=x<=1-w/2 and 0<=y<=1):
             raise ValueError("rim expects normalized center x y and width")
     labels = json.loads(args.labels.read_text(encoding="utf-8-sig")) if args.labels else None
+    if getattr(args,"zone",None) is not None:
+        from .court_zone import polygon
+        polygon(args.zone)
+        if not args.court:
+            raise ValueError("--zone requires --court")
     if args.pose and not args.court:
         raise ValueError("--pose requires --court")
     if args.court and args.sport!="basketball":
@@ -150,6 +156,9 @@ def run(args):
 
 
 def analyze(args,board,labels,stage):
+    from .court_zone import inside,polygon
+    zone = polygon(args.zone) if getattr(args,"zone",None) else None
+    excluded = 0
     analyst = Analyst(args.sport,args.rim,motion=args.pose,sample_period=1/args.hz)
     started = time.monotonic()
     levels = audio_levels(args.video) if args.audio else []
@@ -164,7 +173,6 @@ def analyze(args,board,labels,stage):
             obs = row.pop("court",None)
             if args.pose and (not obs or "poses" not in obs):
                 raise ValueError("missing pose measurements")
-            tracks,_,event = analyst.update(count,now,**row)
             if obs:
                 obs["players"] = []
                 poses = obs.pop("poses",[])
@@ -179,6 +187,15 @@ def analyze(args,board,labels,stage):
                             for p in points.values()):
                         raise ValueError("invalid pose measurement")
                     by_box[id(box)] = points
+            if zone:
+                total = len(row["players"])
+                row["players"] = [b for b in row["players"] if inside(zone,b)]
+                dropped = total-len(row["players"])
+                excluded += dropped
+                if obs:
+                    obs["outside_zone"] = dropped
+            tracks,_,event = analyst.update(count,now,**row)
+            if obs:
                 for ident,box in tracks:
                     joints = {name:p for name,p in obs.get("joints",{}).items()
                               if box[0]<=p[0]<=box[2] and box[1]<=p[1]<=box[3]
@@ -208,7 +225,7 @@ def analyze(args,board,labels,stage):
             stream.write(json.dumps(item)+"\n")
     if not count:
         raise ValueError("no decodable video samples")
-    report = dict(court=args.court,pose=args.pose,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
+    report = dict(zone=zone,outside_zone=excluded,court=args.court,pose=args.pose,samples=count,hz=args.hz,sport=args.sport,rim=args.rim,
                   samples_with_players=people,samples_with_ball=balls,
                   samples_with_hoop=hoops,samples_predicted=predicted,
                   analysis_seconds=round(time.monotonic()-started,3),audio=bool(levels),events=events)
@@ -240,6 +257,7 @@ def register(sub):
     p.add_argument("--scoreboard",type=Path)
     p.add_argument("--labels",type=Path)
     p.add_argument("--court",action="store_true",help="Experimental basketball crops and ball and hoop detection")
+    p.add_argument("--zone",type=float,nargs=8,metavar="N",help="Four normalized court corners in perimeter order")
     p.add_argument("--pose",action="store_true",help="Use cached Keypoint R-CNN with --court")
     p.add_argument("--clips",action="store_true")
     p.add_argument("--audio",action="store_true")
