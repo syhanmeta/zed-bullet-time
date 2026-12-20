@@ -46,8 +46,7 @@ def register(subparsers):
     p.add_argument("--mesh", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--project", type=Path, required=True)
-    p.add_argument("--editor", type=Path, default=Path.home() /
-                   "Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe")
+    p.add_argument("--editor", type=Path, default=render_fusion.default_editor())
     p.add_argument("--arc", type=float, default=30)
     p.add_argument("--expand-to", type=float, help="repeat using the first rig mesh at a wider half-angle")
     p.add_argument("--quality-passes", type=int, choices=range(4), default=0,

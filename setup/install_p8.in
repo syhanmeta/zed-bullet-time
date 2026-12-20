@@ -1,0 +1,41 @@
+@echo off
+setlocal
+set "P8_SELF=%~f0"
+set "P8_PARENT=%~1"
+powershell.exe -NoProfile -Command "try { & ([scriptblock]::Create(([IO.File]::ReadAllText($env:P8_SELF) -split '#BEGIN-P8', 3)[2])) } catch { Write-Host $_; exit 1 }"
+set "RESULT=%errorlevel%"
+if not defined P8_BATCH pause
+exit /b %RESULT%
+#BEGIN-P8
+$ErrorActionPreference='Stop'
+$hashes=[ordered]@{
+@HASHES@
+}
+$source=Split-Path -LiteralPath $env:P8_SELF
+$parent=$env:P8_PARENT
+if (!$parent) { $parent=$env:USERPROFILE }
+$parent=(Get-Item -LiteralPath $parent).FullName
+$target=Join-Path $parent OrbitP8
+if (Test-Path -LiteralPath $target) { throw "Already exists: $target" }
+$selected=@()
+foreach ($name in $hashes.Keys) {
+    $zip=Join-Path $source $name
+    if (Test-Path -LiteralPath $zip) {
+        Write-Host "Checking $name"
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $hashes[$name]) { throw "Hash mismatch: $name" }
+        $selected+=$zip
+    }
+}
+if (!($selected -like '*01-Core.zip')) { throw 'Missing 01 Core' }
+if (($selected -like '*04-ComfyUI.zip') -and !($selected -like '*03-LiveAI.zip')) { throw '04 requires 03' }
+if (($selected -like '*05-SD15.zip') -and !($selected -like '*04-ComfyUI.zip')) { throw '05 requires 04' }
+$temp=Join-Path $parent ('Orbit-stage-'+[guid]::NewGuid())
+[IO.Directory]::CreateDirectory($temp) | Out-Null
+foreach ($zip in $selected) {
+    Write-Host "Extracting $zip"
+    & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $temp
+    if ($LASTEXITCODE) { throw "Failed. Check $temp" }
+}
+[IO.Directory]::Move((Join-Path $temp OrbitP8),$target)
+[IO.Directory]::Delete($temp)
+Write-Host "Ready: $target\Orbit-P8.cmd"

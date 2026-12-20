@@ -8,7 +8,6 @@ concrete, ready-to-run commands matched to this machine's capabilities.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import math
 import os
@@ -668,18 +667,9 @@ def _probe_ffmpeg() -> Dict[str, Any]:
 
 
 def _probe_unreal() -> Dict[str, Any]:
-    candidates: List[str] = []
-    ue_root = os.environ.get("UE_ROOT")
-    if ue_root:
-        candidates.append(str(Path(ue_root) / "Engine" / "Binaries" / "Win64" / "UnrealEditor-Cmd.exe"))
-        candidates.append(str(Path(ue_root) / "Engine" / "Binaries" / "Linux" / "UnrealEditor-Cmd"))
-    if sys.platform == "win32":
-        for pat in (
-            str(Path.home() / "Epic Games" / "UE_5.*" / "Engine" / "Binaries" / "Win64" / "UnrealEditor-Cmd.exe"),
-            r"C:\Program Files\Epic Games\UE_5.*\Engine\Binaries\Win64\UnrealEditor-Cmd.exe",
-            r"D:\Epic Games\UE_5.*\Engine\Binaries\Win64\UnrealEditor-Cmd.exe",
-        ):
-            candidates.extend(sorted(glob.glob(pat), reverse=True))
+    from .ue58 import roots
+    candidates = [str(root/"Engine/Binaries"/platform/path) for root in roots()
+                  for platform,path in (("Win64","UnrealEditor-Cmd.exe"),("Linux","UnrealEditor-Cmd"))]
     found = [p for p in candidates if os.path.isfile(p)]
     return {"available": bool(found), "editors": found}
 

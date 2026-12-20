@@ -315,8 +315,7 @@ def register(subparsers):
     p.add_argument("--rig",type=Path,required=True)
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--project",type=Path,required=True)
-    p.add_argument("--editor",type=Path,default=Path.home()/
-                   "Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe")
+    p.add_argument("--editor",type=Path,default=rig.render_fusion.default_editor())
     p.add_argument("--passes",type=int,choices=(1,2,3),default=1)
     p.add_argument("--sweep",action="store_true")
     p.set_defaults(func=main)

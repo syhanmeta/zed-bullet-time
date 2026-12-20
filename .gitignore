@@ -1,3 +1,14 @@
+# Local P8 kits and generated UE assets
+/runtime/
+/weights/
+/ComfyUI/
+/installers/
+/P8-tests/
+/P8-camera-*/
+/setup/P8/ZedBulletTime/Content/
+/setup/P8/ZedBulletTime/Saved/
+/setup/P8/ZedBulletTime/Intermediate/
+/setup/P8/ZedBulletTime/DerivedDataCache/
 # local dependency folder (pip install --target .deps)
 .deps/
 # capture data: regenerate with `python -m bt mock` / record with `python -m bt capture`

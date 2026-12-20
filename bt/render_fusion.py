@@ -100,13 +100,18 @@ def prepare(root, mesh, out, seconds=3, degrees=None):
     return manifest
 
 
+def default_editor():
+    from .ue58 import roots
+    choices = [root/"Engine/Binaries/Win64/UnrealEditor.exe" for root in roots()]
+    return next((p for p in choices if p.is_file()),choices[0])
+
+
 def register(subparsers):
     p = subparsers.add_parser("render-fusion", help="Render a fused GLB via Unreal 5.8 MRQ")
     p.add_argument("--take", type=Path, required=True)
     p.add_argument("--mesh", type=Path, required=True)
     p.add_argument("--project", type=Path, required=True)
-    p.add_argument("--editor", type=Path, default=Path.home() /
-                   "Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe")
+    p.add_argument("--editor", type=Path, default=default_editor())
     p.add_argument("--seconds", type=float, default=3)
     p.add_argument("--degrees", type=float)
     p.add_argument("--out", type=Path)
