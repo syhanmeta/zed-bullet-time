@@ -9,13 +9,12 @@ from .bundle import CameraInfo
 from .framing import Framer, depth_packet
 from .rig_plan import pinhole, views, zoom_lens
 from .rig_search import subjects
-from .canon import angles
+from .motion_review import COLORS, STEPS, TYPES, positions, review, render_rear, save_report
+from tkinter import ttk, filedialog, messagebox
 from .studio import frame, label, button, WHITE, DARK, INK, LIME, MUTED
 
 W, H = 640, 360
-STEPS = 120
 GOLD = "#ffbd77"
-COLORS = ("#63e9ca", "#c4a5ff")
 
 
 def camera(cfg, front=None):
@@ -23,29 +22,9 @@ def camera(cfg, front=None):
     return CameraInfo("demo", w,h,fx,fy,cx,cy, np.diag([1,-1,-1,1]).tolist()).scaled(W,H)
 
 
-def positions(cfg, step):
-    phase = math.cos(step/STEPS*math.pi)
-    return np.array([[cfg["center_x"]+side*.36*cfg["width"]*phase, -1.45,
-                      cfg["center_z"]-side*.09*cfg["depth"]] for side in (-1, 1)])
-
-
 def compare(cfg, front, lens, selected=None):
-    """Sample at 3 Hz. Ideal following ignores network and actuator speed."""
-    zed, fixed = views(cfg, front, lens)
-    total = common = follow = 0
-    for step in range(0, STEPS+1, 4):
-        feet = positions(cfg, step)
-        pick = [selected-1] if selected else [0, 1]
-        visible = subjects(zed, feet, 1.75)[0][pick].all()
-        total += 1
-        if not visible:
-            continue
-        common += int(subjects(fixed, feet, 1.75)[0][pick].all())
-        aim = angles(cfg, feet[pick].mean(axis=0)+[0,.875,0])
-        if aim:
-            rear = views(dict(cfg, pan=aim[0], tilt=aim[1]),front,lens)[1]
-            follow += int(subjects(rear, feet, 1.75)[0][pick].all())
-    return total, common, follow
+    rows = review(cfg,front,lens,selected or 0)[::4]
+    return len(rows), sum(r[0].clear for r in rows), sum(r[1].clear for r in rows)
 
 
 def scene(cfg, cam, step):
@@ -123,14 +102,35 @@ class Rehearsal:
         button(top,"처음부터",self.restart,DARK,INK).pack(side="right")
         self.play = button(top,"일시정지",self.toggle,DARK,LIME)
         self.play.pack(side="right",padx=6)
+        row = frame(win)
+        row.pack(fill="x",padx=14,pady=6)
+        self.view = ttk.Combobox(row,state="readonly",values=TYPES,width=12)
+        self.view.current(2)
+        self.view.pack(side="left")
+        self.view.bind("<<ComboboxSelected>>", lambda e:self.draw())
+        self.delay = tk.StringVar(win,"250")
+        self.speed = tk.StringVar(win,"30")
+        for title,var in (("지연 ms",self.delay),("속도 °/s",self.speed)):
+            label(row,title,9).pack(side="left",padx=(12,3))
+            ttk.Entry(row,textvariable=var,width=6).pack(side="left")
+        button(row,"조건 적용",self.restart,WHITE,LIME,8,4).pack(side="left",padx=5)
+        button(row,"CSV 저장",self.export,WHITE,INK,8,4).pack(side="right")
+        self.preview_width = min(480,max(300,(win.winfo_screenwidth()-76)//2))
         self.picture = tk.Label(win,bg=DARK,bd=0)
-        self.picture.pack(padx=14,pady=10)
+        self.picture.pack(padx=14,pady=(0,6))
+        self.reason = label(win,"",10,True,INK)
+        self.reason.pack(fill="x",padx=14)
+        self.motion = label(win,"",9,color=MUTED)
+        self.motion.pack(fill="x",padx=14,pady=(0,4))
         self.status = label(win,"",11,True,LIME)
         self.status.pack(fill="x",padx=14)
         self.detail = label(win,"",10,color=INK)
         self.detail.pack(fill="x",padx=14,pady=4)
         self.stats = label(win,"",9,True,GOLD)
         self.stats.pack(fill="x",padx=14,pady=(0,6))
+        self.strip = tk.Canvas(win,height=20,bg=DARK,highlightthickness=0,cursor="hand2")
+        self.strip.pack(fill="x",padx=14,pady=(0,6))
+        self.strip.bind("<Button-1>",lambda e:self.seek(round(STEPS*e.x/max(1,self.strip.winfo_width()))))
         bar = frame(win)
         bar.pack(fill="x",padx=14)
         for name,index in [("진입",0),("두 사람 교차",60),("P1 소실",85),("깊이 누락",102)]:
@@ -149,16 +149,37 @@ class Rehearsal:
 
     def restart(self):
         self.stop()
-        total, common, follow = compare(self.cfg,self.planner.front,self.lens,self.mode.get())
-        self.stats.configure(text=f"양쪽 전신이 보인 시점   /   현재 고정 {common}/{total}    이상적 추적 {follow}/{total}    ·    속도·지연 제외")
+        try:
+            delay, speed = float(self.delay.get()),float(self.speed.get())
+            rows = review(self.cfg,self.planner.front,self.lens,self.mode.get(),delay,speed)
+        except ValueError:
+            self.mode.set(self.applied_mode)
+            self.stats.configure(text="지연 0~3000 ms, 속도 0.1~180°/s 범위로 입력한 뒤 조건을 적용하세요.")
+            return
+        self.applied_mode = self.mode.get()
+        self.conditions = (self.applied_mode,delay,speed,bool(self.lens))
+        self.rows = rows
+        counts = [sum(r[i].clear for r in rows[::4]) for i in range(3)]
+        self.stats.configure(text=f"양쪽 전신   /   고정 {counts[0]}/31    이상적 추적 {counts[1]}/31    지연 추적 {counts[2]}/31    ·    {delay:g} ms   {speed:g}°/s   ·   구간 클릭으로 이동")
         self.step = 0
         self.engine = Framer(self.mode.get() or None)
         self.tick()
 
+    def export(self):
+        self.stop()
+        path = filedialog.asksaveasfilename(parent=self.win,defaultextension=".csv",
+                                            filetypes=[("CSV","*.csv")],initialfile="orbit-motion.csv")
+        if path:
+            try:
+                save_report(path,self.rows,self.cfg,*self.conditions)
+            except OSError as exc:
+                messagebox.showerror("저장 실패",str(exc),parent=self.win)
+
     def seek(self, index):
         self.stop()
         self.engine = Framer(self.mode.get() or None)
-        for step in range(max(0,index-9),index):
+        index = max(0,min(STEPS,index))
+        for step in range(index):
             _,tracks,_ = scene(self.cfg,self.cam,step)
             self.engine.update(step/12,tracks)
         self.step = index
@@ -191,7 +212,30 @@ class Rehearsal:
         draw = ImageDraw.Draw(image)
         a,b,r,d = shot.rect
         draw.rectangle((a*W,b*H,r*W-1,d*H-1),outline=GOLD,width=3)
-        self.picture.photo = ImageTk.PhotoImage(image)
+        mode = self.view.current()
+        check = self.rows[self.step][mode]
+        rear = render_rear(self.cfg,self.lens,self.step,check)
+        width = self.preview_width
+        height = round(width*9/16)
+        pair = Image.new("RGB",(2*width+8,height),"#0e1016")
+        for i,(view,title) in enumerate(((image,"01   ZED"),(rear,"02   CR-N300"))):
+            mini = view.resize((width,height),Image.BILINEAR)
+            pen = ImageDraw.Draw(mini)
+            pen.rectangle((8,8,110,31),fill="#0d1320")
+            pen.text((15,13),title,fill=COLORS[i])
+            pair.paste(mini,(i*(width+8),0))
+        self.picture.photo = ImageTk.PhotoImage(pair)
+        self.reason.configure(text="ZED   "+(check.front or "전신 가능")+"      /      CR-N300   "+(check.rear or "전신 가능"),
+                              fg=LIME if check.clear else "#ffa48e")
+        pose = f"팬 {check.pan:+.1f}°   틸트 {check.tilt:+.1f}°" if check.pan is not None else "조준 불가"
+        self.motion.configure(text=TYPES[mode]+"    "+pose+"    "+check.note)
+        strip = self.strip
+        strip.delete("all")
+        size = max(strip.winfo_width(),width*2+8)/len(self.rows)
+        for j,row in enumerate(self.rows):
+            col = "#48b995" if row[mode].clear else "#c06577"
+            strip.create_rectangle(j*size,4,(j+1)*size,16,fill=col,outline="")
+        strip.create_line((self.step+.5)*size,0,(self.step+.5)*size,20,width=3,fill="white")
         self.picture.configure(image=self.picture.photo)
         status = dict(active="구도 추천",blocked="겹침 · 유지",hold="소실 · 유지",
                       lost="대상 소실 · 재선택 필요",waiting="화각 안에 인물 없음")[shot.state]
@@ -210,7 +254,7 @@ class Rehearsal:
                 text += f"   ·   여유 포함 {required:.1f}°"
                 if extra>0:
                     text += f"   (설정보다 +{extra:.1f}°)"
-        self.detail.configure(text=text)
+        self.detail.configure(text="구도 추천   /   "+text)
 
     def close(self):
         self.stop()
